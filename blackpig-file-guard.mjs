@@ -312,8 +312,181 @@ function writeStaleRecord(record, fingerprint) {
     } catch {
       // 计数器也拿不到就放弃诊断。
     }
+    lastPersistErrorCode = typeof code === 'string' && code !== '' ? code : 'UNKNOWN'
     const denied = code === 'EPERM' || code === 'EACCES' || code === 'EROFS'
     return denied ? 'denied' : 'fail'
+  }
+}
+
+// ── 降级提醒：基线写不进去时「响一声」（2026-11-29 新增）──────────────────────
+//
+// 只写一行 warn 的降级等于静音 —— 没人会去翻 `ctx.logger`。所以同一会话内
+// **连续 3 次**写基线失败时，给协调者（本会话 `header.parentSession` 那个 agent）
+// 发**一条** followup，把「写前版本比对已经失效」这件事推到它眼前。
+//
+// 三条硬约束（缺一条就会变成噪音或隐患）：
+//   ① **每个会话只发一次**：发过就记 `notified`，后续失败不再发（哪怕又失败 30 次）。
+//   ② **恢复可写后清标记**：写入成功即清零，允许下次再触发一次（机制自愈，不残留
+//      「永久静音」状态）。已发过提醒的会话，每 {@link STALE_RECOVERY_PROBE_MS}
+//      才再试一次写 —— 既探测恢复，又不为每条观察付一次注定失败的 syscall。
+//   ③ **任何异常一律忽略**：取 `agents` 失败、`followup` 抛错、甚至 key 读不到，
+//      都只让这次提醒消失，**绝不影响写入**（本模块第一原则）。
+const STALE_DEGRADED_MARKER = '[STALE-GUARD-OFF]'
+
+/** 连续失败几次才响一声。 */
+const STALE_DEGRADED_THRESHOLD = 3
+
+/** 已响过之后，隔多久再试一次写以探测「恢复可写」。 */
+const STALE_RECOVERY_PROBE_MS = (() => {
+  // 环境变量覆盖（**只给验证与排障用**，与 TTL_ENV 同一取舍）：默认 60 s。
+  try {
+    const raw = process.env?.['DSH_BLACKPIG_STALE_PROBE_MS']
+    const parsed = Number(raw)
+    if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed)
+    }
+  } catch {
+    // 读环境变量失败就用默认值。
+  }
+  return 60 * 1000
+})()
+
+/** 最近一次写基线的错误码（只用于文案；并发下取到别人的码也无害）。 */
+let lastPersistErrorCode = 'UNKNOWN'
+
+/** `sessionId -> { failures, notified, lastAttemptAt }`（只放内存，重启归零）。 */
+const staleDegraded = new Map()
+
+/** 取（或建）一个会话的降级记账。 */
+function staleDegradedEntry(session) {
+  const key = typeof session === 'string' && session !== '' ? session : '@global'
+  let entry = staleDegraded.get(key)
+  if (entry === undefined) {
+    // 上限同基线缓存量级；溢出直接整体丢弃（丢掉的是计数，不是判定）。
+    if (staleDegraded.size >= STALE_CACHE_CAP) staleDegraded.clear()
+    entry = { failures: 0, notified: false, lastAttemptAt: 0 }
+    staleDegraded.set(key, entry)
+  }
+  return entry
+}
+
+/**
+ * 这次还要不要试写基线？
+ *
+ * 没响过提醒 ⇒ 要（要攒够 3 次失败才发）；响过 ⇒ 每 {@link STALE_RECOVERY_PROBE_MS}
+ * 试一次，用来发现「环境又变可写了」并把标记清掉。
+ */
+function staleRetryDue(record) {
+  try {
+    const entry = staleDegradedEntry(record?.session)
+    if (entry.notified !== true) return true
+    return Date.now() - entry.lastAttemptAt >= STALE_RECOVERY_PROBE_MS
+  } catch {
+    return false
+  }
+}
+
+/** `[STALE-GUARD-OFF]` 文案（固定模板，≤220 字符；不含时间戳/随机量）。 */
+function staleDegradedMessage(code) {
+  return (
+    `${STALE_DEGRADED_MARKER} 写前版本比对已降级失效：基线文件写不进去` +
+    `（${code}，连续 ${STALE_DEGRADED_THRESHOLD} 次）。当前所有写入不再做版本校验。` +
+    '可选：检查 ~\\.dsh\\blackpig-stale-guard\\ 的写权限，或忽略（写入功能本身不受影响）。'
+  )
+}
+
+/** 造一条合法的 user 角色消息（与 watchdog 的 `noticeMessage()` 同形状，不 import 宿主包）。 */
+function noticeMessage(text) {
+  let id
+  try {
+    id = globalThis.crypto?.randomUUID?.()
+  } catch {
+    id = undefined
+  }
+  if (typeof id !== 'string' || id === '') {
+    id = `bp-stale-guard-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+  }
+  return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
+}
+
+/**
+ * 找「协调者」：本会话 `header.parentSession` 指向的那个 agent。
+ *
+ * 取法与 watchdog 的 `parentWakeability()` 一致（`ctx.get('agents')` + `get(id)`），
+ * 全程兜错；取不到就返回 `undefined`（调用方据此只留日志，不嘟囔）。
+ */
+function coordinatorOf(ctx, actor) {
+  try {
+    let parentId
+    try {
+      parentId = actor?.agent?.session?.header?.parentSession
+      if (parentId === undefined || parentId === null) parentId = actor?.agent?.session?.header?.parentId
+    } catch {
+      parentId = undefined
+    }
+    if (typeof parentId !== 'string' || parentId === '') return undefined
+    let agents
+    try {
+      agents = ctx.get?.('agents')
+    } catch {
+      agents = undefined
+    }
+    if (agents === undefined || agents === null || typeof agents.get !== 'function') return undefined
+    const parent = agents.get(parentId)
+    return parent === undefined || parent === null ? undefined : parent
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 记一次基线写结果：连续失败到阈值 ⇒ 给协调者发**一条** `[STALE-GUARD-OFF]`。
+ *
+ * 成功 ⇒ 清零 + 清标记（下次还能再响一次）；失败 ⇒ 累加，够 3 次且没响过就发。
+ * 整函数包 try/catch：提醒发不出去是小事，写入被它带崩是事故。
+ */
+function noteStaleOutcome(ctx, record, outcome, actor, warn) {
+  try {
+    const entry = staleDegradedEntry(record?.session)
+    entry.lastAttemptAt = Date.now()
+    if (outcome === 'ok') {
+      entry.failures = 0
+      entry.notified = false
+      // 恢复可写 ⇒ 顺手把「已降级」标志清掉，让写前比对重新生效（否则一次降级会
+      // 把整个进程生命周期都留在放行状态）。
+      try {
+        const stats = state().stale
+        stats.persistDenied = false
+        stats.degraded = false
+      } catch {
+        // 计数器拿不到不影响别的。
+      }
+      return
+    }
+    entry.failures += 1
+    if (entry.notified === true) return
+    if (entry.failures < STALE_DEGRADED_THRESHOLD) return
+    // 先记标记再发：`followup` 抛错也不能变成「每条观察发一次」。
+    entry.notified = true
+    const code = lastPersistErrorCode
+    const parent = coordinatorOf(ctx, actor)
+    if (parent === undefined || typeof parent.followup !== 'function') {
+      warn(`${STALE_DEGRADED_MARKER} baseline writes fail (${code}, ${STALE_DEGRADED_THRESHOLD} in a row) but no coordinator session is reachable; log-only.`)
+      return
+    }
+    try {
+      parent.followup(noticeMessage(staleDegradedMessage(code)))
+      try {
+        const stats = state().stale
+        stats.degradedNotices = (Number.isFinite(stats.degradedNotices) ? stats.degradedNotices : 0) + 1
+      } catch {
+        // 计数失败不影响已发出的提醒。
+      }
+    } catch (error) {
+      warn(`${STALE_DEGRADED_MARKER} followup to the coordinator was declined: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  } catch {
+    // 提醒链路的任何异常都不许影响写入。
   }
 }
 
@@ -472,7 +645,7 @@ function resolveFs(ctx) {
  * @returns `'pass'`（新建 / 无文件）、`'checked'`（一致，且基线已刷新到当前版本）。
  * @throws FsError 带 `FS_STALE_WRITE_BASELINE` / `FS_STALE_NO_BASELINE`。
  */
-async function decideStale(ctx, target, actor, net) {
+async function decideStale(ctx, target, actor, net, warn = () => {}) {
   const record = staleRecordPath(target, actor)
   if (record === undefined) return 'pass' // 无路径 ⇒ 无法比对，放行（失败安全）
 
@@ -512,7 +685,11 @@ async function decideStale(ctx, target, actor, net) {
   }
   // 一致：基线已经等于当前指纹 —— 只有 `at` 太旧才重写（否则白花两次 syscall）。
   if (now - baseline.at > STALE_REFRESH_MS) {
-    if (writeStaleRecord(record, current) === 'denied') net.persistDenied = true
+    const outcome = writeStaleRecord(record, current)
+    if (outcome === 'denied') net.persistDenied = true
+    // 刷新失败也要记账：**有**基线的机器哪天变成不可写，同样要响一声（不是只有
+    // 「从没写过」的机器才降级）。
+    noteStaleOutcome(ctx, record, outcome, actor, warn)
   }
   return 'checked'
 }
@@ -543,7 +720,7 @@ function state() {
     current.stale = {
       applied: 0, observedEvents: 0, recordsWritten: 0, recordFailures: 0,
       checks: 0, refusals: 0, misses: 0, errors: 0, lastError: null, enabled: null, dir: null,
-      persistDenied: false, degraded: false,
+      persistDenied: false, degraded: false, degradedNotices: 0,
     }
   }
   return current
@@ -862,8 +1039,9 @@ export function apply(ctx, config) {
           stats.lastError = 'no record path'
           return
         }
-        // 本机已确认 `~/.dsh` 不可写 ⇒ 别再为每条观察付一次失败的 syscall。
-        if (stats.persistDenied) return
+        // 本机已确认 `~/.dsh` 不可写 ⇒ 别再为每条观察付一次失败的 syscall；
+        // 但每 STALE_RECOVERY_PROBE_MS 要试一次，用来发现「环境又变可写了」。
+        if (stats.persistDenied && !staleRetryDue(record)) return
         const outcome = writeStaleRecord(record, String(version))
         if (outcome === 'ok') {
           stats.recordsWritten += 1
@@ -878,6 +1056,8 @@ export function apply(ctx, config) {
             )
           }
         }
+        // 连续 3 次失败 ⇒ 给协调者响一声（每个会话只发一次；恢复后清标记）。
+        noteStaleOutcome(ctx, record, outcome, actor, warn)
       } catch (error) {
         // 记基线失败绝不能传染给 read / write 本身。
         try {
@@ -976,7 +1156,7 @@ export function apply(ctx, config) {
                   warn(`stale sweep threw: ${error instanceof Error ? error.message : String(error)}`)
                 }
               }
-              await decideStale(ctx, target, actor, staleStats)
+              await decideStale(ctx, target, actor, staleStats, warn)
             }
             currentIntent = await pass(next)
           } catch (error) {

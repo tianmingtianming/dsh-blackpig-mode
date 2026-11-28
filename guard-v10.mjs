@@ -1730,8 +1730,8 @@ function failedStepDenialReason(entry) {
   const code = typeof entry?.code === 'string' && entry.code !== '' ? entry.code.slice(0, 60) : 'unknown-failure'
   return (
     `上一步 \`${tool}\` 失败（\`${code}\`）。` +
-    '要么把这段错误原文写进这次 brief 的 INPUT 并派给能处理它的 worker，' +
-    '要么停下向用户报『未完成 + 证据』。不许换话题继续。'
+    '派一个能处理的 worker 去解决它（做法：把错误原文写进 brief 的 INPUT 一并交给它）；' +
+    '做不到就停下向用户报『未完成 + 证据』。只贴原文、不派活，等于没处理。'
   )
 }
 

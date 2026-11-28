@@ -322,7 +322,7 @@ Skill index (12):
 | 3 | brief 三段校验 | `subagent_preset` / `send_to_subagent` | brief 缺 `TASK` / `INPUT` / `OUT` 任一 | 拒 `brief-not-structured` |
 | 4 | 必填 `task` + 派发去重 | `subagent_preset` | 同一调用方下同一 `task` 已有存活 worker | 拒 `duplicate-task` |
 | 5 | `reuseId` 模式一致性 | `subagent_preset` 的复用路径 | 被复用 worker 的模式 ≠ 传入 `preset` | 拒 `reuse-mode-mismatch` |
-| 6 | 失败必改派闸 | `guard-v10.mjs`（`tools/pre-execute` + `post-execute`） | 协调者刚失败过，下一次派活的 brief 没提这段错误 | 拒 `failure-not-delegated` |
+| 6 | 失败必改派闸 | `guard-v10.mjs`（`tools/pre-execute` + `post-execute`） | 协调者刚失败过，下一次派活的 brief 没把这段错误派给能处理的 worker | 拒 `failure-not-delegated` |
 
 ### 1. 文件写冲突守卫：后写者被拒，不是静默覆盖
 
@@ -384,7 +384,9 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 ### 6. 失败必改派闸
 
-协调者某次工具失败后，下一次派活的 brief 必须提到这段错误——**错误码 / 工具名 / 错误原文前 20 字**，三者任一即可。没提 → 拒 **`failure-not-delegated`**。立刻重试同一工具视为已处理。
+协调者某次工具失败后，下一次派活必须**派一个能处理的 worker 去解决它**；做法是把错误原文写进 brief 的 INPUT。**仅提及错误码 / 工具名不算处理**。没派 → 拒 **`failure-not-delegated`**。立刻重试同一工具视为已处理。
+
+**这是形式判据**：保证你注意到了失败并做了交代，不保证真的处理。
 
 豁免四类：`ask_user_question`、派活工具自身的失败、黑猪自己的策略拒绝、`ABORTED` 系（`ABORTED` / `ABORTED_BEFORE_DISPATCH`）。闸门自身任何异常一律放行，绝不因它崩了堵死派活。
 

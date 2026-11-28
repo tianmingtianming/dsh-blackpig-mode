@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     dsh-blackpig-mode 安装后生效验证（只读为主）
@@ -122,17 +122,17 @@ function Find-PresetDeclaration {
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
     'cordis.patch.yml'    = 0   # 不参与严格字节校验（人格随编辑变化；5/5 用段数+needle 断言）
-    'guard-v10.mjs'       = 210793   # 2026-11-27：批四改动后实测（原 2026-11-24 值 192713）
+    'guard-v10.mjs'       = 210842   # 2026-11-29：失败闸文案改「派活解决」后实测（原 210793）
     'blackpig-roster.mjs' = 131753   # 2026-11-29：文件亲和复用推荐（Affinity 台账 + 回执尾行）后实测（原 106865）
-    'blackpig-file-guard.mjs' = 49539   # 2026-11-29：写前版本比对（基线落盘 ~/.dsh/blackpig-stale-guard）后实测（原 21028）
+    'blackpig-file-guard.mjs' = 57365   # 2026-11-29：stale-guard 静默降级加 [STALE-GUARD-OFF] 提醒后实测（原 49539）
     'blackpig-watchdog.mjs'   = 107900  # 2026-11-29：A1 认账改按消息 id（不再靠 tick 时序）+ A4 服务读取统一 reflect.get / spawned 自举（原 88138，原原 40364）
     'subtalk.mjs'         = 59603   # 2026-11-28：send_to_subagent 描述补「盘点笔记优先」（原 59511）
     'file-info.mjs'       = 39726   # 2026-11-24：描述保守精简（list:true/8192B 保留）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface
     'compat.mjs'          = 57537   # 2026-11-24：applyToTools 的 agent 描述压缩
     'package.json'        =  768    # 2026-11-27：files[] 13 项（加 blackpig-watchdog.mjs）；无 BOM
-    'README.md'           = 79150   # 记录值；仍在 skipSizeCheck（随文档编辑变化）
-    'CHANGELOG.md'        = 53652   # 记录值；仍在 skipSizeCheck（随文档编辑变化）
+    'README.md'           = 79309   # 记录值；仍在 skipSizeCheck（随文档编辑变化）
+    'CHANGELOG.md'        = 53809   # 记录值；仍在 skipSizeCheck（随文档编辑变化）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 0       # 在 $skipSizeCheck 里，不参与比对
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
