@@ -56,6 +56,10 @@
  * @module blackpig-file-guard
  */
 
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { FsError } from '@deepseek-ai/dsh-fs'
 
 /** Cordis 插件名，用于 loader 诊断。 */
@@ -84,6 +88,435 @@ export const TTL_ENV = 'DSH_BLACKPIG_FILE_CLAIM_TTL_MS'
 /** `gone` 表最多留几条（只供文案用，防止无限增长）。 */
 const GONE_CAP = 16
 
+// ══════════════════════════════════════════════════════════════════════════════
+// 写前版本比对（stale-write guard）
+// ══════════════════════════════════════════════════════════════════════════════
+//
+// ── 它解决什么 ────────────────────────────────────────────────────────────────
+//
+// 上面的 claim 守卫只管「此刻有没有别人占着」，看不见「手里拿的是不是旧版本」。
+// 实测里 87.5% 的写坏是**陈旧读改写**：A 读到 v1，6–7 分钟后才写（中位 388 s），
+// 这期间 B 已经改过文件，A 的整文件覆盖把 B 的改动静默抹掉。每个写者都先读过
+// （write-only = 0），所以问题不是「没读就写」，而是「读旧了还照写」。
+//
+// 本机制记录**每个文件上一次被本机制放行后的样子**（指纹），写前现取当前指纹
+// 与它比：不一致 ⇒ 拒 `FS_STALE_WRITE_BASELINE`；没有记录 ⇒ 保守拒一次
+// `FS_STALE_NO_BASELINE`，让调用方先 `read`。
+//
+// ── 实现选型：α 记基线 + β 落盘存储 + γ 写时取指纹（三者各取所长）─────────────
+//
+// ① **α（监听 `fs/observed`）是唯一能拿到「读的时候是什么版本」的入口**。
+//    该事件由宿主在 read 成功后 emit（`dsh-tool-fs/src/read.ts:161`，带 read 前
+//    stat 的 `info.version`），也在每次成功写入后 emit（`mutation-result.ts:19`
+//    带写后的新 version）。所以读写两个方向的基线都能在**同一个**事件里拿到：
+//    读 ⇒ 基线 = 「你读到的那一版」，写 ⇒ 基线 = 「你刚写出来的那一版」。
+//    它的契约是 `emit` 且「listeners must be synchronous recorders: throws fail
+//    the tool call and returned promises are not awaited」—— 所以记录函数**必须
+//    是同步的、且绝不抛**（整个函数体包 try/catch），否则会把「守卫坏了」升级成
+//    「读不了文件」。同步写一个 ~90 B 的小 JSON，实测开销在微秒级。
+// ② **β（落盘 sidecar）解决「重启即失」**。宿主自己的 `fs-observation-policy`
+//    用内存 WeakMap（`lib/index.js` 的 `observed`），重启归零 —— 正是本任务要
+//    避开的坑。基线必须落盘。
+// ③ **γ（写时 `ctx.fs.stat` 现取 version）解决「写前一刻的真实状态」**。
+//    基线是过去时，写前必须现取当前指纹与之比；`version` 的构成
+//    `dev:ino:size:mtimeNs:ctimeNs` 由 `dsh-fs-local` 自己给 stale guard 用。
+// ④ **基线自身不能再是共享大文件**：每次写都读整份 JSON 再写回，等于把我们要修
+//    的同一类并发写冲突搬进守卫自己的存储。所以一文件一记录，各写各的。
+// ⑤ **逃生口不需要额外状态**：read 成功就会通过 ① 把基线刷新到当前版本，所以
+//    「被拒 → 重读 → 重试」自然放行，不需要 60 s 计时器那种会漂移的判据。
+//
+// ── 基线放哪 ──────────────────────────────────────────────────────────────────
+//
+// `os.homedir()/.dsh/blackpig-stale-guard/<sha256(路径)[0:16]>.json`。
+// 与 `~/.dsh/profiles/desktop/preset-tools-cache.json` 同一层次 —— `~/.dsh/` 底下，
+// **永不写进任何工作区**（工作区是用户的项目目录，守卫的簿记不该污染它；而且
+// 一个文件被多个工作区读写时，按工作区分桶会让基线互相看不见）。
+//
+// ── 指纹的可靠性 ──────────────────────────────────────────────────────────────
+//
+// git 官方文档承认：同一秒内连续写两次，mtime 可能不变 ⇒ 只比 mtime 会漏。
+// 宿主的 version 还带 `size` 与 `ctimeNs`，已经能兜住绝大多数；这是宿主
+// `dsh-fs-local` 自己给 stale guard 用的同一枚 token，跟它保持一致即可。
+
+/** 错误码：文件自上次读写后已被改过（陈旧基线）。 */
+export const FS_STALE_WRITE_BASELINE = 'FS_STALE_WRITE_BASELINE'
+
+/** 错误码：本机制没有该文件的基线（首次写 / 重启后首次写）。 */
+export const FS_STALE_NO_BASELINE = 'FS_STALE_NO_BASELINE'
+
+/** 基线目录名（位于 `~/.dsh/` 下）。 */
+const STALE_DIR_NAME = 'blackpig-stale-guard'
+
+/** 基线文件数上限；超出后按 `at` 最旧淘汰。 */
+const STALE_MAX_FILES = 2000
+
+/** 基线 TTL：24 小时。 */
+const STALE_TTL_MS = 24 * 60 * 60 * 1000
+
+/** 每 N 次写做一次惰性清理（不开独立定时器）。 */
+const STALE_SWEEP_EVERY = 50
+
+/**
+ * 基线记录的最短刷新间隔：基线已经是当前指纹、且 `at` 比这还新时，**不再重写文件**。
+ *
+ * 热路径（读完连着写十几次）每次都重写 sidecar 是白花两次 syscall；`at` 的用途只有
+ * 「24h TTL 从现在算」和文案里的「几秒前」，10 分钟的粒度对两者都够。
+ */
+const STALE_REFRESH_MS = 10 * 60 * 1000
+
+/**
+ * 基线目录是否已确认存在（进程内缓存）。
+ *
+ * `mkdirSync(..., { recursive: true })` 每次写都要走一遍路径解析 + 一次 syscall；
+ * 目录一旦建成就不再需要它。失败（沙箱拒写）时保持 false，让 `writeStaleRecord`
+ * 继续走完整路径 —— 这样「后来变可写了」也能自愈。
+ */
+let staleDirReady = false
+
+/**
+ * 基线记录的**读缓存**（`file -> { path, fingerprint, at }`）。
+ *
+ * 这不是「内存里的基线」—— 磁盘上的 sidecar 仍是唯一权威，重启后第一条记录必从
+ * 磁盘读回（{@link readStaleRecord} 在缓存空时走 `readFileSync`）。缓存只省掉同一次
+ * 写入里 `write → 下一次 check` 之间的重复 `readFileSync + JSON.parse`
+ * （实测这是热路径上第二贵的 syscall，仅次于 stat）。
+ *
+ * 键里已含 sessionId，两个宿主实例同写一个会话的文件不成立；即便撞上，也不过是
+ * 多一次「读旧了」的保守拒绝，方向安全。
+ */
+const staleCache = new Map()
+/** 缓存条数上限（与磁盘上限同量级；超出直接整体丢弃，让它重新从磁盘读）。 */
+const STALE_CACHE_CAP = 2048
+
+// ── 基线为什么按「会话 + 文件」记录，而不是只按文件 ──────────────────────────
+//
+// 只按文件记会让机制在最典型的场景里**自己把自己弄瞎**：
+//   A 读 v1（基线 v1）→ B 读 v1 → B 写 v2（写成功后宿主 emit `fs/observed` v2，
+//   全局基线被顶成 v2）→ A 写：当前 v2 == 基线 v2 ⇒ 放行 ⇒ B 的改动被静默抹掉。
+// 这正是我们要修的那一类写坏。基线必须回答的是「**这个写者**上次看到的是哪一版」，
+// 那是会话级事实，不是文件级事实。所以键 = `会话 id + 换行 + 归一化绝对路径`。
+
+/**
+ * 解析基线目录：`os.homedir()/.dsh/blackpig-stale-guard`。
+ *
+ * 用 `os.homedir()` 而不是硬编码用户名（机器/账户会变）。**有意不跟随 `DSH_HOME`**：
+ * 基线是「这台机器这个用户看过的版本」，跟随后离线验证会写进临时 HOME，真实路径
+ * 就永远空着，装机后第一次写全部误判成「无基线」。
+ *
+ * @returns 绝对目录路径；解析失败返回 `undefined`（调用方据此静默停用）。
+ */
+function staleDir() {
+  try {
+    return path.join(os.homedir(), '.dsh', STALE_DIR_NAME)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 一个（会话, target）对应的基线记录位置。
+ *
+ * 键 = `<sessionId>\n<绝对路径小写 + 正斜杠归一化>`（Windows 大小写不敏感、反斜杠
+ * 别名多）；文件名 = `sha256(key)` 前 16 位 + `.json`。用 hash 而不是把路径塞进
+ * 文件名：路径可能带非法字符、可能超长（Windows 260 上限），会话 id 也带 `-`。
+ *
+ * 拿不到 sessionId 的调用（非 agent 上下文）退到 `@global` 桶 —— 宁可少一层
+ * 归属，也不能因为它们就完全不记基线。
+ *
+ * @param target - 宿主解析出的 target（`targetKey` 是 realpath，可直接当绝对路径）。
+ * @param actor - 工具执行上下文（取 `actor.agent.session.id`）。
+ * @returns `{ key, dir, file, session }`，`file` 是完整路径；不可用时 `undefined`。
+ */
+function staleRecordPath(target, actor) {
+  const dir = staleDir()
+  if (dir === undefined) return undefined
+  const raw = typeof target?.targetKey === 'string' && target.targetKey !== ''
+    ? target.targetKey
+    : target?.displayPath
+  if (typeof raw !== 'string' || raw === '') return undefined
+  const normalized = raw.replace(/\\/g, '/').toLowerCase()
+  const session = sessionIdOf(actor) ?? '@global'
+  const key = `${session}\n${normalized}`
+  const hash = createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 16)
+  return { key, dir, file: path.join(dir, `${hash}.json`), session, normalized }
+}
+
+/**
+ * 读一条基线记录。
+ *
+ * 任何读取/解析失败都返回 `undefined`（= 没有基线），由调用方按「无基线」处理；
+ * 绝不因为磁盘上的半截 JSON 而抛。
+ *
+ * @param record - {@link staleRecordPath} 的返回值。
+ * @returns `{ path, fingerprint, at }`，或 `undefined`。
+ */
+function readStaleRecord(record) {
+  const cached = staleCache.get(record.file)
+  if (cached !== undefined) return cached
+  try {
+    const text = fs.readFileSync(record.file, 'utf8')
+    const parsed = JSON.parse(text)
+    if (parsed === null || typeof parsed !== 'object') return undefined
+    if (typeof parsed.fingerprint !== 'string' || parsed.fingerprint === '') return undefined
+    // 记录里的路径与当前 target 不一致 ⇒ 视作没有基线（hash 撞车 / 文件被换）。
+    if (typeof parsed.path === 'string' && parsed.path !== '' &&
+        parsed.path.replace(/\\/g, '/').toLowerCase() !== record.normalized) return undefined
+    const value = {
+      path: typeof parsed.path === 'string' ? parsed.path : record.normalized,
+      fingerprint: parsed.fingerprint,
+      at: Number.isFinite(parsed.at) ? parsed.at : 0,
+    }
+    if (staleCache.size >= STALE_CACHE_CAP) staleCache.clear()
+    staleCache.set(record.file, value)
+    return value
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 写一条基线记录（`fs/observed` 记录 / 写入前的确认）。
+ *
+ * 原子性：先写同目录临时文件再 `rename`，避免读到半截 JSON。
+ *
+ * @returns `'ok'`；`'denied'`（权限类失败：沙箱把 `~/.dsh` 挡在外面）；
+ *   `'fail'`（其他失败）。调用方按「失败不阻断写入」处理。
+ */
+function writeStaleRecord(record, fingerprint) {
+  const tmp = `${record.file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+  try {
+    if (!staleDirReady) {
+      fs.mkdirSync(record.dir, { recursive: true })
+      staleDirReady = true
+    }
+    const body = JSON.stringify({ path: record.normalized, fingerprint, at: Date.now() })
+    fs.writeFileSync(tmp, body, 'utf8')
+    fs.renameSync(tmp, record.file)
+    // 磁盘已落盘 ⇒ 同步缓存，下一次 check 不必再读回来。
+    if (staleCache.size >= STALE_CACHE_CAP) staleCache.clear()
+    staleCache.set(record.file, { path: record.normalized, fingerprint, at: Date.now() })
+    return 'ok'
+  } catch (error) {
+    // 建目录失败时把标志退回去，下一次仍走完整路径（沙箱权限后来放开能自愈）。
+    staleDirReady = false
+    try {
+      fs.unlinkSync(tmp)
+    } catch {
+      // 临时文件清不掉也不影响主流程。
+    }
+    // 诊断：把真实原因留在计数器里，否则「写不进去」只能靠猜。
+    const code = error instanceof Error ? error.code : undefined
+    try {
+      const stats = state().stale
+      stats.lastError = `writeStaleRecord: ${code ?? ''} ${error instanceof Error ? error.message : String(error)}`
+    } catch {
+      // 计数器也拿不到就放弃诊断。
+    }
+    const denied = code === 'EPERM' || code === 'EACCES' || code === 'EROFS'
+    return denied ? 'denied' : 'fail'
+  }
+}
+
+/**
+ * 惰性清理：删掉超 TTL 的记录，并在文件数超上限时按 `at` 最旧淘汰。
+ *
+ * 由调用方每 {@link STALE_SWEEP_EVERY} 次写触发一次，**不开独立定时器**
+ * （守卫不该在宿主里常驻一个 timer）。任何失败只 warn。
+ *
+ * @returns `{ removed, kept }`，读不到目录时返回 `undefined`。
+ */
+function sweepStaleRecords(warn) {
+  const dir = staleDir()
+  if (dir === undefined) return undefined
+  let names
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return undefined // 目录还不存在：第一次使用，无需清理。
+  }
+  const now = Date.now()
+  const kept = []
+  let removed = 0
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    const file = path.join(dir, name)
+    let at = 0
+    let ok = false
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      at = Number.isFinite(parsed?.at) ? parsed.at : 0
+      ok = true
+    } catch {
+      ok = false // 坏记录一律按「过期」删掉，别让它长期占位。
+    }
+    if (!ok || now - at > STALE_TTL_MS) {
+      try {
+        fs.unlinkSync(file)
+        removed += 1
+      } catch (error) {
+        warn(`stale-sweep could not remove "${name}": ${error instanceof Error ? error.message : String(error)}`)
+      }
+      continue
+    }
+    kept.push({ file, at })
+  }
+  if (kept.length > STALE_MAX_FILES) {
+    kept.sort((a, b) => a.at - b.at)
+    for (const entry of kept.slice(0, kept.length - STALE_MAX_FILES)) {
+      try {
+        fs.unlinkSync(entry.file)
+        removed += 1
+      } catch (error) {
+        warn(`stale-sweep could not evict "${path.basename(entry.file)}": ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+  return { removed }
+}
+
+/** 把 `dev:ino:size:mtimeNs:ctimeNs` 拆成可读差异，供拒绝文案用。 */
+function readableDiff(baseline, current) {
+  const split = (token) => {
+    const parts = String(token).split(':')
+    return {
+      dev: parts[0], ino: parts[1], size: parts[2], mtimeNs: parts[3], ctimeNs: parts[4],
+    }
+  }
+  const before = split(baseline)
+  const after = split(current)
+  const notes = []
+  if (before.size !== after.size) {
+    const b = Number(before.size)
+    const a = Number(after.size)
+    if (Number.isFinite(b) && Number.isFinite(a)) {
+      notes.push(`size ${b} → ${a}（${a - b >= 0 ? '+' : ''}${a - b} 字节）`)
+    } else {
+      notes.push(`size ${before.size} → ${after.size}`)
+    }
+  }
+  if (before.mtimeNs !== after.mtimeNs) notes.push(`mtime 变了（${before.mtimeNs} → ${after.mtimeNs}）`)
+  if (before.ctimeNs !== after.ctimeNs && before.mtimeNs === after.mtimeNs) {
+    notes.push(`ctime 变了（${before.ctimeNs} → ${after.ctimeNs}）`)
+  }
+  if (before.ino !== after.ino) notes.push(`inode 变了（${before.ino} → ${after.ino}，文件被替换而非原地改写）`)
+  if (notes.length === 0) notes.push(`指纹 ${baseline} → ${current}`)
+  return notes.join('；')
+}
+
+/** 相对秒数（文案要素 b）。 */
+function ageSeconds(at, now) {
+  const ms = Math.max(0, now - (Number.isFinite(at) ? at : now))
+  return Math.round(ms / 100) / 10
+}
+
+/**
+ * 组装 `FS_STALE_WRITE_BASELINE` 的拒绝文案。四要素缺一不可：
+ *   (a) 文件路径；
+ *   (b) 你这个基线是几秒前拿到的、此后它被改过；
+ *   (c) 当前指纹 vs 基线指纹的可读差异（size / mtime / inode）；
+ *   (d) 可执行的下一步：重新 `read` 再改；确要整文件覆盖就在 brief 里声明。
+ */
+function staleRefusalMessage(target, baseline, current, now) {
+  const displayPath = target?.displayPath ?? target?.targetKey ?? '<unknown>'
+  const age = ageSeconds(baseline.at, now)
+  return (
+    `cannot write "${displayPath}": stale write baseline (FS_STALE_WRITE_BASELINE). ` +
+    `你在 ${age} 秒前拿到的是旧版本，此后它被改过：${readableDiff(baseline.fingerprint, current)}。 ` +
+    `下一步二选一：① 重新 read 这个文件（拿到新内容）再改，read 会把基线更新到当前版本；` +
+    `② 如果确实要用整文件内容覆盖别人的改动，在 brief 里明确声明「整文件替换」并说明理由。`
+  )
+}
+
+/** 组装 `FS_STALE_NO_BASELINE` 的拒绝文案（保守拒一次，要求先读）。 */
+function noBaselineMessage(target) {
+  const displayPath = target?.displayPath ?? target?.targetKey ?? '<unknown>'
+  return (
+    `cannot write "${displayPath}": no write baseline for this file (FS_STALE_NO_BASELINE). ` +
+    `本机制还没有这个文件的上次读写指纹（首次写或宿主刚重启），无法判断你手里是不是旧版本。 ` +
+    `下一步：先 read 一次这个文件，它会建立基线；然后重试本次写入即可放行。`
+  )
+}
+
+/**
+ * 取 `fs` 服务（**只用 `ctx.get`，绝不碰 `ctx.fs`**）。
+ *
+ * 本插件刻意不 `inject`（见文件头），而不 inject 的上下文里 `ctx.fs` 这个属性访问
+ * 会被 cordis 的 proxy 直接抛 `cannot get property "fs" without inject`
+ * （`cordis/src/reflect.ts:152`）—— 那不是「服务不在」，是这个访问姿势本身非法。
+ * `ctx.get('fs')` 是公开的、与 inject 无关的取法（`reflect.ts:247`）。
+ *
+ * @returns `{ stat }` 形状的服务，或 `undefined`（服务未就绪 / 不存在）。
+ */
+function resolveFs(ctx) {
+  try {
+    const direct = ctx.get?.('fs')
+    if (direct !== undefined && direct !== null && typeof direct.stat === 'function') return direct
+  } catch {
+    // 落到下面的 non-strict 再试一次。
+  }
+  try {
+    const loose = ctx.get?.('fs', false)
+    if (loose !== undefined && loose !== null && typeof loose.stat === 'function') return loose
+  } catch {
+    // 服务确实不可用。
+  }
+  return undefined
+}
+
+/**
+ * 写前基线判定（stale 守卫的核心）。
+ *
+ * 调用顺序由外层保证：**先** {@link decide}（claim），**再** 调本函数 —— 两者
+ * 共存时 claim 的拒绝优先（「有人在写」比「你的版本旧」更紧急、更可执行）。
+ *
+ * @returns `'pass'`（新建 / 无文件）、`'checked'`（一致，且基线已刷新到当前版本）。
+ * @throws FsError 带 `FS_STALE_WRITE_BASELINE` / `FS_STALE_NO_BASELINE`。
+ */
+async function decideStale(ctx, target, actor, net) {
+  const record = staleRecordPath(target, actor)
+  if (record === undefined) return 'pass' // 无路径 ⇒ 无法比对，放行（失败安全）
+
+  const fsService = resolveFs(ctx)
+  if (fsService === undefined) return 'pass' // 服务不可用 ⇒ 静默停用本层（外层已 warn 一次）
+
+  // 现取当前指纹（γ 的取法）。stat 取不到 ⇒ 目标不存在，是创建而非覆盖，
+  // 没有「旧版本」可陈旧；放行，等写成功的 `fs/observed` 建基线。
+  const info = await fsService.stat(target, actor?.signal)
+  if (info === undefined || info.type !== 'file') return 'pass'
+  const current = String(info.version)
+
+  const baseline = readStaleRecord(record)
+  const now = Date.now()
+
+  // ── 基线落不了盘时的降级（沙箱把 `~/.dsh` 挡在外面）──
+  // 前提事实（离线实测）：宿主的 `sandbox-policy` 默认 `workspace-write`，其
+  // workspaceRoot 是进程 cwd；`~/.dsh` 不在可写根里 ⇒ 本进程对基线目录 `EPERM`。
+  // 这种情况下**不能**继续按「无基线 ⇒ 拒」走：基线永远写不进去，每一次写都会
+  // 被拒成 `FS_STALE_NO_BASELINE`，等于把整台机器锁死。降级口径是：
+  //   ① 该 target 在磁盘上没有基线 且 曾经写入被拒（denied）
+  //      ⇒ 放行（本次无可比对，且记不住，只能放行）；
+  //   ② 磁盘上**有**基线（先前在可写环境里落过盘）⇒ 照常比对，机制照常生效。
+  // 降级只在 `persistDenied` 之后生效，且只置一次标志、warn 一次。
+  if (net.persistDenied && baseline === undefined) {
+    net.degraded = true
+    return 'pass'
+  }
+
+  if (baseline === undefined) {
+    net.misses += 1
+    throw new FsError(noBaselineMessage(target), FS_STALE_NO_BASELINE)
+  }
+  if (baseline.fingerprint !== current) {
+    net.refusals += 1
+    throw new FsError(staleRefusalMessage(target, baseline, current, now), FS_STALE_WRITE_BASELINE)
+  }
+  // 一致：基线已经等于当前指纹 —— 只有 `at` 太旧才重写（否则白花两次 syscall）。
+  if (now - baseline.at > STALE_REFRESH_MS) {
+    if (writeStaleRecord(record, current) === 'denied') net.persistDenied = true
+  }
+  return 'checked'
+}
+
 /**
  * 取（或建）进程内的占用表。
  *
@@ -103,6 +536,15 @@ function state() {
   ) {
     current = { claims: new Map(), gone: new Map() }
     bag[STATE_KEY] = current
+  }
+  // 诊断计数（只读、不参与判定）：跨模块实例共享同一份，排障时能一眼看出
+  // 「监听器挂上了吗 / 记录写成功了吗 / 哪一步抛了」。
+  if (current.stale === undefined || current.stale === null || typeof current.stale !== 'object') {
+    current.stale = {
+      applied: 0, observedEvents: 0, recordsWritten: 0, recordFailures: 0,
+      checks: 0, refusals: 0, misses: 0, errors: 0, lastError: null, enabled: null, dir: null,
+      persistDenied: false, degraded: false,
+    }
   }
   return current
 }
@@ -386,6 +828,77 @@ export function apply(ctx, config) {
 
   const ttlMs = resolveTtl(config)
 
+  // ── stale 守卫的可用性与计数器 ──
+  // `fs` 服务取不到 ⇒ 整个 stale 机制静默停用并 warn **一次**（不刷屏），
+  // 且**不**影响 claim 守卫（两者互不依赖）。
+  let staleEnabled = config?.staleGuard !== false
+  const staleStats = state().stale
+  staleStats.applied += 1
+  staleStats.enabled = staleEnabled
+  staleStats.dir = staleDir() ?? null
+  if (staleEnabled) {
+    const fsService = resolveFs(ctx)
+    if (fsService === undefined) {
+      staleEnabled = false
+      staleStats.enabled = false
+      warn('fs service unavailable — stale-write baseline check is disabled for this scope (claims still active).')
+    }
+  }
+
+  // ── stale 路径一：`fs/observed` 同步记基线（读成功 / 写成功都到这里）──
+  // 契约要求同步记录器、抛错会让工具调用失败 ⇒ 整个函数体包 try/catch，
+  // 且全部用同步 fs 调用（不返回 Promise，宿主也不会 await 它）。
+  try {
+    ctx.on('fs/observed', (target, observation, actor) => {
+      try {
+        if (!staleEnabled) return
+        const stats = state().stale
+        stats.observedEvents += 1
+        if (observation?.kind !== 'present') return
+        const version = observation.version
+        if (version === undefined || version === null) return
+        const record = staleRecordPath(target, actor)
+        if (record === undefined) {
+          stats.lastError = 'no record path'
+          return
+        }
+        // 本机已确认 `~/.dsh` 不可写 ⇒ 别再为每条观察付一次失败的 syscall。
+        if (stats.persistDenied) return
+        const outcome = writeStaleRecord(record, String(version))
+        if (outcome === 'ok') {
+          stats.recordsWritten += 1
+        } else {
+          stats.recordFailures += 1
+          if (outcome === 'denied' && !stats.persistDenied) {
+            stats.persistDenied = true
+            warn(
+              `cannot persist stale-write baselines under "${staleDir()}" (sandbox denies the path). ` +
+                'The stale-write check degrades to allow-through for files without a stored baseline; ' +
+                'writes are never blocked by this. Fix by adding that directory to the sandbox writable roots.',
+            )
+          }
+        }
+      } catch (error) {
+        // 记基线失败绝不能传染给 read / write 本身。
+        try {
+          const stats = state().stale
+          stats.errors += 1
+          stats.lastError = error instanceof Error ? (error.stack ?? error.message) : String(error)
+          warn(
+            'fs/observed baseline recorder threw; the observation is unaffected. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        } catch {
+          // 连 warn 都炸：静默放弃这次记录。
+        }
+      }
+    })
+  } catch (error) {
+    staleEnabled = false
+    staleStats.enabled = false
+    warn(`could not subscribe to fs/observed — stale check disabled: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
   // ── R3 路径一：agent 离开时释放它持有的全部占用 ──
   // `agent/disposed` 是 emit（不是 serial），监听器抛错只被宿主 warn 掉
   // （`dsh-agent/lib/index.js:673-686`），不会传染；这里仍整体包 try，
@@ -422,9 +935,21 @@ export function apply(ctx, config) {
         event,
         async (target, actor, next) => {
           // ── 独立 try/catch：守卫自己出错 ⇒ 放行，绝不当单点故障 ──
+          //
+          // 判定顺序是硬要求：**先 claim，再 stale**。理由有二 —— ① claim 能给出
+          // 「去找谁」这种可直接执行的下一步，比「你读旧了」更该优先；
+          // ② stale 检查要 stat（一次 I/O），claim 是纯内存，先跑便宜的能在多数
+          //    冲突里省掉那次 I/O。
+          //
+          // ⚠️ 下游拒绝时**撤销本次 claim**：claim 是「我此刻要写这个文件」的登记，
+          // 若下游（策略 / 沙箱 / 写盘本身）拒绝，这次写并没有发生，留着登记会把
+          // 后来者（甚至自己的下一次重试）误判成「别人占着」。旧版没有这一步，
+          // 一次被拒的写入会留下最长 600 s 的僵尸占用。
+          let claimed = false
           try {
             const now = Date.now()
             decide(ctx, state(), ttlMs, target, actor, now)
+            claimed = true
           } catch (error) {
             // 拒绝必须原样抛出（那是本模块唯一的产出）；其余异常一律放行。
             if (error instanceof FsError && error.code === FS_CLAIMED_BY_PEER) throw error
@@ -437,7 +962,47 @@ export function apply(ctx, config) {
               // 连 warn 都炸：仍然放行。
             }
           }
-          return await pass(next)
+
+          let currentIntent
+          try {
+            // ── stale 判定：只在 claim 已放行之后跑 ──
+            if (staleEnabled) {
+              staleStats.checks += 1
+              // 每 N 次写惰性清理一次（TTL + 上限淘汰），不开独立定时器。
+              if (staleStats.checks % STALE_SWEEP_EVERY === 1) {
+                try {
+                  sweepStaleRecords(warn)
+                } catch (error) {
+                  warn(`stale sweep threw: ${error instanceof Error ? error.message : String(error)}`)
+                }
+              }
+              await decideStale(ctx, target, actor, staleStats)
+            }
+            currentIntent = await pass(next)
+          } catch (error) {
+            // 下游（或 stale 拒绝）抛错 ⇒ 就地把 claim 还回去，别留僵尸占用。
+            if (claimed) {
+              try {
+                const selfId = sessionIdOf(actor)
+                const key = target?.targetKey
+                if (typeof selfId === 'string' && typeof key === 'string') {
+                  const held = state().claims.get(key)
+                  if (held !== undefined && held.ownerSessionId === selfId) release(state(), key)
+                }
+              } catch {
+                // 撤销失败不影响「已经把错误抛给调用方」这件事。
+              }
+            }
+            throw error
+          }
+
+          // ── 写成功后的基线由宿主的 `fs/observed` 负责（见上面的记录器）──
+          // 这里**不能**自己 stat：`next()` 只是把 intent 交回给调用方，
+          // 真正落盘发生在 waterfall 返回**之后**（`write.ts` 先取 intent 再调
+          // `ctx.fs.writeText`）。此刻 stat 读到的是写前内容，用它覆盖基线等于
+          // 把刚校验过的旧指纹又写回去 —— 写成功后的新指纹由 `mutation-result.ts`
+          // emit 的 `fs/observed` 记录，那条路径覆盖 write / edit / apply_patch 三条。
+          return currentIntent
         },
         { prepend: true },
       )
@@ -481,4 +1046,30 @@ export function fileClaimSnapshot() {
   } catch {
     return { claims: {}, gone: {} }
   }
+}
+
+/**
+ * stale 守卫的只读诊断快照（**不读盘**，只回运行期计数与目录）。
+ *
+ * 离线验证与排查用它确认「机制到底跑没跑」；它不参与任何判定。
+ *
+ * @returns `{ dir, files, counters }`；目录不存在时 `files` 为 0。
+ */
+export function staleGuardSnapshot() {
+  const dir = staleDir()
+  let files = 0
+  try {
+    if (dir !== undefined) {
+      files = fs.readdirSync(dir).filter((name) => name.endsWith('.json')).length
+    }
+  } catch {
+    files = 0
+  }
+  let counters = {}
+  try {
+    counters = { ...state().stale }
+  } catch {
+    counters = {}
+  }
+  return { dir, files, counters }
 }

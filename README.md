@@ -317,7 +317,7 @@ Skill index (12):
 
 | # | 机制 | 模块 / 入口 | 触发 | 结果 |
 | --- | --- | --- | --- | --- |
-| 1 | 文件写冲突守卫 | `blackpig-file-guard.mjs`（`fs/write-intent` / `fs/edit-intent`） | 同一文件已被另一个在跑的 worker 持有 | 拒写，`FS_CLAIMED_BY_PEER` |
+| 1 | 文件写冲突守卫 + 写前版本比对 | `blackpig-file-guard.mjs`（`fs/write-intent` / `fs/edit-intent`） | ① 同一文件已被另一个在跑的 worker 持有 ② 本会话的基线指纹与当前文件不一致 / 尚未建立 | ① 拒写，`FS_CLAIMED_BY_PEER` ② 拒写，`FS_STALE_WRITE_BASELINE` / `FS_STALE_NO_BASELINE` |
 | 2 | 父侧看门狗 | `blackpig-watchdog.mjs`（父会话侧） | 四证全空且静默超阈值 | 发 `[WATCHDOG-STALLED]` 唤醒协调者，**绝不 interrupt** |
 | 3 | brief 三段校验 | `subagent_preset` / `send_to_subagent` | brief 缺 `TASK` / `INPUT` / `OUT` 任一 | 拒 `brief-not-structured` |
 | 4 | 必填 `task` + 派发去重 | `subagent_preset` | 同一调用方下同一 `task` 已有存活 worker | 拒 `duplicate-task` |
@@ -342,6 +342,25 @@ Skill index (12):
 
 **守卫自己出错时一律放行**：取 sessionId 失败、服务形状不符、表被外部改坏等内部异常，都只 `logger.warn` 一行并照常 `await next()`。它是保险，不是单点故障——代价只能是「这一次没拦住」，绝不会变成「这一次谁都不许写」。放行时**原样** `return await next()`，不合成任何 intent，不改变宿主「无条件覆盖」的语义（不会给普通写入凭空加一层 CAS）。
 
+#### 1b. 写前版本比对：陈旧读改写不再静默通过
+
+claim 守卫只回答「此刻有没有人占着这个文件」，回答不了「来写的人手里是不是旧版本」。实测里 **87.5% 的写坏属于后者**：A 读到 v1，中位 388 秒后才写，这期间 B 已经改过，A 的整文件覆盖把 B 的改动静默抹掉，两边都回报成功。
+
+**怎么工作**：同一个模块额外挂 `fs/observed`（宿主的「权威观察」事件，`read` 成功与每次写成功都会 emit），把「本会话 + 本文件」的指纹 `dev:ino:size:mtimeNs:ctimeNs` 落盘；写前再 `stat` 一次现取当前指纹与它比：
+
+| 情况 | 行为 |
+| --- | --- |
+| 指纹一致 | 放行，基线前移到当前版本 |
+| 指纹不一致 | 拒写，`FS_STALE_WRITE_BASELINE` —— 文案带路径、几秒前拿到的、size/mtime 差异、下一步（重新 `read` 再改，或声明整文件替换） |
+| 没有基线（首次写 / 重启后） | 保守拒一次，`FS_STALE_NO_BASELINE` —— 提示先 `read`，`read` 成功即建立基线 |
+
+**基线放哪**：`~/.dsh/blackpig-stale-guard/<sha256(会话 + 路径)[0:16]>.json`，内容是 `{ path, fingerprint, at }`。**一文件一记录**——共享大 JSON 每次写都要读整份再写回，等于把要修的并发写冲突搬进守卫自己的存储。上限 2000 条、TTL 24 小时，每 50 次写惰性清理一次（不开定时器）。**落盘而非内存** ⇒ 重启后仍然有效（宿主自带的 `fs-observation-policy` 是内存 WeakMap，重启归零，正是要避开的坑）。
+
+**逃生口**：`read` 成功会把基线刷新到当前版本，所以「被拒 → 重读 → 重试」自然放行，不需要 60 秒计时器那种会漂移的判据。
+
+**与 claim 的关系**：先判 claim、再判 stale（「有人在写」比「你的版本旧」更紧急、更可执行）；下游（策略 / 沙箱 / 写盘）拒绝时**撤销本次 claim**，不再留下最长 10 分钟的僵尸占用。`staleGuard: false` 可单独关掉这一层，claim 完全不受影响。
+
+**局限**：shell 写（`pwsh` / `bash` / `run_code`）不经过 `ctx.fs`，「别人用 shell 改了文件」只能体现在下次写前的指纹差异里，不会当场拦。沙箱若把 `~/.dsh` 排除在可写根之外，基线落不了盘，该层此时自动降级为放行（绝不锁死写入）并 warn 一次。
 ### 2. 父侧看门狗：只唤醒协调者，绝不杀工人
 
 - **四证判活**，任一为真**只刷新计时、绝不计时**：① 模型正在生成（`agent/assistant-stream` 未 end）；② 工具在飞（`tools/pre-execute` 已发、`post-execute` 未回）；③ 后台 job 在跑（`jobs.list`）；④ 等审批。
