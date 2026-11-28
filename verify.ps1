@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     dsh-blackpig-mode 安装后生效验证（只读为主）
@@ -125,7 +125,7 @@ $expected = [ordered]@{
     'guard-v10.mjs'       = 210793   # 2026-11-27：批四改动后实测（原 2026-11-24 值 192713）
     'blackpig-roster.mjs' = 131753   # 2026-11-29：文件亲和复用推荐（Affinity 台账 + 回执尾行）后实测（原 106865）
     'blackpig-file-guard.mjs' = 49539   # 2026-11-29：写前版本比对（基线落盘 ~/.dsh/blackpig-stale-guard）后实测（原 21028）
-    'blackpig-watchdog.mjs'   = 88138   # 2026-11-29：结算对账 A+B（[SETTLE-MISSED]）+ 上下文阈值提醒（[CTX-HIGH]）后实测（原 40364）
+    'blackpig-watchdog.mjs'   = 107900  # 2026-11-29：A1 认账改按消息 id（不再靠 tick 时序）+ A4 服务读取统一 reflect.get / spawned 自举（原 88138，原原 40364）
     'subtalk.mjs'         = 59603   # 2026-11-28：send_to_subagent 描述补「盘点笔记优先」（原 59511）
     'file-info.mjs'       = 39726   # 2026-11-24：描述保守精简（list:true/8192B 保留）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface

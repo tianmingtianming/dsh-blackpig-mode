@@ -264,8 +264,12 @@ export const SETTLE_RETRY_MIN_MS = 30000
  * 投递后的核对窗口：发完**不立刻认账**，等父日志里真的出现那条消息。
  *
  * 选「延迟核对」而不是「同步等待 2–5 秒」：tick 里同步 await 会卡住整轮巡检
- * （看门狗是同步 tick）。所以发送时只记 `pending`，下一次 tick 先做核对：
- * 父日志里出现本次投递的凭据 ⇒ 才算送达，才清账、才写 `settleSent`。
+ * （看门狗是同步 tick）。所以发送时只记 `state='sent'` + **父会话当前的 seq 上界**
+ * （`sentAboveSeq`），下一次 tick 只认 `seq > sentAboveSeq` 的凭据 ⇒ 才算送达，
+ * 才清账、才写 `settleSent`。
+ *
+ * 这个窗口现在只是**重试节流**（等太久仍无凭据就重发），**不再是「认账」的唯一
+ * 时机**：判据是 seq 越界，与 tick 边界无关。
  */
 export const SETTLE_VERIFY_WINDOW_MS = 120000
 
@@ -273,19 +277,88 @@ export const SETTLE_VERIFY_WINDOW_MS = 120000
 const SETTLED_KIND = 'subagent-settled'
 
 /**
- * 本模块自己补发的通知在父日志里的识别标记。
+ * 文案归一化：**宽松比对**用。
  *
- * 补发用的是 `noticeMessage()`（`source.kind` 为 `'user'`），所以**不能**靠
- * `kind` 认出来 —— 靠正文里的 `[SETTLE-MISSED] 工人 <前8位>` 认。这也是为什么
- * `settleBody()` 的格式必须固定、且 id **只取前 8 位**：它是凭据的一部分。
+ * 为什么必须宽松：凭据是从父会话日志里捞回来的文本，而日志里的文本可能被
+ * 折叠 / 重排 / 插入不可见字符（实测父日志里的那条与 `settleBody()` 产出的
+ * 原文逐字一致，但**不能把这个巧合当成契约** —— 一旦宿主改写了正文，按逐字
+ * `startsWith()` 比对就会永远认不出已送达的消息，表现为「补发了但 credited=0」，
+ * 也就是本次要修的那个 bug 的另一半）。
+ *
+ * 只做两类变换，都在**不削弱唯一性**的前提下：
+ *   · 全角/半角空白（含 `\u3000`、`\u00a0`）压成单空格；
+ *   · `[`、`]`、`：` 等全角标点的全角变体折成 ASCII（标记里就有方括号）。
+ * 字母大小写也一并折（标记是大写常量，日志里可能被改写）。
+ *
+ * **唯一性靠 childId 前 8 位**：这个归一化不删字符、不模糊任何字母数字，
+ * 所以「含 childId 前 8 位」这个判据仍然唯一（两个不同工人撞前 8 位的概率
+ * 与原来一样，不因归一化而变大）。
+ *
+ * @param text - 任意正文。
+ * @returns 归一化后的字符串（非字符串一律返回空串）。
  */
-function settleReceiptNeedle(childId) {
-  return `${SETTLE_NOTICE_MARKER} 工人 ${childId.slice(0, 8)}`
+function normalizeForMatch(text) {
+  if (typeof text !== 'string' || text === '') return ''
+  return text
+    // 各类空白（含全角、不换行、零宽）→ 单空格
+    .replace(/[\s\u00a0\u3000\u200b\u200c\u200d\ufeff]+/g, ' ')
+    // 全角标点 → ASCII（人写的中文正文里常见）
+    .replace(/[\uff3b]/g, '[')
+    .replace(/[\uff3d]/g, ']')
+    .replace(/[\uff1a]/g, ':')
+    .replace(/[\uff0f]/g, '/')
+    .replace(/[\uff08]/g, '(')
+    .replace(/[\uff09]/g, ')')
+    .toLowerCase()
 }
 
-/** 上下文提醒在父日志里的识别标记（同样靠固定正文前缀 + id 前 8 位）。 */
-function ctxReceiptNeedle(childId) {
-  return `${CTX_NOTICE_MARKER} 工人 ${childId.slice(0, 8)}`
+/** 宿主自造的工人 id 形状（`randomUUID()`）。 */
+const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * 通知正文里该写这个工人的哪个「标签」。
+ *
+ * 为什么不是无脑 `slice(0, 8)`：8 位前缀**只有在 id 是 UUID 时才按设计唯一**。
+ * 非 UUID 形状的 id（验证里用的 `child-a2-<stamp>-0000`）前 8 位全是 `child-a2`，
+ * 于是两条不同的账会互相认领对方的消息 —— A2 实测就卡在这里：消息明明进了父日志，
+ * `credited` 却始终 0，还反复重发。
+ *
+ * 取舍：
+ *   · UUID 形状 ⇒ 前 8 位（正文短，且这是与既有文案一致的写法）；
+ *   · 其它形状 ⇒ **完整 id**（唯一性优先；正文上限 200 字符完全够）。
+ *
+ * 两种写法都天然满足「含 childId 前 8 位」这条要求。
+ *
+ * @param childId - 子会话 id。
+ * @returns 正文里使用的标签。
+ */
+function noticeLabelOf(childId) {
+  if (typeof childId !== 'string' || childId === '') return ''
+  if (UUID_LIKE.test(childId)) return childId.slice(0, 8)
+  return childId
+}
+
+/**
+ * 一条正文是否就是这个工人的凭据（宽松匹配 + 唯一）。
+ *
+ * 匹配对象与正文写法同源（{@link noticeLabelOf}），所以「怎么写就怎么认」，
+ * 不存在「写的是 8 位、认的是全长」这类不对称。
+ * 宽松的部分只在空白与全角标点（{@link normalizeForMatch}），**不模糊任何
+ * 字母数字**，唯一性不受影响。
+ *
+ * @param text - 父日志里的一段正文。
+ * @param marker - `[SETTLE-MISSED]` / `[CTX-HIGH]`。
+ * @param childId - 子会话 id。
+ * @returns 命中返回 `true`。
+ */
+function isReceiptOf(text, marker, childId) {
+  const body = normalizeForMatch(text)
+  if (body === '') return false
+  const normalizedMarker = normalizeForMatch(marker)
+  if (normalizedMarker === '' || !body.includes(normalizedMarker)) return false
+  const label = normalizeForMatch(noticeLabelOf(childId))
+  if (label === '') return false
+  return body.includes(label)
 }
 
 // ── 上下文阈值提醒的常量 ──────────────────────────────────────────────────────
@@ -479,12 +552,7 @@ function ownerIdOf(view) {
  * `dsh-jobs/src/view.ts:19`）；`completed / killed / failed` 都是已结算。
  */
 function probeJobs(ctx, childId) {
-  let jobs
-  try {
-    jobs = ctx.get?.('jobs')
-  } catch (error) {
-    return { ok: false, why: `jobs service lookup threw: ${messageOf(error)}` }
-  }
+  const jobs = serviceNoInject(ctx, 'jobs')
   if (jobs === undefined || jobs === null || typeof jobs.list !== 'function') {
     return { ok: false, why: 'the jobs service is not available in this composition' }
   }
@@ -547,14 +615,43 @@ function probeApproval(childId) {
   return 'not-waiting'
 }
 
+/**
+ * 读一个宿主服务，**不经过 inject 检查**。
+ *
+ * 判据与 `blackpig-roster.mjs` 的 `serviceNoInject()` 完全一致（**这是正确读法**）：
+ * `ctx.get(name)` 是「带 inject 检查的读法」—— 名字没写进本插件的 `inject` 就直接抛
+ * `cannot get property "…" without inject`；`ctx.reflect.get(name, false)` 是宿主提供的
+ * 「不需要 inject 的读法」，服务不存在时返回 `undefined`
+ * （`@deepseek-ai/cordis` 的 `ReflectService.get(name, strict = true)`；`strict` 传 `false`
+ * 才不要求提供方 fiber 处于 ACTIVE）。
+ *
+ * 本模块 `inject` 是空数组（见文件头 `export const inject = []`），所以**所有**服务读取
+ * 都必须走这条路：否则每次读都在 `ctx.get()` 上抛异常、被 `catch` 吞成 `undefined`，
+ * 表现为「服务明明存在却读不到」—— 上下文提醒实测踩到的就是这一条。
+ *
+ * 顺带保住部署弹性：`agents` / `sessionProjections` / `jobs` 都是可选增强，写进 `inject`
+ * 会让整个看门狗在缺服务时起不来。
+ *
+ * @param ctx - 插件上下文。
+ * @param serviceName - 服务名。
+ * @returns 服务实例或 `undefined`（服务不存在 / 读抛错）。
+ */
+function serviceNoInject(ctx, serviceName) {
+  try {
+    const reflect = ctx.reflect
+    if (reflect !== undefined && reflect !== null && typeof reflect.get === 'function') {
+      const service = reflect.get(serviceName, false)
+      if (service !== undefined && service !== null) return service
+    }
+  } catch {
+    // reflect 不可用 / 读抛错 ⇒ 当没有这个服务。
+  }
+  return undefined
+}
+
 /** 读一个活的 agent（`agents` 是宿主面服务，`get(id)` 只读）。三态同 `probeJobs`。 */
 function agentById(ctx, id) {
-  let agents
-  try {
-    agents = ctx.get?.('agents')
-  } catch (error) {
-    return { ok: false, why: `agents service lookup threw: ${messageOf(error)}` }
-  }
+  const agents = serviceNoInject(ctx, 'agents')
   if (agents === undefined || agents === null || typeof agents.get !== 'function') {
     return { ok: false, why: 'the agents service is not available in this composition' }
   }
@@ -882,9 +979,13 @@ function settleRecordPath(parentId) {
  * 任何读取 / 解析失败都返回 `[]`（= 没有待补记录），绝不因为磁盘上的半截 JSON 而抛。
  *
  * 每条记录的形状（全部字段都可缺失，读时逐项兜底）：
- *   `{ childId, stopReason, at, attempts, state, lastAttemptAt, gaveUpAt }`
- *   `state` = `'receivable'`（还没发）| `'pending'`（发了，等父日志凭据）|
+ *   `{ childId, stopReason, at, attempts, state, lastAttemptAt, gaveUpAt, sentAboveSeq }`
+ *   `state` = `'receivable'`（还没发）| `'sent'`（发了，等父日志里 seq 越界的凭据）|
  *             `'gave-up'`（试够 SETTLE_MAX_ATTEMPTS 次仍未确证，停止重试，留痕）
+ *   `'pending'` 是旧版本写下的同义状态，读回时按 `'sent'` 处理（向后兼容）。
+ *
+ *   `sentAboveSeq` = 投递**之前**父会话日志的事件 seq 上界。下一轮只认
+ *   `seq > sentAboveSeq` 的凭据 ⇒ 判据不依赖 tick 时序（本次修复的核心）。
  *
  * @param parentId - 父会话 id。
  * @returns 归一化后的记录数组。
@@ -905,9 +1006,14 @@ function readSettleRecords(parentId) {
         stopReason: typeof item.stopReason === 'string' ? item.stopReason : '',
         at: Number.isFinite(item.at) ? item.at : 0,
         attempts: Number.isFinite(item.attempts) && item.attempts >= 0 ? Math.floor(item.attempts) : 0,
-        state: typeof item.state === 'string' ? item.state : 'receivable',
+        // 旧版写的是 'pending'：语义与新 'sent' 相同（发了、等凭据）。
+        state: item.state === 'pending' ? 'sent' : (typeof item.state === 'string' ? item.state : 'receivable'),
         lastAttemptAt: Number.isFinite(item.lastAttemptAt) ? item.lastAttemptAt : 0,
         gaveUpAt: Number.isFinite(item.gaveUpAt) ? item.gaveUpAt : 0,
+        sentAboveSeq: Number.isFinite(item.sentAboveSeq) ? item.sentAboveSeq : undefined,
+        sentMessageId: typeof item.sentMessageId === 'string' && item.sentMessageId !== ''
+          ? item.sentMessageId
+          : undefined,
       }))
       .filter((item) => item.childId !== '')
   } catch {
@@ -1078,10 +1184,58 @@ function recordReceivable(warn, parentId, childId, stopReason, at) {
 function parentFactsOf(ctx, agent, parentId) {
   const settled = new Set()
   const receipts = new Set()
+  // 每条凭据带上它的事件 `seq`。**这是为了不依赖 tick 边界的核心**：
+  // 发送时记下父会话当时的 seq 上界，下一轮只认 `seq > 上界` 的那些事件，
+  // 于是「这一轮 followup 与读父日志谁先谁后」不再影响结果（见 settleSeqOf）。
+  const receiptSeqs = new Map()
+  // **按消息 id 记录凭据**（`id → seq`）。为什么不用正文当键：通知正文是**固定格式**
+  // 的（同一个工人、同一个 pct ⇒ 逐字相同），用正文当键会把两次不同的投递合成一条，
+  // 序号也必然取错，于是「已送达」判不准、还会重复发。消息 id 是每次投递唯一的。
+  const receiptIds = new Map()
   const harvest = (events) => {
     if (!Array.isArray(events)) return
+    let maxSeq = -1
     for (const event of events) {
       try {
+        const seq = Number.isFinite(event?.seq) ? event.seq : undefined
+        if (seq !== undefined && seq > maxSeq) maxSeq = seq
+        // **两种落地形态都算「进了父日志」**（实测踩到）：
+        //   ① `user/message` —— `followup()` 在父回合中被消费后提交的事件；
+        //   ② `agent/inbox/spliced` —— `followup()` 先落进父会话的 inbox
+        //      （`data.inserted[]`），**要等父的下一个回合才变成 `user/message`**。
+        // 只认 ① 会让「父刚被 resume、还没开新回合」的场景永远拿不到凭据：
+        // 消息明明已经在父日志里，却判 credited=0、每过窗口再发一条（A2 卡在这里）。
+        if (event?.type === 'agent/inbox/spliced') {
+          const inserted = event?.data?.inserted
+          if (Array.isArray(inserted)) {
+            for (const item of inserted) {
+              const parts = item?.content
+              if (!Array.isArray(parts)) continue
+              const hasMarker = parts.some((block) => (
+                block?.type === 'text' && typeof block.text === 'string' &&
+                (block.text.includes(SETTLE_NOTICE_MARKER) || block.text.includes(CTX_NOTICE_MARKER))
+              ))
+              if (hasMarker) {
+                for (const block of parts) {
+                  if (block?.type !== 'text' || typeof block.text !== 'string') continue
+                  if (block.text.includes(SETTLE_NOTICE_MARKER) || block.text.includes(CTX_NOTICE_MARKER)) {
+                    receipts.add(block.text)
+                    if (seq !== undefined && !receiptSeqs.has(block.text)) receiptSeqs.set(block.text, seq)
+                  }
+                }
+                const id = typeof item?.id === 'string' ? item.id : undefined
+                if (id !== undefined && seq !== undefined && !receiptIds.has(id)) receiptIds.set(id, seq)
+              }
+              // 宿主自己的结算通知也是从 inbox 进来的，别漏掉它。
+              const kind = item?.source?.kind
+              if (kind === SETTLED_KIND) {
+                const sender = item?.source?.senderSessionId
+                if (typeof sender === 'string' && sender !== '') settled.add(sender)
+              }
+            }
+          }
+          continue
+        }
         if (event?.type !== 'user/message') continue
         const data = event?.data
         const source = data?.source
@@ -1094,23 +1248,33 @@ function parentFactsOf(ctx, agent, parentId) {
         // 认不出来，于是上下文提醒每过窗口就重发一次（实测踩到）。
         const content = data?.content
         if (Array.isArray(content)) {
+          let hasMarker = false
           for (const block of content) {
             if (block?.type !== 'text' || typeof block.text !== 'string') continue
             if (block.text.includes(SETTLE_NOTICE_MARKER) || block.text.includes(CTX_NOTICE_MARKER)) {
+              hasMarker = true
               receipts.add(block.text)
+              if (seq !== undefined && !receiptSeqs.has(block.text)) receiptSeqs.set(block.text, seq)
             }
+          }
+          if (hasMarker) {
+            const id = typeof data?.id === 'string' ? data.id : undefined
+            if (id !== undefined && seq !== undefined && !receiptIds.has(id)) receiptIds.set(id, seq)
           }
         }
       } catch {
         // 单条事件形状不对只跳过它。
       }
     }
+    return maxSeq
   }
   try {
     const events = agent?.session?.snapshotEvents?.()
     if (Array.isArray(events)) {
-      harvest(events)
-      return { settled, receipts }
+      const maxSeq = harvest(events)
+      // `upperSeq` = 父日志当前的事件 seq 上界（`-1` = 空日志）。
+      // 调用方在**发送之后**立刻取一次，作为旧台账（无 id）的兜底判据。
+      return { settled, receipts, receiptSeqs, receiptIds, upperSeq: maxSeq, source: 'live' }
     }
   } catch {
     // 活对象读不到就走冷读。
@@ -1119,11 +1283,96 @@ function parentFactsOf(ctx, agent, parentId) {
     const read = ctx.sessionQuery?.readSession?.(parentId)
     // `readSession` 在宿主里是同步返回（`cold-read.ts`）；若将来变异步，这里按
     // 「拿不到」处理 —— 宁可这一轮不补，也不要把 Promise 当事件数组遍历。
-    if (read !== null && typeof read === 'object' && typeof read.then !== 'function') harvest(read.events)
+    if (read !== null && typeof read === 'object' && typeof read.then !== 'function') {
+      const maxSeq = harvest(read.events)
+      return { settled, receipts, receiptSeqs, receiptIds, upperSeq: maxSeq, source: 'cold' }
+    }
   } catch {
     // 冷读也失败 ⇒ 空集 ⇒ 这一轮不认账（安全方向：不误标已送达）。
   }
-  return { settled, receipts }
+  return { settled, receipts, receiptSeqs, receiptIds, upperSeq: undefined, source: 'none' }
+}
+
+/**
+ * 父会话当前的事件 seq 上界（**发送前**取的那一个）。
+ *
+ * 为什么单独一个函数：它必须在 `followup()` **之前**调用，才能把「这条消息
+ * 一定落在 seq 大于它的位置」钉死。取不到返回 `undefined`，调用方据此退回
+ * 时间窗判据（宁可不认账，也不要误认账）。
+ *
+ * @returns 当前最大 `seq`；`-1` = 日志为空；`undefined` = 读不到。
+ */
+function parentSeqUpperBound(agent) {
+  try {
+    const events = agent?.session?.snapshotEvents?.()
+    if (!Array.isArray(events)) return undefined
+    let maxSeq = -1
+    for (const event of events) {
+      const seq = Number.isFinite(event?.seq) ? event.seq : undefined
+      if (seq !== undefined && seq > maxSeq) maxSeq = seq
+    }
+    return maxSeq
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 一条凭据是否算「本次投递的证据」。
+ *
+ * 判据两层，**都不依赖 tick 时序**：
+ *   ① 文本宽松匹配（{@link isReceiptOf}）—— 唯一性由 childId 前 8 位保证；
+ *   ② 若记了 `sentAboveSeq`（发送前的父日志 seq 上界），则要求这条凭据的
+ *      `seq > sentAboveSeq` —— 它必然是**这次**投递写进去的，而不是上一轮
+ *      已经认过账的那条。
+ *
+ * 第 ② 层是本次修复的核心。旧实现只看「父日志里有没有这条正文」：删了账
+ * （父日志里那条是上一轮留下的）或没删（本轮刚写进去）都得靠「下一轮 tick
+ * 读不读得到」这种时序巧合，实测就是 `credited=0`。有了 seq 上界，
+ * **同一 tick 内发送后立刻读**也能凭空分辨新旧。
+ *
+ * 取不到 seq（老宿主 / 冷读）时退回只做文本匹配 —— 与旧行为一致，不会更糟。
+ *
+ * @returns `true` = 这条凭据证明本次投递已落地。
+ */
+/**
+ * 一条凭据是否算「本次投递的证据」。
+ *
+ * **判据的主键是消息 id，不是正文、也不是时序。**
+ *
+ * 为什么：通知正文是**固定格式**（同一工人同一个 pct ⇒ 逐字相同），而父日志里
+ * 同一个工人可能已经有上一条（甚至上几条）同文的通知。按正文匹配分不清「这条
+ * 是我这次发的」还是「这条是上次留下的」，只能退回去猜 tick 先后、比 seq 上界 ——
+ * 那正是本 bug 的来源（A4 实测因此重发两次、A2 在重启后判成未送达）。
+ *
+ * `noticeMessage()` 每次投递都会生成一个新的 `id`（宿主的 `createUserMessage()`
+ * 同样如此），发送时把它记进 `sentMessageId`；下一轮只要在父日志（`user/message`
+ * 或 `agent/inbox/spliced` 的 `inserted[]`）里找到**同 id** 的那条，就是铁证。
+ * 这条判据不依赖任何时间窗口、tick 边界或事件顺序。
+ *
+ * 兼容与兜底：
+ *   · 没有 `sentMessageId`（旧台账记录）⇒ 退回「正文宽松匹配 + seq 越过上界」，
+ *     与上一版行为一致；
+ *   · 有 id 但宿主改写了 id（理论可能）⇒ 同样退回上面那条兜底，不会误认。
+ *
+ * @returns `true` = 这条凭据证明本次投递已落地。
+ */
+function receiptProvesDelivery(facts, marker, childId, sentMessageId, sentAboveSeq) {
+  // ① 首选：按消息 id 精确命中。
+  if (typeof sentMessageId === 'string' && sentMessageId !== '') {
+    if (facts.receiptIds?.has(sentMessageId)) return true
+    // 有 id 但还没出现 ⇒ 就是没到，不退回正文匹配（否则会被旧同文通知骗成已送达）。
+    return false
+  }
+  // ② 兜底（旧台账没记 id）：正文宽松匹配 + seq 越过发送上界。
+  for (const text of facts.receipts) {
+    if (!isReceiptOf(text, marker, childId)) continue
+    if (!Number.isFinite(sentAboveSeq)) return true
+    const seq = facts.receiptSeqs?.get(text)
+    if (!Number.isFinite(seq)) continue
+    if (seq > sentAboveSeq) return true
+  }
+  return false
 }
 
 /** child 是否已经不在 `agents` 注册表里（= 确认已死，可以补发）。 */
@@ -1149,7 +1398,7 @@ function isGone(ctx, childId) {
  * @returns 一条不超过上限的正文；格式固定，不含随机内容。
  */
 function settleNoticeText(childId, stopReason) {
-  const short = childId.slice(0, 8)
+  const short = noticeLabelOf(childId)
   const reason = stopReason === '' ? 'unknown' : stopReason
   const full =
     `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（stopReason=${reason}），` +
@@ -1160,7 +1409,7 @@ function settleNoticeText(childId, stopReason) {
 
 /** 文案的最短版本（仍保四要素），供极长 stopReason 兜底。 */
 function settleNoticeTextShort(childId, stopReason) {
-  const short = childId.slice(0, 8)
+  const short = noticeLabelOf(childId)
   const reason = stopReason.slice(0, 24) === '' ? 'unknown' : stopReason.slice(0, 24)
   return `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（${reason}），该工人已结束但结算通知缺失。重派/追问/放弃。`
 }
@@ -1228,9 +1477,10 @@ function parentWakeability(ctx, parentId) {
  *   · 父日志已有该 child 的 `subagent-settled` ⇒ 这条账不用补，清掉；
  *   · 父日志已有我们补发的那条正文（`[SETTLE-MISSED] 工人 <前8位>`）⇒ **确证送达**，
  *     这时才写 `settleSent`、才清账；
- *   · 上一轮发过但父日志里还没凭据（`state === 'pending'`）⇒ 不重发，等窗口；
+ *   · 上一轮发过但父日志里还没有凭据（`state === 'sent'`）⇒ 不重发，等窗口；
  *     窗口过了仍无凭据 ⇒ 视为未送达，回到可重试状态；
- *   · 从未发过且父可唤醒且 child 已死 ⇒ 发一条，记 `attempts += 1` / `state='pending'`；
+ *   · 从未发过且父可唤醒且 child 已死 ⇒ 发送前取 seq 上界，发一条，
+ *     记 `attempts += 1` / `state='sent'` / `sentAboveSeq`；
  *   · 父不可唤醒 ⇒ **不发、不认账、不清账**，等下一轮；
  *   · `attempts` 到 {@link SETTLE_MAX_ATTEMPTS} 仍无凭据 ⇒ `gave-up` + warn，停止重试。
  *
@@ -1264,7 +1514,6 @@ function reconcileParent(ctx, warn, parentId, agent, now) {
 
   for (const [childId, item] of candidates) {
     const key = `${parentId}\n${childId}`
-    const needle = settleReceiptNeedle(childId)
 
     // ① 宿主自己送达了 ⇒ 不需要补。
     if (facts.settled.has(childId)) {
@@ -1273,8 +1522,10 @@ function reconcileParent(ctx, warn, parentId, agent, now) {
       continue
     }
 
-    // ② 我们自己补的那条已在父日志里 ⇒ 确证送达。**只有这里才写 settleSent。**
-    if ([...facts.receipts].some((text) => text.startsWith(needle))) {
+    // ② 我们自己补的那条已在父日志里（且落在本次投递的 seq 上界之后）⇒ 确证送达。
+    //    **只有这里才写 settleSent。** 判据不依赖 tick 时序：见 receiptProvesDelivery。
+    const proven = receiptProvesDelivery(facts, SETTLE_NOTICE_MARKER, childId, item.sentMessageId, item.sentAboveSeq)
+    if (proven) {
       bag.settleSent.add(key)
       bag.settleReceivable.delete(key)
       continue
@@ -1282,7 +1533,7 @@ function reconcileParent(ctx, warn, parentId, agent, now) {
 
     // ③ 上一轮发过、凭据还没出现：窗口内等，窗口外回到可重试。
     const attempts = Number.isFinite(item.attempts) ? item.attempts : 0
-    if (item.state === 'pending') {
+    if (item.state === 'sent' || item.state === 'pending') {
       const waited = now - (item.lastAttemptAt || 0)
       if (waited < SETTLE_VERIFY_WINDOW_MS) {
         remaining.push({ ...item })
@@ -1348,22 +1599,31 @@ function reconcileParent(ctx, warn, parentId, agent, now) {
       continue
     }
 
-    // ⑥ 确证「已死 + 父没收到 + 父可唤醒」⇒ 投递。投递本身成功了也**只记 pending**，
-    //    等下一轮从父日志里拿到凭据才算送达。
-    const accepted = sendSettleNotice(warn, wake.agent, parentId, childId, item.stopReason)
+    // ⑥ 确证「已死 + 父没收到 + 父可唤醒」⇒ 投递。**记下这次投递的消息 id**，
+    //    再记 `state='sent'`：下一轮只要父日志里出现**同 id** 的消息就是铁证，
+    //    与 tick 边界、时间窗口、正文是否重复全部无关。
+    const sentAboveSeq = parentSeqUpperBound(wake.agent)
+    const sentMessage = sendSettleNotice(warn, wake.agent, parentId, childId, item.stopReason)
+    const accepted = sentMessage !== undefined
     const nextAttempts = attempts + 1
     remaining.push({
       ...item,
       attempts: nextAttempts,
-      state: accepted ? 'pending' : 'receivable',
+      state: accepted ? 'sent' : 'receivable',
       lastAttemptAt: now,
+      sentAboveSeq: accepted ? sentAboveSeq : item.sentAboveSeq,
+      sentMessageId: accepted ? sentMessage.id : item.sentMessageId,
     })
     // 内存表同步（下一轮从这里读）。
     const memory = bag.settleReceivable.get(key)
     if (memory !== undefined) {
       memory.attempts = nextAttempts
-      memory.state = accepted ? 'pending' : 'receivable'
+      memory.state = accepted ? 'sent' : 'receivable'
       memory.lastAttemptAt = now
+      if (accepted) {
+        memory.sentAboveSeq = sentAboveSeq
+        memory.sentMessageId = sentMessage.id
+      }
     }
     if (accepted) deliveredNow += 1
     if (!accepted && nextAttempts >= SETTLE_MAX_ATTEMPTS) {
@@ -1401,17 +1661,18 @@ function reconcileParent(ctx, warn, parentId, agent, now) {
  * 由 {@link reconcileParent} 下一轮核对。这个名字刻意叫 `send*` 而不是 `deliver*`，
  * 免得下一处调用又把它当成「送达成功」。
  *
- * @returns `true` = 已交给 followup（进入 pending 等凭据）；`false` = 被拒（可重试）。
+ * @returns 成功投递时返回那条消息（含它的 `id`，供下一轮精确认账）；被拒返回 `undefined`。
  */
 function sendSettleNotice(warn, parent, parentId, childId, stopReason) {
-  if (parent === undefined || parent === null) return false
-  if (typeof parent.followup !== 'function') return false
+  if (parent === undefined || parent === null) return undefined
+  if (typeof parent.followup !== 'function') return undefined
+  const message = noticeMessage(settleBody(childId, stopReason))
   try {
-    parent.followup(noticeMessage(settleBody(childId, stopReason)))
-    return true
+    parent.followup(message)
+    return message
   } catch (error) {
     warn(`settlement notice for child=${childId} was declined by parent ${parentId}: ${messageOf(error)}`)
-    return false
+    return undefined
   }
 }
 
@@ -1427,12 +1688,11 @@ function sendSettleNotice(warn, parent, parentId, childId, stopReason) {
  * @returns `{ pct, window, tokens }` 或 `undefined`（读不到）。
  */
 function contextUsageOf(ctx, agent) {
-  let sessionProjections
-  try {
-    sessionProjections = ctx.get?.('sessionProjections')
-  } catch {
-    sessionProjections = undefined
-  }
+  // **必须走 `reflect.get(name, false)`**：`ctx.get()` 是 inject 门禁读法，本模块
+  // `inject = []` ⇒ 每次都在这里抛 `cannot get property "sessionProjections" without inject`，
+  // 被下面的 catch 吞成 `undefined`，于是 `ctxUnavailable=true`、`ctxHighKeys=0` ——
+  // 而同一个注入点下 roster 的 `affinityDiagnose()` 用 `serviceNoInject()` 读得到。
+  const sessionProjections = serviceNoInject(ctx, 'sessionProjections')
   if (sessionProjections === undefined || sessionProjections === null) return { unavailable: true }
   if (typeof sessionProjections.snapshot !== 'function') return { unavailable: true }
   const session = agent?.session
@@ -1457,9 +1717,57 @@ function contextUsageOf(ctx, agent) {
 /** 上下文提醒正文（固定格式，不含随机内容）。 */
 function ctxNoticeText(childId, pct, window) {
   const text =
-    `${CTX_NOTICE_MARKER} 工人 ${childId.slice(0, 8)} 上下文已用 ${pct}%（窗口 ${window}），` +
+    `${CTX_NOTICE_MARKER} 工人 ${noticeLabelOf(childId)} 上下文已用 ${pct}%（窗口 ${window}），` +
     '接近自动压缩线。建议：让它收尾并交接，或换新工人接手。'
   return text.length <= CTX_NOTICE_MAX_CHARS ? text : text.slice(0, CTX_NOTICE_MAX_CHARS)
+}
+
+/**
+ * 从 `agents` 注册表补登记「本会话派出过的工人」。
+ *
+ * 为什么需要它：`spawned` 原本只由 `agent/created` → `watch()` 填。实测本插件挂在
+ * preset 的 `plugins:` 里时，**子会话的 `agent/created` 不一定送到**（事件按 subagent
+ * 树根做 scope 分发），于是 `spawned.size === 0`、`sweepContext` 的 targets 恒空，
+ * `[CTX-HIGH]` 一条也发不出去（而 `sessionProjections` 服务本身是好的）。
+ *
+ * 判据与 `watch()` 完全一致：`isDelegatedChild(agent)` 为真且能读到
+ * `header.parentSession` 才登记 —— 绝不把父会话自己、或读不到父 id 的会话塞进来。
+ * 只登记身份（谁派了谁），不参与任何判活；已有的条目不覆盖（保留第一次的 `at`）。
+ *
+ * **不在这里比 `agent.createdAt`**：`header.createdAt` 只有毫秒精度，与
+ * `spawned.at` 同毫秒时既可能相等也可能早 1 ms（实测踩到 `>=` 把真实工人滤掉），
+ * 这套差值判据没有稳定的失败边界。归类改由 tick 的调用顺序保证：
+ * `reconcileAll()` 先跑、`sweepContext()` 后跑（见 `tick()`），于是「活跃的工人
+ * 这一轮已被重新登记 / `ctxNotified` 已有确认状态」这条更硬的判据就够用了。
+ *
+ * @param bag - 进程内状态。
+ * @param now - 本次 tick 的时刻（只用于 `at`，不参与任何判据）。
+ * @returns 本次新登记的条数（0 表示不需要补）。
+ */
+function harvestSpawnedFromAgents(ctx, bag, now) {
+  const agents = serviceNoInject(ctx, 'agents')
+  if (agents === undefined || agents === null || typeof agents.list !== 'function') return 0
+  let added = 0
+  try {
+    for (const agent of agents.list()) {
+      try {
+        if (!isDelegatedChild(agent)) continue
+        const childId = sessionIdOf(agent)
+        if (childId === undefined) continue
+        if (bag.spawned.has(childId)) continue
+        const parentId = parentIdOf(agent)
+        if (parentId === undefined) continue
+        if (bag.spawned.size >= MAX_WATCHED) break
+        bag.spawned.set(childId, { parentId, at: now })
+        added += 1
+      } catch {
+        // 单个 agent 读不出身份只跳过它。
+      }
+    }
+  } catch {
+    // 注册表读不到就沿用已有的 `spawned`（空表 ⇒ 这一轮不发提醒）。
+  }
+  return added
 }
 
 /**
@@ -1478,13 +1786,31 @@ function sweepContext(ctx, warn, now) {
   }
   // 只用「本会话派出过的工人」（`spawned`），**不用 `watched`**：后者会因为
   // jobs 证据源缺失而整条被 retire，那与上下文占用毫无关系。
+  //
+  // `spawned` 由 `agent/created` → `watch()` 登记。**但实测它可能整张表是空的**：
+  // 本插件挂在 preset 的 `plugins:` 里（`cordis.patch.yml`），`agent/created` 的
+  // 分发按 subagent 树根做 scope 过滤，子会话的创建事件不一定送到这里 ——
+  // 实测 24 次 tick、`agents.list()` 有 2 个 agent，而 `spawned.size === 0`。
+  // 所以这里**再补一条自举通道**：`agents.list()` 里凡是被委派的子会话
+  // （`isDelegatedChild()`，与 `watch()` 同一判据）都就地登记。
+  // 这不是猜：它只是把「事件没送到」换成「每轮主动看一次注册表」，
+  // 与 `reconcileAll()` 已经在用的 `agents.list()` 同一条读法。
+  harvestSpawnedFromAgents(ctx, bag, now)
   const targets = []
   for (const [childId, spawn] of bag.spawned) {
     if (spawn.parentId === undefined) continue
-    const watched = bag.watched.get(childId)
-    // 回合已关（观察到 idle）就不提醒了；`undefined` = 还没看到状态，按「仍在跑」看。
-    if (watched !== undefined && watched.running === false) continue
-    targets.push([childId, spawn, watched])
+    // **不按「回合是否已关」过滤。**
+    //
+    // 旧实现里有一条 `watched.running === false ⇒ continue`（回合已关就不提醒）。
+    // 那条判据是从**卡死监控**抄过来的，在上下文提醒这个语义下是错的：
+    // ① 它让「刚回复完、正等下一次复用」的工人永远收不到提醒 —— 而「接近压缩线、
+    //    建议换新工人接手」恰恰就在这种时刻最有用（实测 A4 就是这么漏的：
+    //    工人读一个文件后回 OK、回合关闭，三个 tick 一条都没发）；
+    // ② 上下文占用是**会话的累计事实**，不是「当前回合有没有在跑」。回合关掉的
+    //    工人占用照样是 78%，父会话照样该知道。
+    // 仍然只在「工人还在 `agents` 注册表里」时提醒（下面 `resolved.agent === undefined`
+    // 就清登记退出），所以已结束的工人不会留在这里。
+    targets.push([childId, spawn, bag.watched.get(childId)])
   }
   if (targets.length === 0) return
 
@@ -1523,20 +1849,31 @@ function sweepContext(ctx, warn, now) {
     if (usage.pct < CTX_THRESHOLD_PCT) continue
 
     // ── 「已提醒」必须以父日志里的凭据为准，不能以 followup 有没有抛为准 ──
-    const needle = ctxReceiptNeedle(childId)
     const known = bag.ctxNotified.get(childId)
+    if (known !== undefined && known.state === 'confirmed') continue // 已确证：永不重发。
+    if (known !== undefined && known.state === 'gave-up') {
+      warn(
+        `${CTX_NOTICE_MARKER} child=${childId} — 已标记 gave-up，不再重试（台账保留，便于排查）`,
+      )
+      continue
+    }
     if (known !== undefined) {
+      const parentAgent = known.parentId === undefined ? undefined : agentById(ctx, known.parentId).agent
       const parentFacts = known.parentId === undefined
-        ? { receipts: new Set() }
-        : parentFactsOf(ctx, agentById(ctx, known.parentId).agent, known.parentId)
-      const confirmed = [...parentFacts.receipts].some((text) => text.startsWith(needle))
+        ? { receipts: new Set(), receiptSeqs: new Map() }
+        : parentFactsOf(ctx, parentAgent, known.parentId)
+      // 与结算对账同一条判据：**按消息 id 精确认账**（没有 id 才退回正文 + seq）。
+      const confirmed = receiptProvesDelivery(parentFacts, CTX_NOTICE_MARKER, childId, known.sentMessageId, known.sentAboveSeq)
       if (confirmed) {
-        known.state = 'confirmed'
-        continue // 确证过：这一轮（以及以后）都不再提醒。
+        // **必须写回表**：只在对象上改 `state` 是不够的（旧实现就是这样，
+        // 下一轮读到的还是磁盘/内存里那份 `sent`，于是每过窗口就再发一条 ——
+        // 「只提醒一次」实测会退化成「每窗口一条」）。
+        bag.ctxNotified.set(childId, { ...known, state: 'confirmed' })
+        continue
       }
       const waited = now - (known.lastAttemptAt || 0)
       const attempts = Number.isFinite(known.attempts) ? known.attempts : 0
-      if (known.state === 'pending' && waited < SETTLE_VERIFY_WINDOW_MS) continue // 窗口内等凭据
+      if ((known.state === 'sent' || known.state === 'pending') && waited < SETTLE_VERIFY_WINDOW_MS) continue // 窗口内等凭据
       if (attempts >= SETTLE_MAX_ATTEMPTS) {
         warn(
           `${CTX_NOTICE_MARKER} child=${childId} — ${attempts} 次投递均无父日志凭据，标记 gave-up 并停止重试`,
@@ -1553,16 +1890,22 @@ function sweepContext(ctx, warn, now) {
       continue
     }
     try {
-      parent.agent.followup(noticeMessage(ctxNoticeText(childId, usage.pct, usage.window)))
-      // 只记 pending：下一轮从父日志拿到 `[CTX-HIGH] 工人 <前8位>` 才算送达。
+      // 发送前取 seq 上界（旧台账兜底用），并把**这条消息的 id** 一起记下 ——
+      // 下一轮按 id 认账，与 tick 边界 / 正文重复都无关。
+      const sentAboveSeq = parentSeqUpperBound(parent.agent)
+      const message = noticeMessage(ctxNoticeText(childId, usage.pct, usage.window))
+      parent.agent.followup(message)
+      // 只记 `sent`：下一轮在父日志里找到同 id 的那条才算送达。
       const previous = bag.ctxNotified.get(childId)
       bag.ctxNotified.set(childId, {
         at: now,
         pct: usage.pct,
         parentId: spawn.parentId,
         attempts: (Number.isFinite(previous?.attempts) ? previous.attempts : 0) + 1,
-        state: 'pending',
+        state: 'sent',
         lastAttemptAt: now,
+        sentAboveSeq,
+        sentMessageId: message.id,
       })
     } catch (error) {
       warn(`[CTX-HIGH] child=${childId} 的提醒未能投递给父会话 parent=${spawn.parentId}: ${messageOf(error)}`)    }
@@ -1684,16 +2027,16 @@ function reconcileAll(ctx, warn, now) {
   // 磁盘上的父：目录名是 hash，父 id 只在文件内容里，所以按文件读一遍。
   for (const parentId of ledgerParentIds()) parents.add(parentId)
   // 本进程在册的父（`agent/created` 已经把待补记录读回内存的那种）。
-  try {
-    const agents = ctx.get?.('agents')
-    if (agents !== undefined && agents !== null && typeof agents.list === 'function') {
+  const agents = serviceNoInject(ctx, 'agents')
+  if (agents !== undefined && agents !== null && typeof agents.list === 'function') {
+    try {
       for (const agent of agents.list()) {
         const id = sessionIdOf(agent)
         if (id !== undefined) parents.add(id)
       }
+    } catch {
+      // 注册表读不到就只靠上面两处。
     }
-  } catch {
-    // 注册表读不到就只靠上面两处。
   }
 
   for (const parentId of parents) {
@@ -2037,12 +2380,22 @@ export function watchdogSnapshot() {
     // 结算对账的两张表（诊断「为谁欠着、补过几条」）。
     const settle = { receivable: {}, sent: [] }
     for (const [key, item] of bag.settleReceivable) {
-      settle.receivable[key] = { parentId: item.parentId, childId: item.childId, stopReason: item.stopReason, at: item.at }
+      settle.receivable[key] = {
+        parentId: item.parentId,
+        childId: item.childId,
+        stopReason: item.stopReason,
+        at: item.at,
+        // 这两个字段是「认账」判据的现场：`state='sent'` + `sentAboveSeq`。
+        // 排查 `credited=0` 时先看这里，而不是去猜 tick 顺序。
+        state: item.state,
+        attempts: item.attempts,
+        sentAboveSeq: item.sentAboveSeq,
+      }
     }
     settle.sent = [...bag.settleSent]
     // 上下文提醒：已提醒的工人。
     const ctxHigh = {}
-    for (const [childId, item] of bag.ctxNotified) ctxHigh[childId] = { at: item.at, pct: item.pct }
+    for (const [childId, item] of bag.ctxNotified) ctxHigh[childId] = { at: item.at, pct: item.pct, state: item.state }
     return {
       watched,
       skipped,
