@@ -47,7 +47,13 @@ export const name = 'blackpig-roster'
  */
 export const TOOL_NAME = 'subagent_preset'
 
-/** 需要的能力：工具注册 + 代理服务（派活）+ 预设注册表（读名册）。 */
+/** 需要的能力：工具注册 + 代理服务（派活）+ 预设注册表（读名册）。
+ *
+ *  ⚠️ `sessionProjections` **不进 inject**：cordis 的 `inject` 是「必需依赖」，
+ *  列进去而宿主没有那个服务时整个插件起不来 —— 为了一个可选的提示行付这个代价
+ *  不值。读它走 `ctx.reflect.get(name, false)`（「不需要 inject 的读法」，缺了返回
+ *  `undefined`），见 `projectionsServiceOf()`。
+ */
 export const inject = ['tools', 'subagents', 'agentPresets']
 
 /**
@@ -1457,6 +1463,488 @@ function rememberDispatchPaths(ctx, callerSessionId, childSessionId, task, promp
   return reminder
 }
 
+// ── 文件亲和复用推荐（只推荐、绝不拦截）──────────────────────────────────────
+//
+// `Overlap:` 说的是「这块地方有人碰过」（那个人可能已经死了），`Affinity:` 说的是
+// 「这个工人**还活着**、而且读过你要碰的路径，直接复用他更便宜」——后者更具体、
+// 更可执行，所以放在 `Overlap:` **后面**（一条回执两条可能同时出现）。
+//
+// 复用省的是**时间**而不是 token：实测 `subagent_preset` 回执到子会话第一次
+// write/edit 中位 108.6 秒，而把同一个工人唤醒继续干省掉这段「重新认路」；
+// 复用的上下文更大，缓存命中率并不拉开差距（98.4% vs 96.3%），等效全价反而更贵。
+// ⇒ 文案只讲省时间，**不许**写「省 token」。
+//
+// 数据源只有两处，都不新增落盘体系：
+//   · brief 的 `INPUT` 路径前缀 —— 复用派发路径台账的 `prefixes`（同一条记录）；
+//   · 该 worker 经 `fs/observed` 真读过的**文件绝对路径** —— 取 `observedEvents`，
+//     进程内、只对被本进程派出的、仍存活的工人才有意义（重启后不需要历史工人）。
+//
+// 覆盖率限制（已知、不修）：`fs/observed` 只覆盖 `read` / `read_image`（`pwsh` 里的
+// shell 读、`grep` / `glob` 都不发），所以「读过」是**下界**，宁可漏推荐也不误推荐。
+
+/** 亲和台账的进程内键：`Map<childSessionId, { childId, task, paths, observedPaths, lastActiveAt, callerSessionId }>`。 */
+export const AFFINITY_KEY = Symbol.for('dsh-blackpig-mode:affinity:v1')
+
+/** 每个 worker 最多记多少个「实际读过」的文件路径（取最近的）。 */
+export const AFFINITY_OBSERVED_MAX = 50
+
+/** 上下文占用超过这个比例就不推荐复用（让协调者自己判断风险，别替他决定）。 */
+export const AFFINITY_CONTEXT_MAX_PERCENT = 65
+
+/** `Affinity:` 行的字符上限（宿主回执是给人看的一行，太长反而没人读）。 */
+export const AFFINITY_LINE_MAX = 240
+
+/**
+ * 取（或建）进程内的亲和台账。
+ *
+ * 形状固定为 `Map<childSessionId, entry>`；形状不对就重建 —— 半损坏的状态比空状态
+ * 更危险（与派发路径台账同一取向）。
+ *
+ * @returns {Map<string, { childId: string, task: string, paths: string[], observedPaths: string[], lastActiveAt: number, callerSessionId: string }>}
+ */
+function affinityState() {
+  const bag = globalThis
+  let current = bag[AFFINITY_KEY]
+  if (!(current instanceof Map)) {
+    current = new Map()
+    bag[AFFINITY_KEY] = current
+  }
+  return current
+}
+
+/**
+ * 一条 `fs/observed` 事件是否算「这个工人真读过这个文件」。
+ *
+ * 只认**读过**（`kind === 'present'` 且不是写出来的）：宿主对读、写、编辑、删除都发
+ * 同一个事件，`fs/observed` 本身不区分方向。判据取 `observation.kind === 'present'`，
+ * 与 `blackpig-file-guard` 记基线时的口径一致；写入也会发 `present`，所以这仍然
+ * 只是「碰过」的下界，不是「只读过」——宁可多算，不会因为漏发而误推荐。
+ *
+ * @param observation - 事件里的观察对象。
+ * @returns {boolean}
+ */
+function isPresentObservation(observation) {
+  return observation !== null && typeof observation === 'object' && observation.kind === 'present'
+}
+
+/**
+ * 从一个 target 上取规范化的绝对路径（诊断/展示用，比对一律小写）。
+ *
+ * @param target - 宿主解析出的 target（`displayPath` 是用户可见的绝对路径）。
+ * @returns {string} 空串表示拿不到。
+ */
+function absolutePathOfTarget(target) {
+  try {
+    const display = target?.displayPath
+    if (typeof display === 'string' && display !== '') return display
+    const key = target?.targetKey
+    if (typeof key === 'string' && key !== '') return key
+  } catch {
+    // 读 target 抛错 ⇒ 当没有路径（不记、不推荐）。
+  }
+  return ''
+}
+
+/**
+ * 从 `fs/observed` 的 actor 上取会话 id（`session.id`，兜 `agent.id`）。
+ *
+ * 与 `blackpig-file-guard` 的 `sessionIdOf()` 同一口径：disposed 时 `session` 可能
+ * 已被拆掉，两次读取各自兜错。
+ *
+ * @param actor - 工具执行上下文（`actor.agent`）。
+ * @returns {string} 空串表示拿不到。
+ */
+function childSessionIdOfActor(actor) {
+  try {
+    const agent = actor?.agent
+    let id
+    try {
+      id = agent?.session?.id
+    } catch {
+      id = undefined
+    }
+    if (typeof id !== 'string' || id === '') {
+      try {
+        id = agent?.id
+      } catch {
+        id = undefined
+      }
+    }
+    return typeof id === 'string' ? id : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 记一条「这个子会话读过这个文件」。
+ *
+ * 只记本进程派出去过的工人（台账里有它的记录才记），且只留最近
+ * {@link AFFINITY_OBSERVED_MAX} 条；同一文件重复读只挪到末尾，不重复占位。
+ * 任何异常都吞掉 —— 这是给推荐用的旁路数据，不能影响 read / write 本身。
+ *
+ * @param childSessionId - `fs/observed` 的 actor 所属会话 id。
+ * @param absolutePath - 文件绝对路径。
+ * @returns void
+ */
+function recordObservedPath(childSessionId, absolutePath) {
+  if (childSessionId === '' || absolutePath === '') return
+  const state = affinityState()
+  const entry = state.get(childSessionId)
+  if (entry === undefined || entry === null) return
+  if (!Array.isArray(entry.observedPaths)) entry.observedPaths = []
+  const key = absolutePath.replace(/\//g, '\\').toLowerCase()
+  const kept = entry.observedPaths.filter((item) => String(item).toLowerCase() !== key)
+  kept.push(absolutePath.replace(/\//g, '\\'))
+  while (kept.length > AFFINITY_OBSERVED_MAX) kept.shift()
+  entry.observedPaths = kept
+  entry.lastActiveAt = Date.now()
+}
+
+/**
+ * 释放某个 childSessionId 的亲和记录（`agent/disposed` 用）。
+ *
+ * @param childSessionId - 被释放的子会话 id。
+ * @returns {boolean} 是否真的删掉了。
+ */
+function releaseAffinityOf(childSessionId) {
+  try {
+    return affinityState().delete(childSessionId)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 亲和推荐专用的存活判定：`agents` 服务里的 `get(childId)` 有值才算活着。
+ *
+ * 与 {@link livenessOf} 分开是有意的：`livenessOf` 走 `ctx.get`（inject 检查），
+ * 在这个 scope 里 `agents` 没写进 `inject` ⇒ 它恒为 `unknown`，而**既有**的去重表
+ * 清理逻辑依赖那个「unknown 不清」的语义。这里要的是硬判据（活着/不活着），所以
+ * 走不需要 inject 的读法，且服务取不到时按「不活着」处理（宁可不推荐）。
+ *
+ * @param ctx - 插件上下文。
+ * @param childSessionId - 候选 worker 的会话 id。
+ * @returns {boolean}
+ */
+function isWorkerAlive(ctx, childSessionId) {
+  try {
+    const agents = serviceNoInject(ctx, 'agents')
+    if (agents === undefined || typeof agents.get !== 'function') return false
+    const live = agents.get(childSessionId)
+    return live !== undefined && live !== null
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 读一个服务，**不经过 inject 检查**。
+ *
+ * `ctx.get(name)` 是「带 inject 检查的读法」：名字没写进本插件的 `inject` 就直接抛
+ * `cannot get property "…" without inject`。`ctx.reflect.get(name, false)` 是宿主
+ * 提供的「不需要 inject 的读法」，服务不存在时返回 `undefined`。
+ *
+ * 为什么本模块需要它：`agents`（判存活 / 取 session）与 `sessionProjections`
+ * （读上下文占用）都只服务于**可选**的推荐行；把它们写进 `inject` 会让整个工具在
+ * 缺服务时起不来 —— 为一行提示付这个代价不值。
+ *
+ * @param ctx - 插件上下文。
+ * @param serviceName - 服务名。
+ * @returns 服务实例或 `undefined`。
+ */
+function serviceNoInject(ctx, serviceName) {
+  try {
+    const reflect = ctx.reflect
+    if (reflect !== undefined && reflect !== null && typeof reflect.get === 'function') {
+      const service = reflect.get(serviceName, false)
+      if (service !== undefined && service !== null) return service
+    }
+  } catch {
+    // reflect 不可用 / 读抛错 ⇒ 当没有这个服务。
+  }
+  return undefined
+}
+
+/**
+ * 读 `sessionProjections` 服务（**可选依赖**，不写在 `inject` 里）。
+ *
+ * 推荐行是可选增强：缺服务就不推荐，不能因此让整个工具面起不来。
+ *
+ * @param ctx - 插件上下文。
+ * @returns 服务实例或 `undefined`。
+ */
+function projectionsServiceOf(ctx) {
+  return serviceNoInject(ctx, 'sessionProjections')
+}
+
+/**
+ * 读一个 worker 的上下文占用（诊断型返回：分清「不知道怎么算」与「算出来了」）。
+ *
+ * 三种结果，调用方据此决定：
+ *   · `{ skip: true, reason }` —— **跳过这条候选**（不算通过也不算否决）：取不到
+ *     `sessionProjections` / 取不到 worker 的 session / `contextWindow` 缺失或非法；
+ *   · `{ skip: false, percent: undefined }` —— 有 `contextWindow` 但还没有用量样本
+ *     （例如工人刚派出、还没发出第一次请求）：**仍可推荐，但回执省略占用那句**；
+ *   · `{ skip: false, percent: number }` —— 算出来了，`projectedTokens`（含本轮
+ *     surface 变化，回答「下一次请求」）优先，缺了退 `pressureTokens`。
+ *
+ * 任何异常都退化成 `{ skip: true }`（宁可不推荐，也不拿猜的数去劝人复用）。
+ *
+ * @param ctx - 插件上下文。
+ * @param childSessionId - 候选 worker 的会话 id。
+ * @returns {{ skip: boolean, percent?: number, reason?: string }}
+ */
+function contextOccupancyOf(ctx, childSessionId) {
+  try {
+    const projections = projectionsServiceOf(ctx)
+    if (projections === undefined || typeof projections.snapshot !== 'function') {
+      return { skip: true, reason: 'sessionProjections unavailable' }
+    }
+    const agents = serviceNoInject(ctx, 'agents')
+    const agent = typeof agents?.get === 'function' ? agents.get(childSessionId) : undefined
+    const session = agent?.session
+    if (session === undefined || session === null) return { skip: true, reason: 'candidate session unavailable' }
+    const snapshot = projections.snapshot(session, ['contextPressure'])
+    const pressure = snapshot?.values?.contextPressure
+    if (pressure === null || typeof pressure !== 'object') return { skip: true, reason: 'no contextPressure projection' }
+    const window = pressure.contextWindow
+    // `contextWindow` 缺失 ⇒ 按任务书**跳过这条候选**（既不算通过也不算否决）。
+    if (typeof window !== 'number' || !Number.isFinite(window) || window <= 0) {
+      return { skip: true, reason: 'contextWindow missing' }
+    }
+    const tokens = typeof pressure.projectedTokens === 'number'
+      ? pressure.projectedTokens
+      : (typeof pressure.pressureTokens === 'number' ? pressure.pressureTokens : undefined)
+    if (tokens === undefined || !Number.isFinite(tokens) || tokens < 0) return { skip: false, percent: undefined }
+    return { skip: false, percent: Math.min(100, Math.round((tokens / window) * 100)) }
+  } catch (error) {
+    return { skip: true, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
+ * 生成本次派发的复用推荐（固定一行，≤{@link AFFINITY_LINE_MAX} 字符）。
+ *
+ * 候选须**全部满足**：同 callerSessionId、仍存活（`agents.get` 有值）、与新 brief
+ * 的路径有重叠（目录边界匹配，或 `observedPaths` 命中同一文件所在目录）、上下文
+ * 占用 < 65%（拿不到则跳过该候选）。选重叠路径最多的那个，并列取最近活跃。
+ *
+ * @param ctx - 插件上下文。
+ * @param callerSessionId - 调用方会话 id。
+ * @param prefixes - 本次 brief 的目录前缀。
+ * @param newAbsolutePaths - 本次 brief 里出现的**文件绝对路径**（用于精确命中 observed）。
+ * @returns {string} 推荐文案；无候选为空串。
+ */
+function affinityHintFor(ctx, callerSessionId, prefixes, newAbsolutePaths) {
+  if (callerSessionId === '') return ''
+  if (prefixes.length === 0 && newAbsolutePaths.length === 0) return ''
+  const state = affinityState()
+  if (state.size === 0) return ''
+  /** @type {Array<{ childId: string, overlap: number, sharedPath: string, at: number }>} */
+  const candidates = []
+  const newDirs = new Set(prefixes.map((prefix) => prefix.toLowerCase()))
+  for (const entry of state.values()) {
+    if (entry === null || typeof entry !== 'object') continue
+    if (entry.callerSessionId !== callerSessionId) continue
+    const childId = typeof entry.childId === 'string' ? entry.childId : ''
+    if (childId === '') continue
+    // 存活：`agents.get(childId)` 存在。取不到 agents 服务 ⇒ 当死，不推荐。
+    if (!isWorkerAlive(ctx, childId)) continue
+    const oldPrefixes = Array.isArray(entry.paths) ? entry.paths : []
+    const observed = Array.isArray(entry.observedPaths) ? entry.observedPaths : []
+    /** @type {Set<string>} */
+    const hits = new Set()
+    let sharedPath = ''
+    for (const oldPrefix of oldPrefixes) {
+      for (const newPrefix of prefixes) {
+        if (!prefixIsRelated(newPrefix, oldPrefix)) continue
+        hits.add(newPrefix.toLowerCase())
+        if (sharedPath === '') sharedPath = oldPrefix
+      }
+    }
+    // `observedPaths` 是**文件**绝对路径：命中判据是「它的目录 == 本次某个前缀，
+    // 或它的目录被本次某个前缀覆盖（反向也算）」。
+    for (const observedPath of observed) {
+      const dir = observedPath.replace(/[\\/][^\\/]*$/, '')
+      if (dir === '' || dir === observedPath) continue
+      for (const newPrefix of prefixes) {
+        if (!prefixIsRelated(newPrefix, dir)) continue
+        hits.add(observedPath.toLowerCase())
+        if (sharedPath === '') sharedPath = observedPath
+      }
+    }
+    if (hits.size === 0) continue
+    const occupancy = contextOccupancyOf(ctx, childId)
+    // 不知道怎么算上下文 ⇒ 跳过该候选（不算通过也不算否决）；
+    // 算出来了且 ≥65% ⇒ 不推荐；有窗口但没有用量样本 ⇒ 仍推荐、只是省略那句。
+    if (occupancy.skip) continue
+    if (typeof occupancy.percent === 'number' && occupancy.percent >= AFFINITY_CONTEXT_MAX_PERCENT) continue
+    candidates.push({
+      childId,
+      overlap: hits.size,
+      sharedPath,
+      at: typeof entry.lastActiveAt === 'number' ? entry.lastActiveAt : 0,
+      percent: occupancy.percent,
+    })
+  }
+  if (candidates.length === 0) return ''
+  candidates.sort((a, b) => (b.overlap - a.overlap) || (b.at - a.at))
+  const best = candidates[0]
+  const shortId = best.childId.slice(0, 8)
+  const head = `Affinity: worker ${shortId} is alive and has read ${best.overlap} of these paths (`
+  const mid = '). Reusing it via send_to_subagent skips ~110s of re-orientation.'
+  // 拿不到占用百分比时**省略最后一句**（任务书要求），不写「unknown」占位。
+  const tail = typeof best.percent === 'number' ? ` Its context is at ${best.percent}%.` : ''
+  // 一句话说完；路径用同一套缩略规则，超预算就缩，缩不下就砍掉路径括号内容。
+  const budget = AFFINITY_LINE_MAX - head.length - mid.length - tail.length
+  const shown = budget > 8 ? abbreviatePrefixForReceipt(best.sharedPath, budget) : ''
+  if (shown === '') return (head.replace(/\($/, '') + mid + tail).slice(0, AFFINITY_LINE_MAX)
+  return head + shown + mid + tail
+}
+
+/**
+ * 记下本次派发的亲和台账条目，并返回复用推荐。
+ *
+ * 顺序：先写**本次**记录（这样它的 observed 才有人收集）→ 再用**已有**记录判候选，
+ * 所以新 worker 不会跟自己对上。抓不到任何路径 ⇒ 仍然记台账（路径为空不参与比对），
+ * 因为它的 observedPaths 以后可能有值。
+ *
+ * @param ctx - 插件上下文。
+ * @param callerSessionId - 调用方会话 id。
+ * @param childSessionId - 新派出的 worker id。
+ * @param task - 归一化后的 task 标签。
+ * @param prompt - brief 原文。
+ * @returns {string} 推荐文案（可能为空串）。
+ */
+function rememberAffinity(ctx, callerSessionId, childSessionId, task, prompt) {
+  if (callerSessionId === '') return ''
+  const prefixes = extractPathPrefixes(prompt)
+  const newAbsolutePaths = extractAbsolutePaths(prompt)
+  const state = affinityState()
+  state.set(childSessionId, {
+    childId: childSessionId,
+    callerSessionId,
+    task,
+    paths: prefixes,
+    observedPaths: [],
+    lastActiveAt: Date.now(),
+  })
+  return affinityHintFor(ctx, callerSessionId, prefixes, newAbsolutePaths)
+}
+
+/**
+ * 从 brief 里抓出**文件绝对路径**（不砍文件名，用于 `observedPaths` 精确匹配）。
+ *
+ * 与 {@link extractPathPrefixes} 同一正则、同一逐字清洗，只是不做目录归一；浅层路径
+ * （段数 < {@link DISPATCH_PATH_MIN_SEGMENTS}）同样排除，避免 `C:\a.md` 这种噪声。
+ *
+ * @param text - brief 原文。
+ * @returns {string[]} 文件绝对路径（保持原大小写）；抓不到则空数组。
+ */
+export function extractAbsolutePaths(text) {
+  const found = []
+  if (typeof text !== 'string' || text === '') return found
+  const seen = new Set()
+  try {
+    for (const match of text.matchAll(ABSOLUTE_PATH_RE)) {
+      let raw = match[0].replace(PATH_TRAILING_PUNCTUATION_RE, '')
+      raw = raw.replace(/[\\/]+$/, '')
+      if (!/^[A-Za-z]:[\\/]/.test(raw)) continue
+      const parts = raw.split(/[\\/]+/).filter((part) => part !== '')
+      if (parts.length < DISPATCH_PATH_MIN_SEGMENTS + 1) continue
+      const key = raw.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      found.push(parts[0] + '\\' + parts.slice(1).join('\\'))
+      if (found.length >= DISPATCH_PATH_PREFIX_MAX) break
+    }
+  } catch {
+    // 异常 ⇒ 当没有路径。
+  }
+  return found
+}
+
+/**
+ * 亲和判定的**只读诊断**（离线验证 / 排障用，不参与任何判定）。
+ *
+ * 返回每个台账候选被拒在哪一步 —— 「没有 `Affinity:` 行」有多种原因（没有台账、
+ * caller 不同、工人已死、路径不重叠、上下文拿不到、上下文超限），只看回执分不清。
+ * 这里把同一套判据跑一遍并把中间值带出来；它从不写状态、从不影响派发。
+ *
+ * @param ctx - 插件上下文。
+ * @param callerSessionId - 调用方会话 id。
+ * @param prompt - 本次 brief 原文。
+ * @returns `{ callerSessionId, prefixes, entries: [...] }`
+ */
+export function affinityDiagnose(ctx, callerSessionId, prompt) {
+  const out = { callerSessionId, prefixes: [], entries: [], error: null }
+  try {
+    out.prefixes = extractPathPrefixes(prompt)
+    const newAbsolutePaths = extractAbsolutePaths(prompt)
+    out.newAbsolutePaths = newAbsolutePaths
+    const state = affinityState()
+    for (const entry of state.values()) {
+      const childId = typeof entry?.childId === 'string' ? entry.childId : ''
+      const item = {
+        childId,
+        sameCaller: entry?.callerSessionId === callerSessionId,
+        alive: childId === '' ? false : isWorkerAlive(ctx, childId),
+        oldPrefixes: Array.isArray(entry?.paths) ? entry.paths.length : 0,
+        observedPaths: Array.isArray(entry?.observedPaths) ? entry.observedPaths.length : 0,
+        overlap: 0,
+        percent: undefined,
+        reason: '',
+      }
+      try {
+        const oldPrefixes = Array.isArray(entry?.paths) ? entry.paths : []
+        const observed = Array.isArray(entry?.observedPaths) ? entry.observedPaths : []
+        let hits = 0
+        for (const oldPrefix of oldPrefixes) {
+          for (const newPrefix of out.prefixes) if (prefixIsRelated(newPrefix, oldPrefix)) hits += 1
+        }
+        for (const observedPath of observed) {
+          const dir = observedPath.replace(/[\\/][^\\/]*$/, '')
+          if (dir === '' || dir === observedPath) continue
+          for (const newPrefix of out.prefixes) if (prefixIsRelated(newPrefix, dir)) hits += 1
+        }
+        item.overlap = hits
+        item.percent = childId === '' ? undefined : contextOccupancyOf(ctx, childId).percent
+        // Why the percent was unavailable: keep the raw projection read, errors included.
+        try {
+          const occupancy = childId === '' ? { skip: true, reason: 'no childId' } : contextOccupancyOf(ctx, childId)
+          item.occupancySkip = occupancy.skip
+          item.occupancyReason = occupancy.reason ?? null
+          const projections = projectionsServiceOf(ctx)
+          item.hasProjections = projections !== undefined
+          const agents = serviceNoInject(ctx, 'agents')
+          item.hasAgents = agents !== undefined
+          const agent = typeof agents?.get === 'function' ? agents.get(childId) : undefined
+          item.hasSession = agent?.session !== undefined && agent?.session !== null
+          if (projections !== undefined && agent?.session !== undefined) {
+            const snap = projections.snapshot(agent.session, ['contextPressure'])
+            item.rawPressure = snap?.values?.contextPressure ?? null
+          }
+        } catch (error) {
+          item.percentError = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+        }
+      } catch (error) {
+        item.reason = 'eval threw: ' + (error instanceof Error ? error.message : String(error))
+      }
+      if (!item.sameCaller) item.reason ||= 'different caller'
+      else if (!item.alive) item.reason ||= 'not alive'
+      else if (item.overlap === 0) item.reason ||= 'no path overlap'
+      else if (item.occupancySkip === true) item.reason ||= 'context unknown, candidate skipped (' + String(item.occupancyReason) + ')'
+      else if (typeof item.percent === 'number' && item.percent >= AFFINITY_CONTEXT_MAX_PERCENT) item.reason ||= 'context at/over limit'
+      else item.reason ||= 'candidate'
+      out.entries.push(item)
+    }
+  } catch (error) {
+    out.error = error instanceof Error ? error.message : String(error)
+  }
+  return out
+}
+
 /**
  * 只读快照（诊断 / 离线单测用）。返回深拷贝，调用方改不坏内部状态。
  *
@@ -1605,6 +2093,14 @@ export function apply(ctx, config) {
     return picked
   })()
 
+  /**
+   * 文件亲和复用推荐的总开关（`config.affinityHint: false` 关闭）。
+   *
+   * 关掉后：不订阅 `fs/observed`、不记台账、回执里不出 `Affinity:` 行。默认开。
+   * 只影响「推荐」，从不影响 ok/拒绝语义 —— 关掉只是少一行提示。
+   */
+  const affinityEnabled = config?.affinityHint !== false
+
   // ── 批二②：派活去重表的释放路径 ────────────────────────────────────────────
   // 子会话结束 = 那个 slug 可以再派。`agent/disposed` 是 emit（不是 serial），监听器
   // 抛错只被宿主 warn 掉、不会传染；这里仍整体包 try —— disposed 时 `session` 可能
@@ -1618,6 +2114,7 @@ export function apply(ctx, config) {
         if (id === undefined) return
         releaseDispatchClaimsOf(dispatchClaimsState(), id)
         releaseDispatchPathsOf(dispatchPathsState(), id)
+        releaseAffinityOf(id)
       } catch (error) {
         warn(
           'releasing dispatch claims of a disposed agent threw — a stale claim may outlive the session. ' +
@@ -1627,6 +2124,32 @@ export function apply(ctx, config) {
     })
   } catch (error) {
     warn(`could not subscribe to agent/disposed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  // ── 亲和台账的数据源：`fs/observed`（只能拿到 read / read_image，见上方说明）──
+  // 契约要求同步监听器：整个函数体包 try，异常只 warn，绝不影响 read / write 本身。
+  // 注意这是**全局广播**（不受 preset scope 限制），所以要先在台账里查得到这个
+  // childSessionId 才记 —— 别的 preset / 别的会话读的文件与本工具无关。
+  if (affinityEnabled) {
+    try {
+      ctx.on('fs/observed', (target, observation, actor) => {
+        try {
+          if (!isPresentObservation(observation)) return
+          const childSessionId = childSessionIdOfActor(actor)
+          if (childSessionId === '') return
+          const absolutePath = absolutePathOfTarget(target)
+          if (absolutePath === '') return
+          recordObservedPath(childSessionId, absolutePath)
+        } catch (error) {
+          warn(
+            'the affinity observed-path recorder threw; the observation is unaffected. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        }
+      })
+    } catch (error) {
+      warn(`could not subscribe to fs/observed — affinity hints disabled: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /**
@@ -2078,8 +2601,10 @@ export function apply(ctx, config) {
           )
         }
       }
-      // ── 派发路径重叠提醒（只提醒、绝不拦截）────────────────────────────────
+      // ── 派发路径重叠提醒 + 文件亲和复用推荐（都只提醒/推荐、绝不拦截）──────
       // 放在**成功之后**：先登记、再回执。异常一律 catch → 本次派发照常成功。
+      // 顺序固定：`Overlap:` 在前（「这块有人碰过」可能已死），`Affinity:` 在后
+      // （「这个还活着、直接复用」更具体、更 actionable）。
       let overlapLine = ''
       try {
         overlapLine = rememberDispatchPaths(ctx, callerSessionId, childSessionId, taskSlug, prompt, resolveDispatchTtl(config))
@@ -2088,6 +2613,17 @@ export function apply(ctx, config) {
           'the dispatch-path overlap check threw; skipping the reminder for this dispatch. ' +
             'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
         )
+      }
+      let affinityLine = ''
+      if (affinityEnabled) {
+        try {
+          affinityLine = rememberAffinity(ctx, callerSessionId, childSessionId, taskSlug, prompt)
+        } catch (error) {
+          warn(
+            'the file-affinity check threw; skipping the reuse hint for this dispatch. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        }
       }
       return {
         ok: true,
@@ -2101,7 +2637,8 @@ export function apply(ctx, config) {
           'what you dispatched, ' +
           'then either end your turn (its completion notice will wake you) or do independent work ' +
           'that writes different files (a peer write to a file another worker holds is rejected).' +
-          (overlapLine === '' ? '' : ' ' + overlapLine),
+          (overlapLine === '' ? '' : ' ' + overlapLine) +
+          (affinityLine === '' ? '' : ' ' + affinityLine),
         evidence: {
           broken: null,
           presetId,

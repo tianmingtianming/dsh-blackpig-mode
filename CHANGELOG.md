@@ -1,4 +1,19 @@
 # Changelog — dsh-blackpig-mode
+## 1.1.0（2026-11-29）：文件亲和复用推荐（只推荐，绝不拦截）
+
+> **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次只**新增**一行回执与一本进程内台账，`ok` / 拒绝语义一个字未动。
+
+**一句话**：`subagent_preset` 派新工人成功后，若同一协调者手上还有**仍存活**、且读过你要碰的路径的老工人，就在回执末尾补一行 `Affinity: …`，点名是谁、重叠几条路径、为什么值得复用、它自己的上下文到多少了。
+
+- **与 `Overlap:` 的分工**：`Overlap:` 说的是「这块地方有人碰过」（那个人可能已经死了）；`Affinity:` 说的是「这个工人**还活着**、可以直接复用」。两条同时出现时 `Affinity:` 在后（更 actionable）。
+- **判据（四条全中才算候选）**：同 `callerSessionId`；`agents.get(childId)` 仍存活；与新 brief 的路径**重叠**（目录边界匹配复用现有 `prefixIsRelated`，`observedPaths` 按文件所在目录比）；上下文占用 `< 65%`。选重叠路径最多的，并列取最近活跃。无候选 ⇒ **什么都不加**（零噪音）。
+- **数据来源**：`fs/observed`（宿主读成功时发，全局广播）+ brief 的 `INPUT` 路径前缀。台账是 `globalThis[Symbol.for('dsh-blackpig-mode:affinity:v1')]`，**进程内、不落盘**（重启后不需要知道历史工人），每个工人留最近 50 条实际读过的文件绝对路径，`agent/disposed` 释放。
+- **文案只讲省时间，绝不讲省 token**：复用省的是「重新认路」——实测 `subagent_preset` 回执到子会话第一次 write/edit 中位 **108.6 秒**；缓存命中率复用 98.4% vs 单次 96.3% 拉不开差距，且复用上下文更大、等效全价反而更贵，所以**不能**拿 token 当理由。
+- **拿不到占用百分比就省略那一句**：`contextWindow` 缺失时按任务书**跳过该候选**（不算通过也不算否决）；有窗口但还没有用量样本时可推荐、只是省略最后那句，绝不编一个数。
+- **失败取向**：任何异常（投影读抛错、台账读抛错）一律 catch 后跳过推荐并 warn 一行，**派发照常成功**；`affinityHint: false` 可整条关掉。
+- **局限**：`fs/observed` 只覆盖 `read` / `read_image`，`pwsh` 里的 shell 读与 `grep` / `glob` **不发事件**（约 1/3 覆盖率）⇒ 「读过」是**下界**，宁可漏推荐也不误推荐。
+- **离线验证**（宿主副本 + 生产 profile 只读副本，独立 `DSH_HOME`，未重启）：V1 命中（点名 A、含具体路径、`~110s`、`context is at 1%`，184 字符）；V2 工人已死 ⇒ 无 `Affinity:`；V3 路径不重叠 ⇒ 无；V4 占用 66% ⇒ 无（`Overlap:` 仍在）、占用 10% ⇒ 有（65% 阈值与判据一行未改，只在投影缝上注入占用值做 A/B）；V5 `Overlap`/`Affinity` 共存且后者在后，`brief-not-structured` / `duplicate-task` / `reuse-mode-mismatch` / `failure-not-delegated` / `FS_STALE_WRITE_BASELINE` / `FS_CLAIMED_BY_PEER` 全部仍生效；V6 投影读抛错 6 次、台账读抛错 1 次 ⇒ 派发仍成功且无该行，故障撤除后该行回来；V7 名册 10 模式 / `blackpig-worker` 30 项 / `dsh_im_` 0，与未改版基线逐项一致。
+
 ## 1.1.0（2026-11-29）：写前版本比对（挡住陈旧读改写）
 
 > **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次只**新增**一层写前校验，不改 `FS_CLAIMED_BY_PEER` 的任何行为。

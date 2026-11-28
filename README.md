@@ -396,6 +396,22 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 阈值：重叠对手 ≥1 且重叠前缀 ≥1；brief 里抓不到路径则不记也不提醒。**它绝不拦截派发**：路径解析、台账读写的任何异常都只 `warn` 并跳过提醒，`ok` / 拒绝语义不变；文案固定，不含时间戳或随机量。
 
+### 文件亲和复用推荐（只推荐，绝不拦截）
+
+`Overlap:` 只说「这块地方有人碰过」——那个人可能已经死了。同一本台账上还记着每个 worker **实际读过哪些文件**（宿主 `fs/observed`，读成功时发），所以在派发**成功之后**再判一次：若本会话还有**仍存活**、且读过你要碰的路径的老工人，回执末尾再补一行（≤240 字符）：
+
+`Affinity: worker <id 前 8 位> is alive and has read <n> of these paths (<第 1 条重叠路径>). Reusing it via send_to_subagent skips ~110s of re-orientation. Its context is at <pct>%.`
+
+候选须**四条全中**：① 同 `callerSessionId`；② `agents.get(childId)` 仍存活；③ 与新 brief 的路径重叠（目录边界匹配复用 `Overlap:` 那套 `prefixIsRelated`；`observedPaths` 按文件所在目录比）；④ 上下文占用 **< 65%**（`sessionProjections.snapshot(session, ['contextPressure'])`，`projectedTokens ?? pressureTokens` ÷ `contextWindow`）。选重叠路径最多的，并列取最近活跃。**无候选 ⇒ 回执一个字都不加。**
+
+顺序有意义：两条同时出现时 `Affinity:` 在 `Overlap:` **后面**（更具体、更 actionable）。**理由只讲省时间，不许讲省 token**：实测 `subagent_preset` 回执到子会话第一次 write/edit 中位 **108.6 秒**，复用省的是这段「重新认路」；缓存命中率复用 98.4% vs 单次 96.3% 拉不开差距，且复用上下文更大、等效全价反而更贵。
+
+`contextWindow` 缺失 ⇒ **跳过该候选**（既不算通过也不算否决）；有窗口但还没有用量样本 ⇒ 仍可推荐，只是**省略 "Its context is at …%" 那句**，绝不编数。任何异常（投影读抛错 / 台账读抛错 / 服务缺失）一律 catch 后跳过推荐并 `warn` 一行，**派发照常成功**。`affinityHint: false` 可整条关掉。
+
+台账是进程内的 `globalThis[Symbol.for('dsh-blackpig-mode:affinity:v1')]`（**不落盘**：重启后没必要知道历史工人），每个 worker 留最近 50 条实际读过的文件绝对路径，`agent/disposed` 释放。
+
+**已知限制**：`fs/observed` 只覆盖 `read` / `read_image`，`pwsh` 里的 shell 读与 `grep` / `glob` **不发事件**（约 1/3 覆盖率）⇒「读过」只是**下界**，取向是宁可漏推荐也不误推荐。
+
 ### 附：人格压缩（同版落地，不属「机制」）
 
 `persona.prefix` 由 **8,105 → 7,285 字符**（按字符/4 粗估约 **2,026 → 1,821 token**；实测日期 2026-11-27）。删掉的是**已被代码接管**的提醒（机制会拦的事不再靠人格反复叮嘱），新增一条判据：**一条 brief = 一个产物**——说不清具体产物、或要读 ≥5 个不相关文件，就按产物拆，不按阶段拆。同轮再次收敛（2026-11-27）：`**Every brief stands alone.**` 那句 132 → 95 字符，人格总量 **7,285 → 7,248 字符**（段数仍 10）。
