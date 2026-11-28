@@ -1,5 +1,10 @@
 /**
- * blackpig-watchdog — 父侧卡死看门狗：**四证判活，只有四证全空才计时**（自控实现，零第三方依赖）。
+ * blackpig-watchdog — 父侧看门狗：**四证判活 + 结算对账 + 上下文阈值提醒**（自控实现，零第三方依赖）。
+ *
+ * 三件事共用同一个 30 s tick，判据互斥、互不干扰：
+ *   ① **卡死监控**：四证判活，只有四证全空才计时（`[WATCHDOG-STALLED]`）。
+ *   ② **结算对账 A+B**：工人已死但父从未收到结算 ⇒ 补发（`[SETTLE-MISSED]`）。
+ *   ③ **上下文阈值提醒**：工人上下文 `>= 65%` ⇒ 提醒父一次（`[CTX-HIGH]`）。
  *
  * ── 它解决什么 ────────────────────────────────────────────────────────────────
  *
@@ -74,6 +79,50 @@
  *   父会话取不到（`agents.get` 返回 `undefined`）时**只记日志、什么都不做** ——
  *   没有父会话就没有可唤醒的人。
  *
+ * ── 结算对账（A+B）──────────────────────────────────────────────────────────
+ *
+ * 与上面「四证判活」是**互补的一对**，分工不许混：
+ *   · 卡死监控管「工人还活着，但一直不出声」——证据是四证全空。
+ *   · 本机制管「工人**已经死了**，父却一次都没收到结算」——证据是父日志里
+ *     少了一条 `subagent-settled`。两者判据互斥，`watched.delete` 的语义因此
+ *     **保持原样**（`agent/disposed` 只做释放，不在这里补通知）。
+ *
+ * 缺口从哪来（宿主明确的设计，不是 bug）：
+ *   `dsh-subagent/src/manager.ts` 的 `notifySettlement()` 在
+ *   `parent === undefined || parent.ctx.fiber.state !== FiberState.ACTIVE
+ *    || rootOf(parent) !== activation.root` 时**直接 return、连 warn 都不打**；
+ *   `dsh-subagent/README.md` 把这条写成「emits its notice after settlement
+ *   **only if the creator is still online**」。实测 243 个直接子会话里 12 个
+ *   落进这个缺口，其中 9 个距父的 `session/end-seed` 只差 7 秒（宿主重开那一刻
+ *   父 fiber 已非 ACTIVE）。
+ *
+ * 两个方向都必须做，少一个就修不掉实测里那 12 例：
+ *   **A（父仍在，只是通知漏发）**：`subagent/end` 在 `notifySettlement()` **之后**
+ *     发出（`manager.ts:1108`，字段含 `parentSessionId` / `id` / `stopReason`），
+ *     所以收到它就等于「宿主结算完了」。把这条记成「应收」，在 tick 里与父日志的
+ *     `user/message.source.kind === 'subagent-settled'` 且 `senderSessionId` 相同的
+ *     集合求**差集**；差集非空、且该 child 已不在 `agents` 注册表（确已死）⇒
+ *     给父 `followup` 一条补发通知。**只补一次**。
+ *   **B（重启 / 父已 dispose）**：「应收」落盘到
+ *     `~/.dsh/blackpig-settle-ledger/`（一文件一记录，照抄
+ *     `blackpig-file-guard.mjs` 的基线落盘做法）。父下次 `agent/created` 或 tick
+ *     时读回，仍按上面同一套差集判据补发。**不靠 `globalThis` 内存**——重启即失
+ *     正是要修的根因。
+ *
+ * ── 上下文阈值提醒 ───────────────────────────────────────────────────────────
+ *
+ * 同一个 tick 里对**本会话派出、仍在跑**的工人查一次上下文占用，`pct >= 65` 就
+ * 提醒父一次（宿主 compaction 线是 80%，`dsh-compaction-basic/src/config.ts:20`
+ * `DEFAULT_THRESHOLD_RATIO = 0.8`，留 15 个点让协调者有时间收尾/交接）。
+ *
+ * 取值三个坑（都已核实，别改回去）：
+ *   ① `contextPressure` 单元标了 `summary: false`，**必须显式传 keys** 取
+ *      （`snapshot(session, ['contextPressure'])`），默认摘要里没有它。
+ *   ② `contextWindow` 缺失时**返回 null 并跳过**，不能当 0 算（那会把每个工人
+ *      都算成 100%）。
+ *   ③ **不用** `ctx.tokenMeter.contextPressure()`：它拿不到 `projectedTokens`，
+ *      压缩后感知滞后。用 `snapshot` 的 `projectedTokens ?? pressureTokens`。
+ *
  * ── 失败安全（本模块最重要的性质）────────────────────────────────────────────
  *
  *   ① **证据源取不到 ⇒ 这个孩子永久退出监控**，记一次 `SKIPPED_MARKER` 日志：
@@ -103,11 +152,24 @@ export const name = 'blackpig-watchdog'
 /**
  * 不 `inject` 任何服务。
  *
- * `jobs` / `agents` 都在**调用期**才去取，且**允许取不到**：声明注入
- * 会把这一行绑在宿主服务的就绪时机上，服务缺席时整行不装载 —— 而本行「取不到就
- * 永久跳过这个孩子」的取向恰恰相反（与 `blackpig-file-guard.mjs:64-70` 同一条取舍）。
+ * `jobs` / `agents` / `sessionProjections` / `sessionQuery` 都在**调用期**才去取，
+ * 且**允许取不到**：声明注入会把这一行绑在宿主服务的就绪时机上，服务缺席时整行
+ * 不装载 —— 而本行「取不到就永久跳过这个孩子」的取向恰恰相反（与
+ * `blackpig-file-guard.mjs:64-70` 同一条取舍）。
  */
 export const inject = []
+
+/**
+ * 落盘用的三个 Node 内建模块。
+ *
+ * 本包在 profile 里**没有** `@deepseek-ai/*` 宿主包（它们都在 `app.asar` 里），
+ * 所以这里只 import 内建模块 —— 与 `blackpig-file-guard.mjs:59-63` 同一条约束
+ * （那里能 import `@deepseek-ai/dsh-fs` 是因为守卫本就换成名宿主面，本模块不需要）。
+ */
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 /** 全局状态键。`Symbol.for` 让同进程多份副本/多次 apply 共享同一份事实。 */
 const STATE_KEY = Symbol.for('dsh-blackpig-mode:watchdog:v1')
@@ -163,11 +225,93 @@ const MAX_WATCHED = 256
 /** 「永久跳过」名单上限（只留最近 64 条，够解释现象即可）。 */
 const MAX_SKIPPED = 64
 
+// ── 结算对账（A+B）的常量 ────────────────────────────────────────────────────
+
+/** 补发通知正文的开头标记（逐字要求，便于 grep 与模型识别）。 */
+export const SETTLE_NOTICE_MARKER = '[SETTLE-MISSED]'
+
+/** 结算台账目录名，落在 `os.homedir()/.dsh/` 下。 */
+export const SETTLE_DIR_NAME = 'blackpig-settle-ledger'
+
+/** 补发通知正文字符上限（user 角色消息，会占父会话上下文）。 */
+export const SETTLE_NOTICE_MAX_CHARS = 200
+
+/** 台账 TTL：24 小时。超期的「应收」不再补（父母早就不关心这件事了）。 */
+export const SETTLE_TTL_MS = 24 * 60 * 60 * 1000
+
+/** 台账文件上限（一文件一记录，超了按 `at` 最旧淘汰）。 */
+export const SETTLE_MAX_FILES = 2000
+
+/** 每 N 次写台账惰性清理一次（不开独立定时器）。 */
+const SETTLE_SWEEP_EVERY = 50
+
+/** 进程内「应收」表上限（真实会话树的直接子会话远小于它）。 */
+const MAX_SETTLE_RECEIVABLE = 1024
+
+/**
+ * 同一 (parent, child) 最多尝试投递几次。
+ *
+ * 为什么要有上限：「父一直唤不醒」是正常状态（父 fiber 非 ACTIVE 时 `followup`
+ * 会**静默丢弃**，这正是我们要绕开的宿主行为）。没有上限就是每 30 秒一条 warn
+ * 的无底洞；有上限才能「试够就放弃并留痕」（`gave-up`）。
+ */
+export const SETTLE_MAX_ATTEMPTS = 5
+
+/** 两次投递尝试之间的最短间隔：30 秒（= 一个 tick），保证不会一秒内连发。 */
+export const SETTLE_RETRY_MIN_MS = 30000
+
+/**
+ * 投递后的核对窗口：发完**不立刻认账**，等父日志里真的出现那条消息。
+ *
+ * 选「延迟核对」而不是「同步等待 2–5 秒」：tick 里同步 await 会卡住整轮巡检
+ * （看门狗是同步 tick）。所以发送时只记 `pending`，下一次 tick 先做核对：
+ * 父日志里出现本次投递的凭据 ⇒ 才算送达，才清账、才写 `settleSent`。
+ */
+export const SETTLE_VERIFY_WINDOW_MS = 120000
+
+/** 父日志里「结算通知」的判据：`source.kind` 逐字取自 `dsh-subagent/src/continuation-messages.ts:30`。 */
+const SETTLED_KIND = 'subagent-settled'
+
+/**
+ * 本模块自己补发的通知在父日志里的识别标记。
+ *
+ * 补发用的是 `noticeMessage()`（`source.kind` 为 `'user'`），所以**不能**靠
+ * `kind` 认出来 —— 靠正文里的 `[SETTLE-MISSED] 工人 <前8位>` 认。这也是为什么
+ * `settleBody()` 的格式必须固定、且 id **只取前 8 位**：它是凭据的一部分。
+ */
+function settleReceiptNeedle(childId) {
+  return `${SETTLE_NOTICE_MARKER} 工人 ${childId.slice(0, 8)}`
+}
+
+/** 上下文提醒在父日志里的识别标记（同样靠固定正文前缀 + id 前 8 位）。 */
+function ctxReceiptNeedle(childId) {
+  return `${CTX_NOTICE_MARKER} 工人 ${childId.slice(0, 8)}`
+}
+
+// ── 上下文阈值提醒的常量 ──────────────────────────────────────────────────────
+
+/** 提醒标记（逐字要求）。 */
+export const CTX_NOTICE_MARKER = '[CTX-HIGH]'
+
+/** 触发阈值（百分点）。宿主 compaction 线 80%，留 15 个点余量。 */
+export const CTX_THRESHOLD_PCT = 65
+
+/** 复位阈值：回落至此以下才允许再次提醒（防在 65% 上下抖动刷屏）。 */
+export const CTX_RESET_PCT = 50
+
+/** 提醒正文字符上限。 */
+export const CTX_NOTICE_MAX_CHARS = 200
+
+/** `contextPressure` 投影键（`dsh-token-meter/src/projection.ts` 的 `SessionProjectionMap` 成员）。 */
+const CONTEXT_PRESSURE_KEY = 'contextPressure'
+
 /**
  * 取（或建）进程内的看门狗状态。
  *
  * 形状不对就**整体重建**：半损坏的状态比空状态更危险（可能让某个孩子带着错的
  * `openTools` 永久活着，或让别处读到不存在的方法）。
+ * 结算对账与上下文提醒的新表都挂在这里，**同样允许缺席**：老状态被本版读到时就地
+ * 补齐字段，而不是整体丢弃（丢弃会连带清空仍在监控的 `watched`）。
  */
 function state() {
   const bag = globalThis
@@ -182,6 +326,20 @@ function state() {
     current = { watched: new Map(), skipped: new Map(), active: undefined }
     bag[STATE_KEY] = current
   }
+  // 结算对账：「应收」= 宿主说结算了但父可能没收到；「已补」= 已补发过。
+  if (!(current.settleReceivable instanceof Map)) current.settleReceivable = new Map()
+  if (!(current.settleSent instanceof Set)) current.settleSent = new Set()
+  current.settleWrites ??= { count: 0 }
+  // 上下文提醒：已提醒过的工人（`pct` 回落到复位线以下才移除）。
+  if (!(current.ctxNotified instanceof Map)) current.ctxNotified = new Map()
+  current.ctxUnavailable ??= { noted: false }
+  // **独立的「本会话派出过哪些工人」登记表**。
+  //
+  // 为什么不复用 `watched`：`watched` 会因为证据源（`jobs`）缺失而 `retire()` 整条
+  // 移除 —— 那是卡死监控的正确取向（判不准就别计时），但上下文提醒根本不需要 jobs
+  // 服务。把两件事绑在同一张表上，会让「jobs 不可用」顺带把上下文提醒也关掉。
+  // 这张表只记身份（谁派了谁），不参与任何判活。
+  if (!(current.spawned instanceof Map)) current.spawned = new Map()
   return current
 }
 
@@ -475,6 +633,22 @@ function watch(ctx, warn, agent, at) {
   if (childId === undefined) return
 
   const bag = state()
+  // 无论卡死监控要不要这个孩子，**身份先登记**：上下文提醒只依赖「谁派了谁」，
+  // 不依赖 jobs 证据源（见 `state()` 里 `spawned` 那段）。
+  try {
+    const parentId = parentIdOf(agent)
+    if (parentId !== undefined) {
+      if (!(bag.spawned instanceof Map)) bag.spawned = new Map()
+      if (bag.spawned.size >= MAX_WATCHED && !bag.spawned.has(childId)) {
+        const oldest = bag.spawned.keys().next()
+        if (oldest.done !== true) bag.spawned.delete(oldest.value)
+      }
+      bag.spawned.set(childId, { parentId, at })
+    }
+  } catch {
+    // 登记失败最多让这个工人少了上下文提醒，不影响卡死监控。
+  }
+
   if (bag.skipped.has(childId)) return
 
   const existing = bag.watched.get(childId)
@@ -647,11 +821,765 @@ function notifyParent(ctx, warn, childId, entry, silentMs, evidence, at) {
   return true
 }
 
+// ── 结算对账 A+B ────────────────────────────────────────────────────────────
+
+/**
+ * 解析台账目录：`os.homedir()/.dsh/blackpig-settle-ledger`。
+ *
+ * 与 `blackpig-file-guard.mjs` 的 `staleDir()` 同一条取舍：用 `os.homedir()`
+ * 而不是硬编码用户名，且**有意不跟随 `DSH_HOME`** —— 台账是「这台机器上发生过
+ * 什么」，跟随后离线验证会写进临时 HOME，真实路径永远空着。
+ *
+ * @returns 绝对目录路径；解析失败返回 `undefined`（调用方据此静默停用）。
+ */
+/**
+ * 台账目录的环境变量覆盖（**只给验证与排障用**）。
+ *
+ * 默认恒为 `os.homedir()/.dsh/blackpig-settle-ledger`（与
+ * `blackpig-file-guard.mjs` 的基线目录同口径，**有意不跟随 `DSH_HOME`**：台账是
+ * 「这台机器上发生过什么」，跟随后离线验证会写进临时 HOME、真实路径永远空着）。
+ * 离线验证必须能把台账指到工作区内，否则会往生产 `~/.dsh` 里塞测试记录 —— 那正是
+ * 本变量存在的理由。生产不设它。
+ */
+export const SETTLE_DIR_ENV = 'DSH_BLACKPIG_SETTLE_LEDGER_DIR'
+
+/** 解析台账目录：env 覆盖优先，否则 `os.homedir()/.dsh/blackpig-settle-ledger`。 */
+function settleDir() {
+  try {
+    const override = process.env?.[SETTLE_DIR_ENV]
+    if (typeof override === 'string' && override.trim() !== '') return path.resolve(override.trim())
+  } catch {
+    // 读环境变量失败就走默认路径。
+  }
+  try {
+    return path.join(os.homedir(), '.dsh', SETTLE_DIR_NAME)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 一条「应收」记录的落盘位置。键 = `parentSessionId`，文件名 = 前 8 位 + hash。
+ *
+ * 一个父会话一个文件（而不是一条记录一个文件）：补发判据天然按父聚合，按父切分
+ * 可以让一次读取就把这个父的全部待补项拿到，也避免了「同一父几十条记录」的目录膨胀。
+ * 文件名带 hash 而不是裸 id：会话 id 可能含非法字符或超长。
+ *
+ * @param parentId - 父会话 id。
+ * @returns `{ file, dir }`，不可用时 `undefined`。
+ */
+function settleRecordPath(parentId) {
+  const dir = settleDir()
+  if (dir === undefined) return undefined
+  if (typeof parentId !== 'string' || parentId === '') return undefined
+  const hash = createHash('sha256').update(parentId, 'utf8').digest('hex').slice(0, 16)
+  return { file: path.join(dir, `${hash}.json`), dir }
+}
+
+/**
+ * 读一个父会话的台账。
+ *
+ * 任何读取 / 解析失败都返回 `[]`（= 没有待补记录），绝不因为磁盘上的半截 JSON 而抛。
+ *
+ * 每条记录的形状（全部字段都可缺失，读时逐项兜底）：
+ *   `{ childId, stopReason, at, attempts, state, lastAttemptAt, gaveUpAt }`
+ *   `state` = `'receivable'`（还没发）| `'pending'`（发了，等父日志凭据）|
+ *             `'gave-up'`（试够 SETTLE_MAX_ATTEMPTS 次仍未确证，停止重试，留痕）
+ *
+ * @param parentId - 父会话 id。
+ * @returns 归一化后的记录数组。
+ */
+function readSettleRecords(parentId) {
+  const record = settleRecordPath(parentId)
+  if (record === undefined) return []
+  try {
+    const parsed = JSON.parse(fs.readFileSync(record.file, 'utf8'))
+    if (parsed === null || typeof parsed !== 'object') return []
+    // 记录里的父 id 与当前不一致 ⇒ 视作没有记录（hash 撞车 / 文件被换）。
+    if (typeof parsed.parentId === 'string' && parsed.parentId !== parentId) return []
+    const items = Array.isArray(parsed.items) ? parsed.items : []
+    return items
+      .filter((item) => item !== null && typeof item === 'object')
+      .map((item) => ({
+        childId: typeof item.childId === 'string' ? item.childId : '',
+        stopReason: typeof item.stopReason === 'string' ? item.stopReason : '',
+        at: Number.isFinite(item.at) ? item.at : 0,
+        attempts: Number.isFinite(item.attempts) && item.attempts >= 0 ? Math.floor(item.attempts) : 0,
+        state: typeof item.state === 'string' ? item.state : 'receivable',
+        lastAttemptAt: Number.isFinite(item.lastAttemptAt) ? item.lastAttemptAt : 0,
+        gaveUpAt: Number.isFinite(item.gaveUpAt) ? item.gaveUpAt : 0,
+      }))
+      .filter((item) => item.childId !== '')
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 写一个父会话的台账（原子替换：同目录临时文件 + rename，避免读到半截 JSON）。
+ *
+ * 空数组 = 删掉这个文件（没有待补项就不该留空壳，否则惰性清理要为空壳白跑一遍）。
+ *
+ * @returns `'ok'` / `'denied'`（沙箱挡住 `~/.dsh`）/ `'fail'`。调用方一律不阻断主流程。
+ */
+function writeSettleRecords(parentId, items) {
+  const record = settleRecordPath(parentId)
+  if (record === undefined) return 'fail'
+  if (items.length === 0) {
+    try {
+      fs.unlinkSync(record.file)
+    } catch {
+      // 本来就不存在 / 删不掉都无害：下次写入会覆盖。
+    }
+    return 'ok'
+  }
+  const tmp = `${record.file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
+  try {
+    fs.mkdirSync(record.dir, { recursive: true })
+    const body = JSON.stringify({ parentId, items })
+    fs.writeFileSync(tmp, body, 'utf8')
+    fs.renameSync(tmp, record.file)
+    return 'ok'
+  } catch (error) {
+    try {
+      fs.unlinkSync(tmp)
+    } catch {
+      // 临时文件清不掉不影响主流程。
+    }
+    const code = error instanceof Error ? error.code : undefined
+    return code === 'EPERM' || code === 'EACCES' || code === 'EROFS' ? 'denied' : 'fail'
+  }
+}
+
+/**
+ * 惰性清理台账：删超 TTL 的整文件，并在文件数超上限时按文件 mtime 最旧淘汰。
+ *
+ * 每 {@link SETTLE_SWEEP_EVERY} 次写跑一次，**不开独立定时器**。任何失败只 warn。
+ *
+ * @returns `{ removed }`，读不到目录时 `undefined`。
+ */
+function sweepSettleRecords(warn) {
+  const dir = settleDir()
+  if (dir === undefined) return undefined
+  let names
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return undefined // 目录还不存在：第一次使用，无需清理。
+  }
+  const now = Date.now()
+  const kept = []
+  let removed = 0
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    const file = path.join(dir, name)
+    let newest = 0
+    let ok = false
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      const items = Array.isArray(parsed?.items) ? parsed.items : []
+      newest = items.reduce((max, item) => (
+        Number.isFinite(item?.at) && item.at > max ? item.at : max
+      ), 0)
+      ok = items.length > 0
+    } catch {
+      ok = false // 坏记录一律按「过期」删掉。
+    }
+    if (!ok || now - newest > SETTLE_TTL_MS) {
+      try {
+        fs.unlinkSync(file)
+        removed += 1
+      } catch (error) {
+        warn(`settle-sweep could not remove "${name}": ${messageOf(error)}`)
+      }
+      continue
+    }
+    kept.push({ file, newest })
+  }
+  if (kept.length > SETTLE_MAX_FILES) {
+    kept.sort((a, b) => a.newest - b.newest)
+    for (const entry of kept.slice(0, kept.length - SETTLE_MAX_FILES)) {
+      try {
+        fs.unlinkSync(entry.file)
+        removed += 1
+      } catch (error) {
+        warn(`settle-sweep could not evict "${path.basename(entry.file)}": ${messageOf(error)}`)
+      }
+    }
+  }
+  return { removed }
+}
+
+/**
+ * 记一条「应收」（宿主已结算，但父不一定收到）。
+ *
+ * 同时写进程内表与磁盘台账：内存表用于本进程立刻判差集，磁盘台账用于 B 部分
+ * （重启后父的 fiber 早没了，只有磁盘记得这件事）。
+ */
+function recordReceivable(warn, parentId, childId, stopReason, at) {
+  if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return
+  let bag
+  try {
+    bag = state()
+  } catch {
+    return
+  }
+  const key = `${parentId}\n${childId}`
+  if (bag.settleReceivable.size >= MAX_SETTLE_RECEIVABLE && !bag.settleReceivable.has(key)) {
+    const oldest = bag.settleReceivable.keys().next()
+    if (oldest.done !== true) bag.settleReceivable.delete(oldest.value)
+  }
+  const previous = bag.settleReceivable.get(key)
+  bag.settleReceivable.set(key, {
+    parentId,
+    childId,
+    stopReason,
+    at,
+    attempts: previous?.attempts ?? 0,
+    state: previous?.state ?? 'receivable',
+    lastAttemptAt: previous?.lastAttemptAt ?? 0,
+  })
+  // 已有记录（含上次进程补的）不再重写台账：防止「补过又记一遍」把已清空的账翻出来。
+  if (previous !== undefined) return
+  const existing = readSettleRecords(parentId).filter((item) => item.childId !== childId)
+  existing.push({ childId, stopReason, at, attempts: 0, state: 'receivable' })
+  const result = writeSettleRecords(parentId, existing)
+  if (result === 'denied') {
+    warn(
+      `cannot persist the settlement ledger under "${settleDir()}": the sandbox denies the path. ` +
+        'Part B (restart recovery) is degraded to in-process only for this session.',
+    )
+    return
+  }
+  if (result === 'fail') {
+    warn('writing the settlement ledger failed; the in-process receivable is still tracked.')
+    return
+  }
+  bag.settleWrites.count += 1
+  if (bag.settleWrites.count % SETTLE_SWEEP_EVERY === 0) sweepSettleRecords(warn)
+}
+
+/**
+ * 读父会话「已经收到了什么」。
+ *
+ * 两类事实，一次扫完：
+ *   ① **宿主自己的结算**：`user/message.source.kind === 'subagent-settled'`
+ *      且 `source.senderSessionId` 是子会话 id（判据逐字取自
+ *      `dsh-subagent/src/continuation-messages.ts:169-173`）⇒ 这条账根本不用补。
+ *   ② **本模块补发的那条**：`source.kind` 是 `'user'`（`noticeMessage()` 手搓的
+ *      形状），所以只能靠正文认 —— `[SETTLE-MISSED] 工人 <前8位>`。**这是回执**：
+ *      有了它才算「followup 真的进了父日志」，而不是「followup 没抛异常」。
+ *
+ * 读 `agent.session.snapshotEvents()`（活对象的完整日志）；拿不到就退回
+ * `ctx.sessionQuery.readSession()`（B 部分：父刚 resume 时也只能这样拿到历史）。
+ *
+ * @returns `{ settled: Set<childId>, receipts: Set<string> }`（receipts 是正文文本集合）。
+ */
+function parentFactsOf(ctx, agent, parentId) {
+  const settled = new Set()
+  const receipts = new Set()
+  const harvest = (events) => {
+    if (!Array.isArray(events)) return
+    for (const event of events) {
+      try {
+        if (event?.type !== 'user/message') continue
+        const data = event?.data
+        const source = data?.source
+        if (source?.kind === SETTLED_KIND) {
+          const sender = source?.senderSessionId
+          if (typeof sender === 'string' && sender !== '') settled.add(sender)
+        }
+        // 收集正文：本模块补发的两类通知都是 content: [{ type:'text', text }]。
+        // **两个标记都要收**：只收 `[SETTLE-MISSED]` 会让 `[CTX-HIGH]` 的回执永远
+        // 认不出来，于是上下文提醒每过窗口就重发一次（实测踩到）。
+        const content = data?.content
+        if (Array.isArray(content)) {
+          for (const block of content) {
+            if (block?.type !== 'text' || typeof block.text !== 'string') continue
+            if (block.text.includes(SETTLE_NOTICE_MARKER) || block.text.includes(CTX_NOTICE_MARKER)) {
+              receipts.add(block.text)
+            }
+          }
+        }
+      } catch {
+        // 单条事件形状不对只跳过它。
+      }
+    }
+  }
+  try {
+    const events = agent?.session?.snapshotEvents?.()
+    if (Array.isArray(events)) {
+      harvest(events)
+      return { settled, receipts }
+    }
+  } catch {
+    // 活对象读不到就走冷读。
+  }
+  try {
+    const read = ctx.sessionQuery?.readSession?.(parentId)
+    // `readSession` 在宿主里是同步返回（`cold-read.ts`）；若将来变异步，这里按
+    // 「拿不到」处理 —— 宁可这一轮不补，也不要把 Promise 当事件数组遍历。
+    if (read !== null && typeof read === 'object' && typeof read.then !== 'function') harvest(read.events)
+  } catch {
+    // 冷读也失败 ⇒ 空集 ⇒ 这一轮不认账（安全方向：不误标已送达）。
+  }
+  return { settled, receipts }
+}
+
+/** child 是否已经不在 `agents` 注册表里（= 确认已死，可以补发）。 */
+function isGone(ctx, childId) {
+  const resolved = agentById(ctx, childId)
+  // 服务不可用时不判死：宁可这一轮不补，也不要凭「查不到」就发一条可能与真相冲突的通知。
+  if (resolved.ok !== true) return false
+  return resolved.agent === undefined || resolved.agent === null
+}
+
+/**
+ * 补发通知正文。
+ *
+ * 四要素（缺一不可）：`[SETTLE-MISSED]` 标记、childId 前 8 位、stopReason、
+ * 「该工人已结束但结算通知缺失」这句结论 + 三个可执行选项。
+ *
+ * 按要求**只给前 8 位**（完整 id 由父从自己的 `subagent/end` 记录或工人名册里找回，
+ * 补发是「告诉你少了什么」，不是替代结算正文）。长度封顶
+ * {@link SETTLE_NOTICE_MAX_CHARS}：先砍选项里的说明，绝不砍 id 与 stopReason。
+ *
+ * @param childId - 子会话 id。
+ * @param stopReason - 宿主给的终态原因。
+ * @returns 一条不超过上限的正文；格式固定，不含随机内容。
+ */
+function settleNoticeText(childId, stopReason) {
+  const short = childId.slice(0, 8)
+  const reason = stopReason === '' ? 'unknown' : stopReason
+  const full =
+    `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（stopReason=${reason}），` +
+    '该工人已结束但结算通知缺失。可选：重派 / send_to_subagent 追问 / 放弃。'
+  if (full.length <= SETTLE_NOTICE_MAX_CHARS) return full
+  return `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（${reason}），该工人已结束但结算通知缺失。重派/追问/放弃。`
+}
+
+/** 文案的最短版本（仍保四要素），供极长 stopReason 兜底。 */
+function settleNoticeTextShort(childId, stopReason) {
+  const short = childId.slice(0, 8)
+  const reason = stopReason.slice(0, 24) === '' ? 'unknown' : stopReason.slice(0, 24)
+  return `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（${reason}），该工人已结束但结算通知缺失。重派/追问/放弃。`
+}
+
+/** 取一条能在上限内的补发正文。 */
+function settleBody(childId, stopReason) {
+  const body = settleNoticeText(childId, stopReason)
+  if (body.length <= SETTLE_NOTICE_MAX_CHARS) return body
+  const short = settleNoticeTextShort(childId, stopReason)
+  return short.length <= SETTLE_NOTICE_MAX_CHARS ? short : short.slice(0, SETTLE_NOTICE_MAX_CHARS)
+}
+
+/**
+ * 父是否**可唤醒**（投递前的前置条件）。
+ *
+ * 为什么必须查：`followup` 在父 fiber 非 ACTIVE 时会**静默丢弃**（这正是宿主
+ * `manager.ts:1124-1125` 那个坑）。我们若「不抛就当成功」，就是把同一个 bug 原样
+ * 复制进补发机制 —— 假送达 + 永不重试，比不补还糟（父以为补过了）。
+ *
+ * 三态：
+ *   `'ready'`     注册表里有这个 agent，且 `fiber.state` 不是 UNLOADING/DISPOSED
+ *                 ⇒ 可以投递（`followup` 会排队并唤醒 driver）；
+ *   `'unreachable'` 注册表里没有 / 服务缺失 / fiber 已 UNLOADING·DISPOSED
+ *                 ⇒ 本轮不投递，保留台账等下一轮（**不算失败，也不算已发**）；
+ *   `'nowhere'`   父会话连 id 都没有 / 服务永久不可用 ⇒ 放弃（记 `gave-up`）。
+ *
+ * `fiber.state` 的取值来自 `cordis/src/fiber.ts:147-154`：
+ * PENDING=0 / LOADING=1 / ACTIVE=2 / FAILED=3 / DISPOSED=4 / UNLOADING=5。
+ *
+ * @returns `{ verdict, agent, why }`。
+ */
+function parentWakeability(ctx, parentId) {
+  if (typeof parentId !== 'string' || parentId === '') {
+    return { verdict: 'nowhere', agent: undefined, why: 'the parent session id is empty' }
+  }
+  const resolved = agentById(ctx, parentId)
+  if (resolved.ok !== true) {
+    // 服务缺失是**部署事实**，不会因为再等 30 秒而改变 ⇒ 放弃并留痕（下次进程再说）。
+    return { verdict: 'nowhere', agent: undefined, why: resolved.why }
+  }
+  const agent = resolved.agent
+  if (agent === undefined || agent === null) {
+    return { verdict: 'unreachable', agent: undefined, why: 'agents.get(parentId) returned undefined' }
+  }
+  if (typeof agent.followup !== 'function') {
+    return { verdict: 'nowhere', agent: undefined, why: 'the parent agent exposes no followup()' }
+  }
+  let state
+  try {
+    state = agent?.ctx?.fiber?.state
+  } catch {
+    state = undefined
+  }
+  // 4=DISPOSED、5=UNLOADING：这两个状态下投递必被丢弃。
+  if (state === 4 || state === 5) {
+    return { verdict: 'unreachable', agent, why: `the parent fiber is ${state === 4 ? 'DISPOSED' : 'UNLOADING'}` }
+  }
+  return { verdict: 'ready', agent, why: '' }
+}
+
+/**
+ * 对账 + 补发（A 与 B 共用这一条路径）。
+ *
+ * 每一步都遵守「**没有凭据就不认账**」：
+ *   · 父日志已有该 child 的 `subagent-settled` ⇒ 这条账不用补，清掉；
+ *   · 父日志已有我们补发的那条正文（`[SETTLE-MISSED] 工人 <前8位>`）⇒ **确证送达**，
+ *     这时才写 `settleSent`、才清账；
+ *   · 上一轮发过但父日志里还没凭据（`state === 'pending'`）⇒ 不重发，等窗口；
+ *     窗口过了仍无凭据 ⇒ 视为未送达，回到可重试状态；
+ *   · 从未发过且父可唤醒且 child 已死 ⇒ 发一条，记 `attempts += 1` / `state='pending'`；
+ *   · 父不可唤醒 ⇒ **不发、不认账、不清账**，等下一轮；
+ *   · `attempts` 到 {@link SETTLE_MAX_ATTEMPTS} 仍无凭据 ⇒ `gave-up` + warn，停止重试。
+ *
+ * @param parentId - 父会话 id。
+ * @param agent - 父 agent（活对象）；取不到时用 `agents.get` 再取一次。
+ */
+function reconcileParent(ctx, warn, parentId, agent, now) {
+  let bag
+  try {
+    bag = state()
+  } catch {
+    return
+  }
+  // ── 收集这一轮要看的「应收」：内存表 + 磁盘台账（B 部分的核心）──
+  const candidates = new Map()
+  for (const [key, item] of bag.settleReceivable) {
+    if (item.parentId === parentId) candidates.set(item.childId, item)
+  }
+  for (const item of readSettleRecords(parentId)) {
+    if (now - item.at > SETTLE_TTL_MS) continue // 超期的不再补。
+    if (!candidates.has(item.childId)) candidates.set(item.childId, { parentId, ...item })
+  }
+  if (candidates.size === 0) return
+
+  const facts = parentFactsOf(ctx, agent, parentId)
+  const wake = parentWakeability(ctx, parentId)
+
+  const remaining = []
+  let deliveredNow = 0
+  let gaveUpNow = 0
+
+  for (const [childId, item] of candidates) {
+    const key = `${parentId}\n${childId}`
+    const needle = settleReceiptNeedle(childId)
+
+    // ① 宿主自己送达了 ⇒ 不需要补。
+    if (facts.settled.has(childId)) {
+      bag.settleReceivable.delete(key)
+      bag.settleSent.delete(key)
+      continue
+    }
+
+    // ② 我们自己补的那条已在父日志里 ⇒ 确证送达。**只有这里才写 settleSent。**
+    if ([...facts.receipts].some((text) => text.startsWith(needle))) {
+      bag.settleSent.add(key)
+      bag.settleReceivable.delete(key)
+      continue
+    }
+
+    // ③ 上一轮发过、凭据还没出现：窗口内等，窗口外回到可重试。
+    const attempts = Number.isFinite(item.attempts) ? item.attempts : 0
+    if (item.state === 'pending') {
+      const waited = now - (item.lastAttemptAt || 0)
+      if (waited < SETTLE_VERIFY_WINDOW_MS) {
+        remaining.push({ ...item })
+        continue
+      }
+      // 窗口过了仍无凭据 ⇒ 未送达。次数用完就放弃，否则回到可重试。
+      if (attempts >= SETTLE_MAX_ATTEMPTS) {
+        gaveUpNow += 1
+        warn(
+          `${SETTLE_NOTICE_MARKER} child=${childId} parent=${parentId} — ${attempts} 次投递均无父日志凭据，` +
+            '标记 gave-up 并停止重试（台账保留，便于排查；不再每 tick 重试）',
+        )
+        remaining.push({ ...item, state: 'gave-up', gaveUpAt: now })
+        continue
+      }
+      remaining.push({ ...item, state: 'receivable' })
+      continue
+    }
+    if (item.state === 'gave-up') {
+      remaining.push({ ...item })
+      continue
+    }
+
+    // ④ 该补但还没补：先看父能不能唤醒。
+    if (wake.verdict !== 'ready') {
+      // 不投递、**不认账**、保留台账。下一轮再来（父可能 resume 回来）。
+      // 但「一直唤不醒」也算尝试：每满 SETTLE_RETRY_MIN_MS 记一次，到上限就放弃并留痕，
+      // 否则会变成每 30 秒一条 warn 的无底洞。
+      const lastAt = item.lastAttemptAt || 0
+      if (now - lastAt < SETTLE_RETRY_MIN_MS) {
+        remaining.push({ ...item })
+        continue
+      }
+      const nextAttempts = attempts + 1
+      if (nextAttempts > SETTLE_MAX_ATTEMPTS) {
+        gaveUpNow += 1
+        warn(
+          `${SETTLE_NOTICE_MARKER} child=${childId} parent=${parentId} — 父会话一直不可唤醒（${wake.why}），` +
+            `已试 ${attempts} 次，标记 gave-up 并停止重试（台账保留，便于排查）`,
+        )
+        remaining.push({ ...item, state: 'gave-up', gaveUpAt: now, lastAttemptAt: now })
+        continue
+      }
+      if (attempts === 0) {
+        warn(
+          `${SETTLE_NOTICE_MARKER} child=${childId} parent=${parentId} — 父会话暂不可唤醒（${wake.why}），` +
+            '本轮不投递、不认账，保留台账下一轮重试',
+        )
+      }
+      remaining.push({ ...item, attempts: nextAttempts, lastAttemptAt: now, state: 'receivable' })
+      const memoryUnreachable = bag.settleReceivable.get(key)
+      if (memoryUnreachable !== undefined) {
+        memoryUnreachable.attempts = nextAttempts
+        memoryUnreachable.lastAttemptAt = now
+        memoryUnreachable.state = 'receivable'
+      }
+      continue
+    }
+
+    // ⑤ 工人还在注册表里 ⇒ 可能只是还没结算完，这一轮不动（也不算尝试）。
+    if (!isGone(ctx, childId)) {
+      remaining.push({ ...item })
+      continue
+    }
+
+    // ⑥ 确证「已死 + 父没收到 + 父可唤醒」⇒ 投递。投递本身成功了也**只记 pending**，
+    //    等下一轮从父日志里拿到凭据才算送达。
+    const accepted = sendSettleNotice(warn, wake.agent, parentId, childId, item.stopReason)
+    const nextAttempts = attempts + 1
+    remaining.push({
+      ...item,
+      attempts: nextAttempts,
+      state: accepted ? 'pending' : 'receivable',
+      lastAttemptAt: now,
+    })
+    // 内存表同步（下一轮从这里读）。
+    const memory = bag.settleReceivable.get(key)
+    if (memory !== undefined) {
+      memory.attempts = nextAttempts
+      memory.state = accepted ? 'pending' : 'receivable'
+      memory.lastAttemptAt = now
+    }
+    if (accepted) deliveredNow += 1
+    if (!accepted && nextAttempts >= SETTLE_MAX_ATTEMPTS) {
+      gaveUpNow += 1
+      warn(
+        `${SETTLE_NOTICE_MARKER} child=${childId} parent=${parentId} — followup 连续被拒 ${nextAttempts} 次，标记 gave-up`,
+      )
+      remaining[remaining.length - 1] = {
+        ...remaining[remaining.length - 1],
+        state: 'gave-up',
+        gaveUpAt: now,
+      }
+    }
+  }
+
+  const writeResult = writeSettleRecords(parentId, remaining)
+  if (writeResult === 'denied') {
+    warn(`settle ledger is not writable under "${settleDir()}"; restart recovery is degraded for parent=${parentId}`)
+  }
+  if (deliveredNow > 0) {
+    warn(
+      `${SETTLE_NOTICE_MARKER} parent=${parentId} — 投递 ${deliveredNow} 条结算缺失通知，` +
+        `待下一轮 tick 用父日志凭据确证（窗口 ${Math.round(SETTLE_VERIFY_WINDOW_MS / 1000)}s）`,
+    )
+  }
+  if (gaveUpNow > 0) {
+    warn(`${SETTLE_NOTICE_MARKER} parent=${parentId} — ${gaveUpNow} 条记录标记 gave-up（见上），台账保留`)
+  }
+}
+
+/**
+ * 把一条补发通知送进父会话（`followup` 唤醒）。
+ *
+ * **只报告「followup 有没有抛」**，不报告「父收没收到」—— 后者只有父日志能证明，
+ * 由 {@link reconcileParent} 下一轮核对。这个名字刻意叫 `send*` 而不是 `deliver*`，
+ * 免得下一处调用又把它当成「送达成功」。
+ *
+ * @returns `true` = 已交给 followup（进入 pending 等凭据）；`false` = 被拒（可重试）。
+ */
+function sendSettleNotice(warn, parent, parentId, childId, stopReason) {
+  if (parent === undefined || parent === null) return false
+  if (typeof parent.followup !== 'function') return false
+  try {
+    parent.followup(noticeMessage(settleBody(childId, stopReason)))
+    return true
+  } catch (error) {
+    warn(`settlement notice for child=${childId} was declined by parent ${parentId}: ${messageOf(error)}`)
+    return false
+  }
+}
+
+// ── 上下文阈值提醒 ──────────────────────────────────────────────────────────
+
+/**
+ * 读一个工人的上下文占用。
+ *
+ * **必须显式传 keys**：`contextPressure` 声明了 `summary: false`
+ * （`dsh-token-meter/src/projection.ts` 的 `SessionProjectionMap`），默认摘要里
+ * 没有它。`pct === null` 表示「没有上下文窗口声明」，调用方跳过，**不当 0 算**。
+ *
+ * @returns `{ pct, window, tokens }` 或 `undefined`（读不到）。
+ */
+function contextUsageOf(ctx, agent) {
+  let sessionProjections
+  try {
+    sessionProjections = ctx.get?.('sessionProjections')
+  } catch {
+    sessionProjections = undefined
+  }
+  if (sessionProjections === undefined || sessionProjections === null) return { unavailable: true }
+  if (typeof sessionProjections.snapshot !== 'function') return { unavailable: true }
+  const session = agent?.session
+  if (session === undefined || session === null) return undefined
+  let pressure
+  try {
+    const snapshot = sessionProjections.snapshot(session, [CONTEXT_PRESSURE_KEY])
+    pressure = snapshot?.values?.[CONTEXT_PRESSURE_KEY]
+  } catch {
+    return undefined
+  }
+  if (pressure === null || typeof pressure !== 'object') return undefined
+  const window = typeof pressure.contextWindow === 'number' ? pressure.contextWindow : undefined
+  if (!Number.isFinite(window) || window <= 0) return { pct: null } // ② 不能当 0 算
+  const tokens = typeof pressure.projectedTokens === 'number'
+    ? pressure.projectedTokens
+    : (typeof pressure.pressureTokens === 'number' ? pressure.pressureTokens : undefined)
+  if (!Number.isFinite(tokens)) return { pct: null }
+  return { pct: Math.round((tokens / window) * 100), window, tokens }
+}
+
+/** 上下文提醒正文（固定格式，不含随机内容）。 */
+function ctxNoticeText(childId, pct, window) {
+  const text =
+    `${CTX_NOTICE_MARKER} 工人 ${childId.slice(0, 8)} 上下文已用 ${pct}%（窗口 ${window}），` +
+    '接近自动压缩线。建议：让它收尾并交接，或换新工人接手。'
+  return text.length <= CTX_NOTICE_MAX_CHARS ? text : text.slice(0, CTX_NOTICE_MAX_CHARS)
+}
+
+/**
+ * 扫一遍本会话派出的、仍在跑的工人，`pct >= 65` 且未提醒过 ⇒ 给父提醒一次。
+ *
+ * 「每个工人只提醒一次」记在 `state().ctxNotified`；`pct` 回落到
+ * {@link CTX_RESET_PCT} 以下才移除，从而允许压缩后再涨上去时重新提醒。
+ * 取不到 `sessionProjections` ⇒ 整个机制静默停用并 warn **一次**。
+ */
+function sweepContext(ctx, warn, now) {
+  let bag
+  try {
+    bag = state()
+  } catch {
+    return
+  }
+  // 只用「本会话派出过的工人」（`spawned`），**不用 `watched`**：后者会因为
+  // jobs 证据源缺失而整条被 retire，那与上下文占用毫无关系。
+  const targets = []
+  for (const [childId, spawn] of bag.spawned) {
+    if (spawn.parentId === undefined) continue
+    const watched = bag.watched.get(childId)
+    // 回合已关（观察到 idle）就不提醒了；`undefined` = 还没看到状态，按「仍在跑」看。
+    if (watched !== undefined && watched.running === false) continue
+    targets.push([childId, spawn, watched])
+  }
+  if (targets.length === 0) return
+
+  for (const [childId, spawn, watchedEntry] of targets) {
+    // `agents` 里已经没有这个工人 ⇒ 它结束了，清掉登记，不必再提醒。
+    const resolved = agentById(ctx, childId)
+    if (resolved.ok !== true) continue
+    if (resolved.agent === undefined || resolved.agent === null) {
+      bag.spawned.delete(childId)
+      bag.ctxNotified.delete(childId)
+      continue
+    }
+    let usage
+    try {
+      usage = contextUsageOf(ctx, resolved.agent)
+    } catch {
+      continue
+    }
+    if (usage === undefined) continue
+    if (usage.unavailable === true) {
+      // 服务缺失：整个机制静默停用，只 warn 一次（不是每个工人一条）。
+      if (bag.ctxUnavailable.noted !== true) {
+        bag.ctxUnavailable.noted = true
+        warn(
+          'sessionProjections service is unavailable in this composition — the context-usage threshold reminder is disabled (the watchdog itself is unaffected).',
+        )
+      }
+      return
+    }
+    if (usage.pct === null) continue // ③ 无窗口声明 ⇒ 跳过，不报错。
+
+    if (usage.pct < CTX_RESET_PCT) {
+      bag.ctxNotified.delete(childId) // 回落到复位线以下：允许重新提醒。
+      continue
+    }
+    if (usage.pct < CTX_THRESHOLD_PCT) continue
+
+    // ── 「已提醒」必须以父日志里的凭据为准，不能以 followup 有没有抛为准 ──
+    const needle = ctxReceiptNeedle(childId)
+    const known = bag.ctxNotified.get(childId)
+    if (known !== undefined) {
+      const parentFacts = known.parentId === undefined
+        ? { receipts: new Set() }
+        : parentFactsOf(ctx, agentById(ctx, known.parentId).agent, known.parentId)
+      const confirmed = [...parentFacts.receipts].some((text) => text.startsWith(needle))
+      if (confirmed) {
+        known.state = 'confirmed'
+        continue // 确证过：这一轮（以及以后）都不再提醒。
+      }
+      const waited = now - (known.lastAttemptAt || 0)
+      const attempts = Number.isFinite(known.attempts) ? known.attempts : 0
+      if (known.state === 'pending' && waited < SETTLE_VERIFY_WINDOW_MS) continue // 窗口内等凭据
+      if (attempts >= SETTLE_MAX_ATTEMPTS) {
+        warn(
+          `${CTX_NOTICE_MARKER} child=${childId} — ${attempts} 次投递均无父日志凭据，标记 gave-up 并停止重试`,
+        )
+        bag.ctxNotified.set(childId, { ...known, state: 'gave-up' })
+        continue
+      }
+      // 未确证且不在窗口内 ⇒ 回到可重试状态，继续往下走。
+    }
+
+    const parent = spawn.parentId === undefined ? undefined : parentWakeability(ctx, spawn.parentId)
+    if (parent.verdict !== 'ready') {
+      // 父唤不醒：**不投递、不认账**（这正是要避免的假送达），下一轮再看。
+      continue
+    }
+    try {
+      parent.agent.followup(noticeMessage(ctxNoticeText(childId, usage.pct, usage.window)))
+      // 只记 pending：下一轮从父日志拿到 `[CTX-HIGH] 工人 <前8位>` 才算送达。
+      const previous = bag.ctxNotified.get(childId)
+      bag.ctxNotified.set(childId, {
+        at: now,
+        pct: usage.pct,
+        parentId: spawn.parentId,
+        attempts: (Number.isFinite(previous?.attempts) ? previous.attempts : 0) + 1,
+        state: 'pending',
+        lastAttemptAt: now,
+      })
+    } catch (error) {
+      warn(`[CTX-HIGH] child=${childId} 的提醒未能投递给父会话 parent=${spawn.parentId}: ${messageOf(error)}`)    }
+  }
+}
+
+
 /**
  * 巡检一次（由 `setInterval` 调用；测试用导出的 `watchdogTick()` 直接驱动）。
  *
  * 两层 `try`：单条孩子出问题只跳过它这一个 tick；整轮出问题只记一行 —— 绝不让
  * 看门狗自己把宿主弄坏。
+ *
+ * 同一个 tick 里串三件事，各自的异常互不影响（也都不影响 `watched` 的分支）：
+ *   ① 卡死判定（原有四证逻辑，`watched.delete` 语义未改）
+ *   ② 结算对账 A+B（{@link reconcileAll}）
+ *   ③ 上下文阈值提醒（{@link sweepContext}）
  */
 function tick(instance, now) {
   const { ctx, warn, silenceMs } = instance
@@ -722,6 +1650,90 @@ function tick(instance, now) {
       )
     }
   }
+
+  // ② 结算对账（各自 try：对账炸了不能连带影响 ③，更不能影响上面已跑完的 ①）。
+  try {
+    reconcileAll(ctx, warn, now)
+  } catch (error) {
+    warn(`settlement reconciliation threw and was contained: ${messageOf(error)}`)
+  }
+
+  // ③ 上下文阈值提醒。
+  try {
+    sweepContext(ctx, warn, now)
+  } catch (error) {
+    warn(`context-usage sweep threw and was contained: ${messageOf(error)}`)
+  }
+}
+
+/**
+ * 对每个「有账」的父会话跑一次对账。
+ *
+ * 父的来源三处合并：内存「应收」表、本进程 `agents` 注册表、磁盘台账目录。
+ * B 部分（重启）靠第三处：内存和注册表都没了，只有目录还在。
+ */
+function reconcileAll(ctx, warn, now) {
+  let bag
+  try {
+    bag = state()
+  } catch {
+    return
+  }
+  const parents = new Set()
+  for (const item of bag.settleReceivable.values()) parents.add(item.parentId)
+  // 磁盘上的父：目录名是 hash，父 id 只在文件内容里，所以按文件读一遍。
+  for (const parentId of ledgerParentIds()) parents.add(parentId)
+  // 本进程在册的父（`agent/created` 已经把待补记录读回内存的那种）。
+  try {
+    const agents = ctx.get?.('agents')
+    if (agents !== undefined && agents !== null && typeof agents.list === 'function') {
+      for (const agent of agents.list()) {
+        const id = sessionIdOf(agent)
+        if (id !== undefined) parents.add(id)
+      }
+    }
+  } catch {
+    // 注册表读不到就只靠上面两处。
+  }
+
+  for (const parentId of parents) {
+    try {
+      const resolved = agentById(ctx, parentId)
+      const agent = resolved.ok === true ? resolved.agent : undefined
+      reconcileParent(ctx, warn, parentId, agent, now)
+    } catch (error) {
+      warn(`reconciling parent=${parentId} threw; skipped this tick. Underlying error: ${messageOf(error)}`)
+    }
+  }
+}
+
+/**
+ * 磁盘台账里出现过的父会话 id 列表。
+ *
+ * 文件名是 `sha256(parentId)[0:16]`，父 id 只在文件内容的 `parentId` 字段里，
+ * 所以必须逐个读。读不到目录 ⇒ 空列表（还没写过台账，正常）。
+ */
+function ledgerParentIds() {
+  const dir = settleDir()
+  if (dir === undefined) return []
+  let names
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return []
+  }
+  const parents = []
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
+      const id = parsed?.parentId
+      if (typeof id === 'string' && id !== '') parents.push(id)
+    } catch {
+      // 坏记录交给 sweep 处理。
+    }
+  }
+  return parents
 }
 
 /**
@@ -755,16 +1767,64 @@ export function apply(ctx, config) {
   // ── 纳入口 ①：会话创建 ──
   // `agent/created` 传的是 `{ agent, source }`（`dsh-agent/src/runtime-types.ts:291`），
   // 不是 agent 本身 —— 从对象上解构。
+  //
+  // 顺手做 B 部分的「父回来了」入口：父在 `agent/created` 时把它的待补台账读回来，
+  // 下一轮 tick 立刻会对账（本进程刚重启、父刚 resume 时，这是唯一能拿回
+  // `parentSessionId` 的时机）。
   try {
     ctx.on('agent/created', (payload) => {
       try {
-        watch(ctx, warn, payload?.agent, clock())
+        const agent = payload?.agent
+        watch(ctx, warn, agent, clock())
+        const id = sessionIdOf(agent)
+        if (id !== undefined) {
+          const pending = readSettleRecords(id)
+          if (pending.length > 0) {
+            const at = clock()
+            for (const item of pending) {
+              if (at - item.at > SETTLE_TTL_MS) continue
+              state().settleReceivable.set(`${id}\n${item.childId}`, {
+                parentId: id,
+                childId: item.childId,
+                stopReason: item.stopReason,
+                at: item.at,
+              })
+            }
+            warn(
+              `${SETTLE_NOTICE_MARKER} parent=${id} — 从台账读回 ${pending.length} 条待补结算记录（重启恢复），下一轮 tick 对账`,
+            )
+          }
+        }
       } catch (error) {
         warn(`handling agent/created failed: ${messageOf(error)}`)
       }
     })
   } catch (error) {
     warn(`could not subscribe to agent/created: ${messageOf(error)}`)
+  }
+
+  // ── 「应收」入口：宿主结算完成 ──
+  // `subagent/end` 在 `notifySettlement()` **之后**发（`dsh-subagent/src/manager.ts:1108`），
+  // 字段含 `parentSessionId` / `id` / `stopReason`。到这里宿主的活已经干完了，剩下的
+  // 只是「父到底收没收到」—— 那要靠 tick 里的差集判断，不能在这里假设失败。
+  //
+  // 用 `{ global: true }`：scope 过滤按 subagent 树根分发，而本行装在大脑 preset 的
+  // 作用域上，不绕过过滤会漏掉别的树（`cordis/src/events.ts:113-115` 的 `global` 选项）。
+  try {
+    ctx.on('subagent/end', (info) => {
+      try {
+        const parentId = info?.parentSessionId
+        const childId = info?.id
+        if (typeof parentId !== 'string' || parentId === '') return
+        if (typeof childId !== 'string' || childId === '') return
+        const stopReason = typeof info?.stopReason === 'string' ? info.stopReason : ''
+        recordReceivable(warn, parentId, childId, stopReason, clock())
+      } catch (error) {
+        warn(`handling subagent/end failed: ${messageOf(error)}`)
+      }
+    }, { global: true })
+  } catch (error) {
+    warn(`could not subscribe to subagent/end: ${messageOf(error)}`)
   }
 
   // ── 证据 ①：模型在生成（start 之后、end 之前）──
@@ -954,7 +2014,7 @@ export function watchdogTick(now) {
 /**
  * 只读快照（诊断用）。返回深拷贝，调用方改不坏内部状态。
  *
- * @returns `{ watched: { childId: entry }, skipped: { childId: reason }, active }`
+ * @returns `{ watched, skipped, active, settle, ctxHigh, ctxUnavailable }`
  */
 export function watchdogSnapshot() {
   try {
@@ -974,12 +2034,24 @@ export function watchdogSnapshot() {
     }
     const skipped = {}
     for (const [childId, reason] of bag.skipped) skipped[childId] = { ...reason }
+    // 结算对账的两张表（诊断「为谁欠着、补过几条」）。
+    const settle = { receivable: {}, sent: [] }
+    for (const [key, item] of bag.settleReceivable) {
+      settle.receivable[key] = { parentId: item.parentId, childId: item.childId, stopReason: item.stopReason, at: item.at }
+    }
+    settle.sent = [...bag.settleSent]
+    // 上下文提醒：已提醒的工人。
+    const ctxHigh = {}
+    for (const [childId, item] of bag.ctxNotified) ctxHigh[childId] = { at: item.at, pct: item.pct }
     return {
       watched,
       skipped,
+      settle,
+      ctxHigh,
+      ctxUnavailable: bag.ctxUnavailable?.noted === true,
       active: bag.active === undefined ? undefined : { silenceMs: bag.active.silenceMs, tickMs: bag.active.tickMs },
     }
   } catch {
-    return { watched: {}, skipped: {}, active: undefined }
+    return { watched: {}, skipped: {}, settle: { receivable: {}, sent: [] }, ctxHigh: {}, ctxUnavailable: false, active: undefined }
   }
 }
