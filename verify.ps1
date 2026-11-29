@@ -124,16 +124,17 @@ $expected = [ordered]@{
     'cordis.patch.yml'    = 0   # 不参与严格字节校验（人格随编辑变化；5/5 用段数+needle 断言）
     'guard-v10.mjs'       = 210842   # 2026-11-29：失败闸文案改「派活解决」后实测（原 210793）
     'blackpig-roster.mjs' = 133672   # 2026-11-29：Affinity→Reuse candidate（记账员数据源 / 65% 阈值 + 超限 warn / INPUT none）后实测（原 131753）
-    'blackpig-worklog.mjs' = 24402   # 2026-11-29 新增：记账员（profile 层采集工人真实碰过的文件）
-    'blackpig-file-guard.mjs' = 57365   # 2026-11-29：stale-guard 静默降级加 [STALE-GUARD-OFF] 提醒后实测（原 49539）
-    'blackpig-watchdog.mjs'   = 107902  # 2026-11-29：注释里过时的 `affinityDiagnose()` 引用改为 `contextOccupancyOf()`（原 107900；A1/A4 改动见 6c473da）
+    'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
+    'blackpig-worklog.mjs' = 25783   # 2026-11-29：留存参数改引用 RETAIN + 启动时清理后实测（原 24402）
+    'blackpig-file-guard.mjs' = 58312   # 2026-11-29：留存参数改引用 RETAIN + 启动清理（原 57365；[STALE-GUARD-OFF] 改动见 6c473da）
+    'blackpig-watchdog.mjs'   = 117369  # 2026-11-29：留存参数改引用 RETAIN + 启动清理 + 剔除 gave-up + [SETTLE-STUCK]（原 107902）
     'subtalk.mjs'         = 60067   # 2026-11-29：message 参数补 INPUT 口径（绝对路径 / none / 别写泛化父目录）；原 59603
     'file-info.mjs'       = 39726   # 2026-11-24：描述保守精简（list:true/8192B 保留）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface
     'compat.mjs'          = 57537   # 2026-11-24：applyToTools 的 agent 描述压缩
-    'package.json'        =  796    # 2026-11-29：files[] 14 项（加 blackpig-worklog.mjs）；无 BOM
-    'README.md'           = 83258   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
-    'CHANGELOG.md'        = 58061   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
+    'package.json'        =  826    # 2026-11-29：files[] 15 项（加 blackpig-retention.mjs）；无 BOM
+    'README.md'           = 87257   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
+    'CHANGELOG.md'        = 63496   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 0       # 在 $skipSizeCheck 里，不参与比对
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -777,6 +778,9 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
     $worklogProblems = New-Object System.Collections.ArrayList
     $rosterPath = Join-Path $pkgDir 'blackpig-roster.mjs'
     $worklogPath = Join-Path $pkgDir 'blackpig-worklog.mjs'
+    $retentionPath = Join-Path $pkgDir 'blackpig-retention.mjs'
+    $guardPath = Join-Path $pkgDir 'blackpig-file-guard.mjs'
+    $watchdogPath = Join-Path $pkgDir 'blackpig-watchdog.mjs'
     $cordisIdlePath = Join-Path $pkgDir 'cordis.patch.yml'
     $subtalkPath = Join-Path $pkgDir 'subtalk.mjs'
 
@@ -785,7 +789,9 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         [void]$worklogProblems.Add('缺 blackpig-worklog.mjs')
     } else {
         $worklogText = Get-Content -LiteralPath $worklogPath -Raw -Encoding UTF8
-        foreach ($needle in @("WORKLOG_ITEMS_MAX = 50", "WORKLOG_FILES_MAX = 2000", 'WORKLOG_TTL_MS = 48 * 60 * 60 * 1000', "WORKLOG_DIR_NAME = 'blackpig-worklog'", "event.type !== 'tool/call'", "header.origin === 'subagent'", 'worklog: false', 'shell-read', 'shell-write')) {
+        # 留存参数已收敛到 blackpig-retention.mjs 的 RETAIN；本文件仍保留同名导出
+        # （排障脚本按名字读），但数字只写在 RETAIN 一处，故这里断言的是「引用」而非明文倍数。
+        foreach ($needle in @('WORKLOG_ITEMS_MAX = 50', 'WORKLOG_FILES_MAX = RETAIN.worklog.maxFiles', 'WORKLOG_TTL_MS = RETAIN.worklog.ttlMs', "WORKLOG_DIR_NAME = 'blackpig-worklog'", "event.type !== 'tool/call'", "header.origin === 'subagent'", 'worklog: false', 'shell-read', 'shell-write', "from './blackpig-retention.mjs'", 'bootSweep(')) {
             if (-not $worklogText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-worklog.mjs 缺 $needle") }
         }
         # 采集口径必须是「子会话才记」：出现 origin / parentSession / delegationDepth 三条判据
@@ -883,11 +889,58 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         if (-not $subtalkText.Contains($inputNeedle)) { [void]$worklogProblems.Add('send_to_subagent 的 message 参数缺 INPUT none 说明') }
     }
 
-    if ($worklogProblems.Count -gt 0) {
-        Report 'FAIL' '6/6' '记账员/Reuse candidate/INPUT none 静态断言' ($worklogProblems -join '; ')
-        [void]$script:verdicts.Add('记账员/Reuse candidate/INPUT none 静态断言未过')
+    # (f) 统一清理策略（批次二）：共享常量 + 三处启动清理 + 剔除 gave-up + [SETTLE-STUCK]
+    #     判据都是**存在式 / 否定式**，不随注释编辑漂移。
+    if (-not (Test-Path -LiteralPath $retentionPath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 blackpig-retention.mjs（三处留存参数的唯一出处）')
     } else {
-        Report 'OK' '6/6' '记账员/Reuse candidate/INPUT none 静态断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 阈值 65%（具名常量，超限排除记 warn）、行宽 200；Overlap 保留；两个工具的 INPUT none 说明都在'
+        $retentionText = Get-Content -LiteralPath $retentionPath -Raw -Encoding UTF8
+        foreach ($needle in @('export const RETAIN', 'staleGuard: { maxFiles: 2000', 'settleLedger: { maxFiles: 2000', 'worklog: { maxFiles: 2000', 'export function bootSweep', 'setImmediate(run)')) {
+            if (-not $retentionText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-retention.mjs 缺 $needle") }
+        }
+        if (-not $retentionText.Contains('stuckMs: 10 * MINUTE_MS')) { [void]$worklogProblems.Add('blackpig-retention.mjs 的 RETAIN.settleLedger.stuckMs 不是 10 分钟') }
+        # 必须是叶子模块：没有 apply()、没有事件订阅（否则层级关系会被 import 反转）
+        if ($retentionText -match 'export function apply' -or $retentionText.Contains("ctx.on(")) {
+            [void]$worklogProblems.Add('blackpig-retention.mjs 不该有 apply() 或事件订阅（应是纯常量/工具叶子模块）')
+        }
+    }
+    # 三处都必须挂启动清理（bootSweep），且都 import 共享常量
+    foreach ($pair in @(@('blackpig-file-guard.mjs', $guardPath), @('blackpig-watchdog.mjs', $watchdogPath))) {
+        if (-not (Test-Path -LiteralPath $pair[1] -PathType Leaf)) {
+            [void]$worklogProblems.Add("缺 $($pair[0])")
+            continue
+        }
+        $text = Get-Content -LiteralPath $pair[1] -Raw -Encoding UTF8
+        if (-not $text.Contains("from './blackpig-retention.mjs'")) { [void]$worklogProblems.Add("$($pair[0]) 未 import blackpig-retention.mjs") }
+        if (-not $text.Contains('bootSweep(')) { [void]$worklogProblems.Add("$($pair[0]) 缺启动时清理 bootSweep(") }
+        if (-not $text.Contains('RETAIN.')) { [void]$worklogProblems.Add("$($pair[0]) 未引用共享留存常量 RETAIN") }
+    }
+    if (Test-Path -LiteralPath $guardPath -PathType Leaf) {
+        $guardText = Get-Content -LiteralPath $guardPath -Raw -Encoding UTF8
+        foreach ($needle in @('const STALE_MAX_FILES = RETAIN.staleGuard.maxFiles', 'const STALE_TTL_MS = RETAIN.staleGuard.ttlMs')) {
+            if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 $needle") }
+        }
+    }
+    if (Test-Path -LiteralPath $watchdogPath -PathType Leaf) {
+        $wdText = Get-Content -LiteralPath $watchdogPath -Raw -Encoding UTF8
+        foreach ($needle in @('export const SETTLE_TTL_MS = RETAIN.settleLedger.ttlMs', 'export const SETTLE_MAX_FILES = RETAIN.settleLedger.maxFiles', 'export const SETTLE_STUCK_MS = RETAIN.settleLedger.stuckMs', "export const SETTLE_STUCK_MARKER = '[SETTLE-STUCK]'", 'stuckNotified', "state: item.state === 'pending'")) {
+            if (-not $wdText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-watchdog.mjs 缺 $needle") }
+        }
+        # gave-up 必须在清理里被剔除（不是只受 TTL 约束）
+        if (-not $wdText.Contains("filter((item) => item?.state !== 'gave-up')")) {
+            [void]$worklogProblems.Add('blackpig-watchdog.mjs 的 sweep 未剔除 gave-up 条目')
+        }
+        # 报警文案的四要素必须在代码里逐字可验
+        foreach ($needle in @('已结束 ', ' 分钟仍未送达结算通知', 'stopReason=', '已重试 ', ' 次）。可选：忽略 / 检查父会话是否可唤醒。')) {
+            if (-not $wdText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-watchdog.mjs 的 [SETTLE-STUCK] 文案缺 $needle") }
+        }
+    }
+
+    if ($worklogProblems.Count -gt 0) {
+        Report 'FAIL' '6/6' '记账员/Reuse candidate/INPUT none/统一清理 静态断言' ($worklogProblems -join '; ')
+        [void]$script:verdicts.Add('记账员/Reuse candidate/INPUT none/统一清理 静态断言未过')
+    } else {
+        Report 'OK' '6/6' '记账员/Reuse candidate/INPUT none/统一清理 静态断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 阈值 65%（具名常量，超限排除记 warn）、行宽 200；Overlap 保留；两个工具的 INPUT none 说明都在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）'
     }
 }
 

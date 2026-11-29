@@ -61,6 +61,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { FsError } from '@deepseek-ai/dsh-fs'
+import { bootSweep, RETAIN } from './blackpig-retention.mjs'
 
 /** Cordis 插件名，用于 loader 诊断。 */
 export const name = 'blackpig-file-guard'
@@ -147,11 +148,11 @@ export const FS_STALE_NO_BASELINE = 'FS_STALE_NO_BASELINE'
 /** 基线目录名（位于 `~/.dsh/` 下）。 */
 const STALE_DIR_NAME = 'blackpig-stale-guard'
 
-/** 基线文件数上限；超出后按 `at` 最旧淘汰。 */
-const STALE_MAX_FILES = 2000
+/** 基线文件数上限；超出后按 `at` 最旧淘汰。取值同 {@link RETAIN.staleGuard}。 */
+const STALE_MAX_FILES = RETAIN.staleGuard.maxFiles
 
-/** 基线 TTL：24 小时。 */
-const STALE_TTL_MS = 24 * 60 * 60 * 1000
+/** 基线 TTL：24 小时。取值同 {@link RETAIN.staleGuard}（数字只写在 `RETAIN` 一处）。 */
+const STALE_TTL_MS = RETAIN.staleGuard.ttlMs
 
 /** 每 N 次写做一次惰性清理（不开独立定时器）。 */
 const STALE_SWEEP_EVERY = 50
@@ -1190,6 +1191,18 @@ export function apply(ctx, config) {
       warn(`could not subscribe to ${event}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+
+  // ── 启动时清理（补惰性清理的低频漏洞）──
+  // 惰性清理的唯一触发点在 `fs/write-intent` 处理器里（每 50 次写一次）⇒ 一个只读
+  // 会话、或重启后没有任何写入的进程，**永远不会清理**。实测（2026-11-29）该目录
+  // 10 分钟里 517 → 528 只增不减，一次都没真删过。这里在激活后立刻扫一次，
+  // 过期基线不必等下一次写。一次性（`setImmediate`，**不是定时器**），失败只 warn。
+  bootSweep('blackpig-file-guard', () => {
+    const result = sweepStaleRecords(warn)
+    if (result !== undefined && result.removed > 0) {
+      warn(`boot sweep removed ${result.removed} stale baseline record(s)`)
+    }
+  }, warn)
 
   // ── 诊断出口（供离线验证脚本/日志读，不改判定）──
   try {

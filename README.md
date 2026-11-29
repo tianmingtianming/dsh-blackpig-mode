@@ -398,6 +398,42 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 阈值：重叠对手 ≥1 且重叠前缀 ≥1；brief 里抓不到路径则不记也不提醒。**它绝不拦截派发**：路径解析、台账读写的任何异常都只 `warn` 并跳过提醒，`ok` / 拒绝语义不变；文案固定，不含时间戳或随机量。
 
+### 留存与清理：三处一处定义 + 启动时清理（1.1.0）
+
+三个模块各自在 `~/.dsh/` 下记一种旁路记录，**参数只有一个出处**：`blackpig-retention.mjs` 的 `RETAIN`。
+
+| 目录 | 上限 | TTL | 额外 |
+| --- | --- | --- | --- |
+| `~/.dsh/blackpig-stale-guard/`（写前版本基线） | 2000 文件 | 24 h | 按 `at` 最旧淘汰 |
+| `~/.dsh/blackpig-settle-ledger/`（结算台账） | 2000 文件 | 24 h | **`gave-up` 条目直接剔除**；`receivable` 卡 10 min ⇒ `[SETTLE-STUCK]` |
+| `~/.dsh/blackpig-worklog/`（工人足迹） | 2000 文件 | 48 h | 每工人另封顶 50 条路径 |
+
+`RETAIN = { staleGuard: {maxFiles:2000, ttlMs:24h}, settleLedger: {maxFiles:2000, ttlMs:24h, stuckMs:10min}, worklog: {maxFiles:2000, ttlMs:48h} }`。三个模块原有的常量名（`STALE_MAX_FILES` / `SETTLE_TTL_MS` / `WORKLOG_TTL_MS` …）**全部保留**、取值改为引用 `RETAIN` —— `verify.ps1` 与排障脚本按名字读它们。
+
+**为什么单独一个文件、而不是塞进 `blackpig-worklog.mjs`**：记账员挂在 **profile 层**，守卫与看门狗挂在**大脑 preset 的 `plugins` 段**。preset 层模块 import 一个 profile 层插件会让层级关系被一个 `import` 反转（记账员自己也有 `apply()`），将来谁把记账员挪走 / 改名，preset 立刻起不来。`blackpig-retention.mjs` 是**没有 `apply()`、没有事件订阅的叶子模块**，三边都能安全 import，也不改变任何一方的挂载关系。
+
+**启动时清理（判据：启动后即使一次写入都没有，过期文件也被清掉）**
+
+三处清理原先**只挂在写入路径上**（守卫每 50 次写、台账每 50 次写、记账员每小时最多一次）⇒ 只读会话、或重启后还没写入的进程**永远不会清理**（实测 10 分钟里 `blackpig-stale-guard` 517 → 528 只增不减，一次都没真删过）。现在每个模块在 `apply()` 之后经 `bootSweep()` 立刻扫一次：**一次性**（`setImmediate`，退 `queueMicrotask`，再退同步），**不开定时器**，失败只 warn，绝不影响宿主。
+
+**结算台账：为什么删 `gave-up`**
+
+`gave-up` 的含义是「父会话已不存在 / 唤不醒，补发**没有接收方**」。它不是欠条，而是**已经无法履行**的记录：留着不会让任何人收到通知，只会让台账一直占位、让下一轮巡检继续把它读回内存再判一遍「还是没法发」。当「便于排查」也站不住 —— 原委已经在会话日志里（三处 `warn` 都带 `[SETTLE-MISSED] child=… parent=… 标记 gave-up`）。所以 `sweepSettleRecords()` 里**直接剔除**，不必等 24 h TTL；剔除后 `items` 为空 ⇒ 复用 `writeSettleRecords()` 已有的空数组分支删掉整个文件。
+
+**`receivable` 不动** —— 那是真欠条（父还活着、只是还没收到），必须留着重试。
+
+**`[SETTLE-STUCK]`：应收卡住 10 分钟就报警一次**
+
+判据：某条 `state === 'receivable'` 且 `now - item.at > SETTLE_STUCK_MS`（**10 分钟**，具名常量，取自 `RETAIN.settleLedger.stuckMs`）。动作：给协调者发一条 `followup`：
+
+```
+[SETTLE-STUCK] 工人 <id8> 已结束 10 分钟仍未送达结算通知（stopReason=<x>，已重试 <n> 次）。可选：忽略 / 检查父会话是否可唤醒。
+```
+
+**每条只报一次**：`stuckNotified` 标记随条目落盘 ⇒ 跨 tick、跨重启都不重复。**发送失败不写标记**（没送到不算报过，下一轮再试）；**发送成功也不清账** —— 沿用 `[SETTLE-MISSED]` 的「延迟核对」语义：下一轮读到父日志里有这条文本才算送达 / 才清账。
+
+**阈值为什么是 10 分钟**：正常路径「工人结束 → 父收到结算通知」是秒级；挂到 10 分钟说明父会话唤不醒、或补发一直被拒，再等只会静默。它必须大于一次正常重试往返（`SETTLE_RETRY_MIN_MS` = 30 s × 几次），否则刚记上账就报警，等于噪音。
+
 ### 记账员：采集工人真实碰过的文件（profile 层，落盘）
 
 `blackpig-worklog.mjs` 在 **profile 层**（与 `preset-blackpigmodel` 那条 `- insert:` 并列的**第二条** `- insert:`，**不在** preset 的 `plugins` 里）监听 `session/event`，只处理 `event.type === 'tool/call'`，只记**子会话**（`session.header.origin === 'subagent'`，或 `parentSession` / `delegationDepth` 非空）—— 协调者自己的调用一条都不记。

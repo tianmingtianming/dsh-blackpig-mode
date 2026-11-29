@@ -1,4 +1,43 @@
 # Changelog — dsh-blackpig-mode
+## 1.1.0（2026-11-29）：统一清理策略（启动时清理 + 删 gave-up + `[SETTLE-STUCK]`）
+
+> **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次三件事：把三处旁路记录的清理参数收敛成一处、给三处都补上**启动时清理**、结算台账**剔除 `gave-up`**、`receivable` 卡住 10 分钟发 `[SETTLE-STUCK]`。
+
+**一句话**：以前惰性清理只挂在写入路径上 ⇒ **没有写入就永远不清**（实测 10 分钟里 `blackpig-stale-guard` 517 → 528 只增不减，一次都没真删过）。现在进程一起来先扫一次；`gave-up`（父会话已不存在、补发没有接收方）不再等 24 h TTL，清理时直接剔除；真欠条（`receivable`）卡超过 10 分钟就给协调者报一次 `[SETTLE-STUCK]`。
+
+**1. 共享常量 `blackpig-retention.mjs`（新增）**
+
+- 三处清理参数收敛到 `RETAIN = { staleGuard: {maxFiles:2000, ttlMs:24h}, settleLedger: {maxFiles:2000, ttlMs:24h, stuckMs:10min}, worklog: {maxFiles:2000, ttlMs:48h} }`。
+- **为什么没塞进 `blackpig-worklog.mjs`**：记账员挂在 **profile 层**，守卫与看门狗挂在**大脑 preset 的 plugins 段**。preset 层模块去 import 一个 profile 层插件，等于让层级关系被一个 `import` 反转（记账员自己也有 `apply()`），将来挪动/改名会连带 preset 起不来。所以放成一个**没有 `apply()`、没有事件订阅的叶子模块**，三边都能安全 import。
+- 三个模块原常量（`STALE_MAX_FILES` / `SETTLE_TTL_MS` / `WORKLOG_TTL_MS` …）**名字全部保留**，取值改为引用 `RETAIN` —— `verify.ps1` 与排障脚本仍按名字读它们，数字只写一遍。
+
+**2. 启动时清理（三处）**
+
+- `blackpig-file-guard.mjs` / `blackpig-watchdog.mjs` / `blackpig-worklog.mjs` 的 `apply()` 之后各跑一次自己的 sweep，经 `blackpig-retention.mjs` 的 `bootSweep()` 调度：**一次性**（`setImmediate`，宿主没有就 `queueMicrotask`，再没有才同步），**不开定时器**，失败只 warn。
+- **为什么需要它**：守卫的 sweep 唯一触发点在 `fs/write-intent` 里（每 50 次写一次），看门狗挂在 `writeSettleRecords` 计数上，记账员挂在写入路径上一小时最多一次 —— 只读会话、或重启后还没写入的进程，**永远不会清理**。
+- 判据：启动后即使**一次写入都没有**，过期文件也被清掉（离线端到端：6→2 / 5→1 / 5→2，见验证）。
+
+**3. 结算台账删 `gave-up`**
+
+- `sweepSettleRecords()` 里先剔除 `state === 'gave-up'` 的条目（不必等 24 h TTL），再走原有的 TTL / 上限逻辑。
+- **理由**：`gave-up` 的含义是「父会话已不存在 / 唤不醒，补发**没有接收方**」。它不是欠条，是**已经无法履行**的记录：留着不会让任何人收到通知，只会让台账一直占位、让下一轮巡检继续把它读回内存再判一遍。当「便于排查」也没有意义 —— 原委已经在会话日志里（三处 `warn` 都带 `[SETTLE-MISSED] child=… parent=… 标记 gave-up`）。
+- 剔除后 `items` 为空 ⇒ **删掉整个文件**：直接复用 `writeSettleRecords()` 已有的空数组分支（`items.length === 0` ⇒ `unlinkSync`），不重复实现。认不出 `parentId` 的坏记录退回按坏文件删。
+- **`receivable` 不动**：那是真欠条（父还活着、只是还没收到），必须留着重试。
+
+**4. `[SETTLE-STUCK]`（`receivable` 卡住 10 分钟）**
+
+- 判据：某条 `state === 'receivable'` 且 `now - item.at > SETTLE_STUCK_MS`（**10 分钟**，具名常量，取值来自 `RETAIN.settleLedger.stuckMs`）⇒ 给协调者发一条 `followup`。
+- 文案（≤200 字符）：`[SETTLE-STUCK] 工人 <id8> 已结束 10 分钟仍未送达结算通知（stopReason=<x>，已重试 <n> 次）。可选：忽略 / 检查父会话是否可唤醒。`
+- **每条只报一次**：标记 `stuckNotified` 随条目落盘，跨 tick、跨重启都不重复。**发送失败不写标记**（没送到不算报过，下一轮再试）；**发送成功也不清账**（沿用「延迟核对」语义：下一轮读到父日志有这条文本才认/才清）。
+- 阈值为什么 10 分钟：正常路径「工人结束 → 父收到结算」是秒级；10 分钟说明父唤不醒或补发一直被拒，再等只会静默。它必须大于一次正常重试往返（`SETTLE_RETRY_MIN_MS` 30 s × 几次），否则刚记上账就报警 = 噪音。
+
+**5. 验证（离线，未 push / 未发布 / 未装机 / 未重启生产）**
+
+- C 组：C1 启动清基线（6→2，留 2 条新鲜的）/ C2 启动清台账（5→1）/ C3 启动清 worklog（5→2）/ C4 `gave-up` 剔除（2 条 gave-up 消失、同文件的 `receivable` 保留、整份 gave-up 的文件被删）/ C5 上限仍生效（2001→2000）。
+- S 组：S1 11 分钟前的 `receivable` 报警 1 条且 `stuckNotified` 落盘 / S2 再跑 3 轮不重复 / S3 5 分钟前不报 / S4 正常补发 `credited=1` 且不触发 STUCK。
+- V 组（回归）：`Reuse candidate:`（含 65% 边界）/ `none` 抑制 / 无 `Affinity:` / worklog 采集 / `Overlap:` / 四道闸 / `FS_CLAIMED_BY_PEER` / `FS_STALE_WRITE_BASELINE` / `[SETTLE-MISSED]` `credited=1` / `[CTX-HIGH]` / `[STALE-GUARD-OFF]` / `list:true` 10 模式 / `dsh_im_` = 0。
+- `verify.ps1`：字节表同步，默认与 `-StrictSizes` 均 exit 0。
+
 ## 1.1.0（2026-11-29）：记账员 + Reuse candidate（取代 Affinity）
 
 > **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次四件事一起落地：新增 profile 层「记账员」、把复用推荐换成 `Reuse candidate:`、把旧的那行亲和提示**整条删净**、`INPUT` 参数说明补 `none`。

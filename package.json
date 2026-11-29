@@ -12,6 +12,7 @@
     "blackpig-file-guard.mjs",
     "blackpig-watchdog.mjs",
     "blackpig-worklog.mjs",
+    "blackpig-retention.mjs",
     "file-info.mjs",
     "section-mute.mjs",
     "blackpig-roster.mjs",

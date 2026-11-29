@@ -170,6 +170,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { bootSweep, RETAIN } from './blackpig-retention.mjs'
 
 /** 全局状态键。`Symbol.for` 让同进程多份副本/多次 apply 共享同一份事实。 */
 const STATE_KEY = Symbol.for('dsh-blackpig-mode:watchdog:v1')
@@ -236,11 +237,30 @@ export const SETTLE_DIR_NAME = 'blackpig-settle-ledger'
 /** 补发通知正文字符上限（user 角色消息，会占父会话上下文）。 */
 export const SETTLE_NOTICE_MAX_CHARS = 200
 
-/** 台账 TTL：24 小时。超期的「应收」不再补（父母早就不关心这件事了）。 */
-export const SETTLE_TTL_MS = 24 * 60 * 60 * 1000
+/** 台账 TTL：24 小时。超期的「应收」不再补（父母早就不关心这件事了）。取值同 {@link RETAIN.settleLedger}。 */
+export const SETTLE_TTL_MS = RETAIN.settleLedger.ttlMs
 
-/** 台账文件上限（一文件一记录，超了按 `at` 最旧淘汰）。 */
-export const SETTLE_MAX_FILES = 2000
+/** 台账文件上限（一文件一记录，超了按 `at` 最旧淘汰）。取值同 {@link RETAIN.settleLedger}。 */
+export const SETTLE_MAX_FILES = RETAIN.settleLedger.maxFiles
+
+/**
+ * 「应收卡住」的报警阈值：**10 分钟**。
+ *
+ * 判据：某条 `state === 'receivable'`（宿主已结算、父还没收到、我们还没送出）且
+ * `now - item.at > SETTLE_STUCK_MS` ⇒ 给协调者发一条 `[SETTLE-STUCK]`。
+ *
+ * 为什么是 10 分钟而不是 tick 的 30 秒：正常路径下「工人结束 → 父收到结算通知」是
+ * 秒级；`receivable` 挂 10 分钟说明父会话唤不醒 / 补发一直被拒，再等下去只会静默。
+ * 阈值必须**大于**一次正常重试往返（{@link SETTLE_RETRY_MIN_MS} 30 s × 几次），
+ * 否则刚记上账就报警，等于噪音。取值同 {@link RETAIN.settleLedger.stuckMs}。
+ */
+export const SETTLE_STUCK_MS = RETAIN.settleLedger.stuckMs
+
+/** `[SETTLE-STUCK]` 报警正文的标记（逐字要求，便于 grep 与模型识别）。 */
+export const SETTLE_STUCK_MARKER = '[SETTLE-STUCK]'
+
+/** `[SETTLE-STUCK]` 正文上限（与补发通知同量级：都是 user 角色消息，会占父会话上下文）。 */
+export const SETTLE_STUCK_MAX_CHARS = 200
 
 /** 每 N 次写台账惰性清理一次（不开独立定时器）。 */
 const SETTLE_SWEEP_EVERY = 50
@@ -979,9 +999,9 @@ function settleRecordPath(parentId) {
  * 任何读取 / 解析失败都返回 `[]`（= 没有待补记录），绝不因为磁盘上的半截 JSON 而抛。
  *
  * 每条记录的形状（全部字段都可缺失，读时逐项兜底）：
- *   `{ childId, stopReason, at, attempts, state, lastAttemptAt, gaveUpAt, sentAboveSeq }`
+ *   `{ childId, stopReason, at, attempts, state, lastAttemptAt, gaveUpAt, sentAboveSeq, stuckNotified }`
  *   `state` = `'receivable'`（还没发）| `'sent'`（发了，等父日志里 seq 越界的凭据）|
- *             `'gave-up'`（试够 SETTLE_MAX_ATTEMPTS 次仍未确证，停止重试，留痕）
+ *             `'gave-up'`（试够 SETTLE_MAX_ATTEMPTS 次仍未确证，停止重试，**清理时直接剔除**）
  *   `'pending'` 是旧版本写下的同义状态，读回时按 `'sent'` 处理（向后兼容）。
  *
  *   `sentAboveSeq` = 投递**之前**父会话日志的事件 seq 上界。下一轮只认
@@ -1014,6 +1034,8 @@ function readSettleRecords(parentId) {
         sentMessageId: typeof item.sentMessageId === 'string' && item.sentMessageId !== ''
           ? item.sentMessageId
           : undefined,
+        // 「`[SETTLE-STUCK]` 已经报过这个工人」的标记，随条目落盘 ⇒ 跨 tick、跨重启都只报一次。
+        stuckNotified: item.stuckNotified === true,
       }))
       .filter((item) => item.childId !== '')
   } catch {
@@ -1058,11 +1080,25 @@ function writeSettleRecords(parentId, items) {
 }
 
 /**
- * 惰性清理台账：删超 TTL 的整文件，并在文件数超上限时按文件 mtime 最旧淘汰。
+ * 清理台账：**先剔除 `gave-up` 条目**，再删超 TTL 的整文件，文件数超上限时按 `at` 最旧淘汰。
  *
- * 每 {@link SETTLE_SWEEP_EVERY} 次写跑一次，**不开独立定时器**。任何失败只 warn。
+ * ── 为什么 `gave-up` 直接剔除（不等 24 h TTL）──────────────────────────────
  *
- * @returns `{ removed }`，读不到目录时 `undefined`。
+ * `gave-up` 的含义是「父会话已经不存在 / 唤不醒，补发**没有接收方**了」。这种条目
+ * 不是欠条，是**已经无法履行**的记录：留着不会让任何人收到通知，只会让台账一直占位，
+ * 让下一次巡检继续把它读回内存、再判一遍「还是没法发」。
+ * 保留它当「便于排查」也没有意义 —— 原委已经落在会话日志里（三处 `warn` 都带
+ * `[SETTLE-MISSED] child=… parent=… 标记 gave-up`），台账不是排查的入口。
+ *
+ * 对比 `receivable`：那是**真欠条**（父还活着、只是还没收到），必须留着重试，**不动**。
+ *
+ * 剔除后若整份 `items` 为空，`writeSettleRecords()` 的自有分支（`items.length === 0`
+ * ⇒ `unlinkSync`）会把文件删掉 —— 这里不重复实现那份逻辑，调用它即可。
+ *
+ * 每 {@link SETTLE_SWEEP_EVERY} 次写跑一次，**并且在 `apply()` 之后立刻跑一次**
+ * （{@link bootSweep}：惰性清理只在写入路径上，没有写入就永远不清）。任何失败只 warn。
+ *
+ * @returns `{ removed, dropped }`，读不到目录时 `undefined`。
  */
 function sweepSettleRecords(warn) {
   const dir = settleDir()
@@ -1076,13 +1112,15 @@ function sweepSettleRecords(warn) {
   const now = Date.now()
   const kept = []
   let removed = 0
+  let dropped = 0
   for (const name of names) {
     if (!name.endsWith('.json')) continue
     const file = path.join(dir, name)
     let newest = 0
     let ok = false
+    let parsed
     try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+      parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
       const items = Array.isArray(parsed?.items) ? parsed.items : []
       newest = items.reduce((max, item) => (
         Number.isFinite(item?.at) && item.at > max ? item.at : max
@@ -1100,6 +1138,33 @@ function sweepSettleRecords(warn) {
       }
       continue
     }
+    // ── `gave-up` 剔除（本次新增的清理策略）──
+    // 无接收方 ⇒ 不留。剔除后写回；写空时 `writeSettleRecords` 会删掉整个文件。
+    const items = parsed.items
+    const alive = items.filter((item) => item?.state !== 'gave-up')
+    if (alive.length !== items.length) {
+      const parentId = typeof parsed.parentId === 'string' ? parsed.parentId : ''
+      dropped += items.length - alive.length
+      if (parentId === '') {
+        // 认不出父 ⇒ 不能安全重写（写错会把别人的账写成空）。退回按「坏记录」删。
+        try {
+          fs.unlinkSync(file)
+          removed += 1
+        } catch (error) {
+          warn(`settle-sweep could not remove "${name}": ${messageOf(error)}`)
+        }
+        continue
+      }
+      const result = writeSettleRecords(parentId, alive)
+      if (result !== 'ok') {
+        warn(`settle-sweep could not drop gave-up items from "${name}" (${result}); keeping the file for the next sweep`)
+        if (alive.length > 0) kept.push({ file, newest })
+        continue
+      }
+      // 写回成功：`alive` 为空时文件已被删（不算 removed —— 那是 gave-up 剔除的结果）。
+      if (alive.length > 0) kept.push({ file, newest })
+      continue
+    }
     kept.push({ file, newest })
   }
   if (kept.length > SETTLE_MAX_FILES) {
@@ -1113,7 +1178,7 @@ function sweepSettleRecords(warn) {
       }
     }
   }
-  return { removed }
+  return { removed, dropped }
 }
 
 /**
@@ -1383,6 +1448,66 @@ function isGone(ctx, childId) {
   return resolved.agent === undefined || resolved.agent === null
 }
 
+// ── [SETTLE-STUCK]：应收卡住的报警 ──────────────────────────────────────────
+
+/**
+ * `[SETTLE-STUCK]` 的正文（≤ {@link SETTLE_STUCK_MAX_CHARS}）。
+ *
+ * 逐字模板（任务要求的固定文案）：
+ * `[SETTLE-STUCK] 工人 <id8> 已结束 10 分钟仍未送达结算通知（stopReason=<x>，已重试 <n> 次）。可选：忽略 / 检查父会话是否可唤醒。`
+ *
+ * 只给 childId 前 8 位（与 `[SETTLE-MISSED]` 同一口径：补发/报警都是「告诉你少了什么」）。
+ * 分钟数是 {@link SETTLE_STUCK_MS} 的实际值（不写死「10」以外的东西）；阈值改了这里
+ * 跟着动，不会出现「文案说 10 分钟、判据是别的数」。
+ *
+ * `stopReason` 过长时截到 32 字符 —— 上限 200 是硬约束（它是 user 角色消息，占父会话
+ * 上下文），截的是最不唯一的那个字段，id8 与重试次数永远保留。
+ *
+ * @param childId - 子会话 id。
+ * @param stopReason - 宿主给的终态原因。
+ * @param attempts - 已重试次数。
+ * @returns 一条不超过上限的正文。
+ */
+function settleStuckText(childId, stopReason, attempts) {
+  const short = noticeLabelOf(childId)
+  const minutes = Math.round(SETTLE_STUCK_MS / 60000)
+  const reason = stopReason === '' ? 'unknown' : stopReason
+  const full =
+    `${SETTLE_STUCK_MARKER} 工人 ${short} 已结束 ${minutes} 分钟仍未送达结算通知` +
+    `（stopReason=${reason}，已重试 ${attempts} 次）。可选：忽略 / 检查父会话是否可唤醒。`
+  if (full.length <= SETTLE_STUCK_MAX_CHARS) return full
+  const shortReason = reason.length > 32 ? `${reason.slice(0, 32)}…` : reason
+  const tight =
+    `${SETTLE_STUCK_MARKER} 工人 ${short} 已结束 ${minutes} 分钟仍未送达结算通知` +
+    `（stopReason=${shortReason}，已重试 ${attempts} 次）。可选：忽略 / 检查父会话是否可唤醒。`
+  return tight.length <= SETTLE_STUCK_MAX_CHARS ? tight : tight.slice(0, SETTLE_STUCK_MAX_CHARS)
+}
+
+/**
+ * 给协调者发一条 `[SETTLE-STUCK]`。
+ *
+ * **每条只报一次**由调用方负责（`stuckNotified` 落在台账条目上）。这里只回答
+ * 「有没有送进去」：`followup` 抛错 / 父没有 `followup` ⇒ `false`，调用方**不写标记**，
+ * 下一次 tick 再试（报警没送到不算报过）。
+ *
+ * **发送成功也不清账**：沿用现有「延迟核对」语义 —— 下一轮 tick 读到父日志里有这条
+ * 文本才算送达，届时由正常的认账路径清账。报警只是「告诉你一声」，不是补发。
+ *
+ * @returns `true` = `followup` 没抛（**不等于**父已收到）。
+ */
+function sendStuckNotice(warn, parent, parentId, childId, stopReason, attempts) {
+  if (parent === undefined || parent === null) return false
+  if (typeof parent.followup !== 'function') return false
+  const text = settleStuckText(childId, stopReason, attempts)
+  try {
+    parent.followup(noticeMessage(text))
+    return true
+  } catch (error) {
+    warn(`${SETTLE_STUCK_MARKER} child=${childId} parent=${parentId} — 报警被父会话拒绝，下一轮再试: ${messageOf(error)}`)
+    return false
+  }
+}
+
 /**
  * 补发通知正文。
  *
@@ -1533,6 +1658,36 @@ function reconcileParent(ctx, warn, parentId, agent, now) {
 
     // ③ 上一轮发过、凭据还没出现：窗口内等，窗口外回到可重试。
     const attempts = Number.isFinite(item.attempts) ? item.attempts : 0
+
+    // ②-b `[SETTLE-STUCK]`：**真欠条卡住太久** ⇒ 给协调者报警一次。
+    //
+    // 判据：`state === 'receivable'`（还没送达、也不是已放弃）且 `now - item.at` 超过
+    // {@link SETTLE_STUCK_MS}（10 分钟）。放在 ② 之后：已经被证明送达的（或宿主自己
+    // 结算了的）条目在 ① ② 就清掉了，不会误报。
+    //
+    // 只报一次：标记 `stuckNotified` 随条目落盘（`remaining` 展开时带上），跨 tick、
+    // 跨重启都不会重复。**发送失败不写标记** —— 没送到不算报过，下一轮再试。
+    // **发送成功也不清账**：沿用「延迟核对」语义，下一轮读到父日志有这条文本才认。
+    if (
+      item.state === 'receivable' &&
+      item.stuckNotified !== true &&
+      Number.isFinite(item.at) &&
+      item.at > 0 &&
+      now - item.at > SETTLE_STUCK_MS
+    ) {
+      const resolvedParent = agentById(ctx, parentId)
+      const stuckParent = resolvedParent.ok === true ? resolvedParent.agent : undefined
+      if (sendStuckNotice(warn, stuckParent, parentId, childId, item.stopReason, attempts)) {
+        item.stuckNotified = true
+        const memoryStuck = bag.settleReceivable.get(key)
+        if (memoryStuck !== undefined) memoryStuck.stuckNotified = true
+        warn(
+          `${SETTLE_STUCK_MARKER} child=${childId} parent=${parentId} — receivable 已挂 ${Math.round((now - item.at) / 60000)} 分钟` +
+            `（重试 ${attempts} 次），已报警一次（不再重复）`,
+        )
+      }
+    }
+
     if (item.state === 'sent' || item.state === 'pending') {
       const waited = now - (item.lastAttemptAt || 0)
       if (waited < SETTLE_VERIFY_WINDOW_MS) {
@@ -2307,6 +2462,19 @@ export function apply(ctx, config) {
     timer = undefined
   }
 
+  // ── 启动时清理（补惰性清理的低频漏洞）──
+  // 惰性清理只在 `writeSettleRecords` 计数到 50 的倍数时跑 ⇒ 一个刚重启、先没有
+  // 结算事件的进程永远不清理。这里在激活后立刻扫一次台账（TTL 24 h + 剔除 `gave-up`
+  // + 文件数上限）。一次性（`setImmediate`，**不是定时器**），失败只 warn。
+  bootSweep('blackpig-watchdog', () => {
+    const result = sweepSettleRecords(warn)
+    if (result !== undefined && (result.removed > 0 || result.dropped > 0)) {
+      warn(
+        `boot sweep removed ${result.removed} stale ledger file(s), dropped ${result.dropped} gave-up item(s)`,
+      )
+    }
+  }, warn)
+
   let stopped = false
   const stop = () => {
     if (stopped) return
@@ -2392,8 +2560,7 @@ export function watchdogSnapshot() {
         sentAboveSeq: item.sentAboveSeq,
       }
     }
-    settle.sent = [...bag.settleSent]
-    // 上下文提醒：已提醒的工人。
+    settle.sent = [...bag.settleSent]    // 上下文提醒：已提醒的工人。
     const ctxHigh = {}
     for (const [childId, item] of bag.ctxNotified) ctxHigh[childId] = { at: item.at, pct: item.pct, state: item.state }
     return {

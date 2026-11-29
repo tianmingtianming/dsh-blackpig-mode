@@ -44,7 +44,9 @@
  *   · 每工人封顶 **50** 条路径（超出丢最旧的）；
  *   · 目录内最多 **2000** 个文件（超出按 `updatedAt` 最旧淘汰）；
  *   · **TTL 48 小时**未更新的记录惰性清理（**不开独立定时器**：挂在写入路径上，
- *     每小时最多扫一次）。
+ *     每小时最多扫一次）；**另外进程启动后立刻扫一次**（{@link bootSweep}）——
+ *     惰性清理只在写入路径上，没有工具调用就永远不清理。
+ *   · 三个数字与守卫 / 台账的同名参数收敛在 `blackpig-retention.mjs` 的 `RETAIN`。
  *
  * ── 失败安全 ─────────────────────────────────────────────────────────────
  * 任何异常 catch + `warn` 后忽略 —— 这是给推荐用的旁路数据，**绝不影响宿主运行**，
@@ -57,6 +59,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { bootSweep, RETAIN } from './blackpig-retention.mjs'
 
 /** Cordis 插件名（loader 诊断用）。 */
 export const name = 'blackpig-worklog'
@@ -70,11 +73,16 @@ export const WORKLOG_DIR_NAME = 'blackpig-worklog'
 /** 每个工人最多保留多少条路径（超出丢最旧的）。 */
 export const WORKLOG_ITEMS_MAX = 50
 
-/** 目录内最多保留多少个记录文件（超出按 `updatedAt` 最旧淘汰）。 */
-export const WORKLOG_FILES_MAX = 2000
+/**
+ * 目录内最多保留多少个记录文件（超出按 `updatedAt` 最旧淘汰）。
+ *
+ * 取值来自 {@link RETAIN.worklog}（`blackpig-retention.mjs` 是三处留存参数的**唯一
+ * 出处**）；名字保留是因为 `verify.ps1` 与排障脚本按名字读它。
+ */
+export const WORKLOG_FILES_MAX = RETAIN.worklog.maxFiles
 
-/** 记录多久没更新就算过期（48 小时）。 */
-export const WORKLOG_TTL_MS = 48 * 60 * 60 * 1000
+/** 记录多久没更新就算过期（48 小时）。取值同 {@link RETAIN.worklog}（不写第二遍数字）。 */
+export const WORKLOG_TTL_MS = RETAIN.worklog.ttlMs
 
 /** 惰性清理的最小间隔：一小时最多扫一次目录（不额外开定时器）。 */
 export const WORKLOG_SWEEP_INTERVAL_MS = 60 * 60 * 1000
@@ -610,4 +618,17 @@ export function apply(ctx, config) {
   } catch (error) {
     warn(`could not subscribe to session/event — the worklog is unavailable: ${error instanceof Error ? error.message : String(error)}`)
   }
+  // ── 启动时清理（补惰性清理的低频漏洞）──
+  // 惰性清理挂在写入路径上（一小时最多一次）⇒ **没有工具调用就永远不清理**。
+  // 进程一起来先扫一次：49 小时前的记录不等下一次写就会被删掉。
+  // 一次性（`setImmediate`，不是定时器），失败只 warn。
+  bootSweep('blackpig-worklog', () => {
+    const dir = worklogDir()
+    const result = sweepWorklogDir(dir, Date.now(), warn)
+    // 下一次惰性清理从此刻重新计时：刚扫过就不必再扫。
+    state.lastSweepAt = Date.now()
+    if (result.removedStale > 0 || result.removedOverflow > 0) {
+      warn(`boot sweep removed ${result.removedStale} stale / ${result.removedOverflow} overflow worklog record(s)`)
+    }
+  }, warn)
 }
