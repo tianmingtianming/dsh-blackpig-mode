@@ -621,7 +621,10 @@ export function apply(ctx, config) {
           },
           message: {
             type: 'string',
-            description: 'The follow-up instruction or correction to deliver.',
+            description: 'The follow-up instruction or correction to deliver. ' +
+              'Absolute paths, one per line — only the directories or files you are CERTAIN this task will work in. ' +
+              'If the task is exploratory or its scope is a broad area, write `none` (reuse hints are suppressed for this dispatch — that is expected). ' +
+              'Do NOT write a generic parent directory (drive root, home dir, the whole workspace) to fill the field: that reads as "I don\'t know" and produces false reuse hints.',
           },
           interrupt: {
             type: 'boolean',

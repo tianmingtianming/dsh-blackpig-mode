@@ -398,21 +398,50 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 阈值：重叠对手 ≥1 且重叠前缀 ≥1；brief 里抓不到路径则不记也不提醒。**它绝不拦截派发**：路径解析、台账读写的任何异常都只 `warn` 并跳过提醒，`ok` / 拒绝语义不变；文案固定，不含时间戳或随机量。
 
-### 文件亲和复用推荐（只推荐，绝不拦截）
+### 记账员：采集工人真实碰过的文件（profile 层，落盘）
 
-`Overlap:` 只说「这块地方有人碰过」——那个人可能已经死了。同一本台账上还记着每个 worker **实际读过哪些文件**（宿主 `fs/observed`，读成功时发），所以在派发**成功之后**再判一次：若本会话还有**仍存活**、且读过你要碰的路径的老工人，回执末尾再补一行（≤240 字符）：
+`blackpig-worklog.mjs` 在 **profile 层**（与 `preset-blackpigmodel` 那条 `- insert:` 并列的**第二条** `- insert:`，**不在** preset 的 `plugins` 里）监听 `session/event`，只处理 `event.type === 'tool/call'`，只记**子会话**（`session.header.origin === 'subagent'`，或 `parentSession` / `delegationDepth` 非空）—— 协调者自己的调用一条都不记。
 
-`Affinity: worker <id 前 8 位> is alive and has read <n> of these paths (<第 1 条重叠路径>). Reusing it via send_to_subagent skips ~110s of re-orientation. Its context is at <pct>%.`
+**为什么必须挂 profile 层**：profile 层（无 preset scope 标签）的 `ctx.on('session/event')` 能收到子会话**全部**事件（实测子会话 75 条事件含 10 条 `tool/call`，read/glob/grep/pwsh/write 全在）；一旦塞进 preset，监听器就带上了 preset 标签，只收得到本 preset 自己的事件。`{ global: true }` 在 profile 层**加不加零差异**（那选项的真实作用是穿透 preset 标签），所以本模块**不加**它，也不该依赖它。
 
-候选须**四条全中**：① 同 `callerSessionId`；② `agents.get(childId)` 仍存活；③ 与新 brief 的路径重叠（目录边界匹配复用 `Overlap:` 那套 `prefixIsRelated`；`observedPaths` 按文件所在目录比）；④ 上下文占用 **< 65%**（`sessionProjections.snapshot(session, ['contextPressure'])`，`projectedTokens ?? pressureTokens` ÷ `contextWindow`）。选重叠路径最多的，并列取最近活跃。**无候选 ⇒ 回执一个字都不加。**
+**采集口径**（路径来源按可信度分档，宁可漏、不许误报）：
 
-顺序有意义：两条同时出现时 `Affinity:` 在 `Overlap:` **后面**（更具体、更 actionable）。**理由只讲省时间，不许讲省 token**：实测 `subagent_preset` 回执到子会话第一次 write/edit 中位 **108.6 秒**，复用省的是这段「重新认路」；缓存命中率复用 98.4% vs 单次 96.3% 拉不开差距，且复用上下文更大、等效全价反而更贵。
+| 工具 | 取值 | 备注 |
+| --- | --- | --- |
+| `read` / `read_image` / `write` / `edit` | `arguments.file_path` | 相对路径用 `path.resolve(session.header.cwd, file_path)` 补绝对（实测 10 条 read 里 2 条是相对路径；`session.header.cwd` 在监听器内可达，core 保证它是绝对路径） |
+| `grep` / `glob` | `arguments.path` | 没有 `path` 时，只在 `pattern` 本身**是路径**（含分隔符、无 `*?[{` 通配符）时采信 |
+| `pwsh` / `bash` | 只认显式路径：`Get-Content X`、`Select-String -Path X`、`cat X`、`Out-File X`、`Set-Content X`、`> X` | **保守集**；脚本里跑 `python x.py` / `node y.js` **不猜不记**（已知天花板：脚本内部读了什么命令行上看不出来） |
 
-`contextWindow` 缺失 ⇒ **跳过该候选**（既不算通过也不算否决）；有窗口但还没有用量样本 ⇒ 仍可推荐，只是**省略 "Its context is at …%" 那句**，绝不编数。任何异常（投影读抛错 / 台账读抛错 / 服务缺失）一律 catch 后跳过推荐并 `warn` 一行，**派发照常成功**。`affinityHint: false` 可整条关掉。
+`tool/result.meta.path` 只覆盖约 1/4 的调用（实测 5/20），**只作旁证、不作主路径**；`working-directory/change` 实测 0 条，**不依赖**。记录里**只留 `name` 与路径**，不存 `arguments` 原文。数据量实测口径：2000 次调用 ≈ 137–225 KB。
 
-台账是进程内的 `globalThis[Symbol.for('dsh-blackpig-mode:affinity:v1')]`（**不落盘**：重启后没必要知道历史工人），每个 worker 留最近 50 条实际读过的文件绝对路径，`agent/disposed` 释放。
+**落盘**：`os.homedir()/.dsh/blackpig-worklog/<sha256(childId)[0:16]>.json`，形状 `{"childId","task","items":[{"kind":"read|write|search|shell-read|shell-write","path","at"}],"updatedAt"}`。用 `os.homedir()` 解析 —— **不硬编码用户名、也不跟 `DSH_HOME`**（工人足迹属于这台机器的这个用户，与 profile 无关）。**三个上限**：每工人封顶 **50** 条路径（超出丢最旧）；目录内最多 **2000** 个文件（超出按 `updatedAt` 最旧淘汰）；**TTL 48 小时**未更新惰性清理（**不开独立定时器**，挂在写入路径上、每小时最多扫一次）。写盘走「先 tmp 再 rename」，读到的永远是完整 JSON。
 
-**已知限制**：`fs/observed` 只覆盖 `read` / `read_image`，`pwsh` 里的 shell 读与 `grep` / `glob` **不发事件**（约 1/3 覆盖率）⇒「读过」只是**下界**，取向是宁可漏推荐也不误推荐。
+**失败安全**：任何异常 catch + `warn` 后忽略，**绝不影响宿主运行**，也不影响被记录的那次工具调用；`worklog: false` 可整体关闭（连监听器都不挂）。取不到可选服务时相关分支静默降级。
+
+### 复用推荐（`Reuse candidate:`，只推荐、绝不拦截）
+
+`Overlap:` 只说「这块地方有人碰过」——那个人可能已经死了。判完重叠之后，`subagent_preset` 再判一次：若本会话还有**仍存活**、且**真的碰过**你要碰的路径的老工人，成功回执末尾追加一行（≤200 字符）：
+
+`Reuse candidate: <id 前 8 位> (<idle|running>, ctx <pct>%) — 读过 <N> 处，如 <第 1 条重叠路径>`
+
+候选须**四条全中**：① 同一个 `callerSessionId` 派出的；② **仍存活**（`ctx.reflect.get('agents', false)?.get(childId)` 非空）；③ 与新 brief 的 `INPUT` 路径**重叠**（**精确相同**或**父子包含**：`a === b` / `a + '\'` 是 `b` 前缀 / 反向；兄弟不算。**不做深度阈值、不做泛化排除** —— 用户明确否掉了，因为会误伤 `E:\Documents` 这类真实目标）；④ 上下文占用 **< 65%**。
+
+阈值口径：`pct < 65` 才推荐；`pct === null`（`contextWindow` 缺失 / 投影读不到）⇒ **跳过该候选**，既不算通过也不算否决；`pct >= 65` ⇒ **明确不推荐**。取 `sessionProjections.snapshot(session, ['contextPressure'])`（该单元标了 `summary: false`，**必须显式传 keys**），`projectedTokens ?? pressureTokens` ÷ `contextWindow`。阈值是**具名常量** `REUSE_CONTEXT_MAX_PCT = 65`，不许硬编码进判定里。
+
+**每次因上下文超阈值排除某个候选时，留一行 `warn` 日志**（候选 `childId` 前 8 位 + 实测 `pct` + `contextWindow` 值）—— 以后要靠这类日志判断阈值定得松还是紧。**只进日志、不进回执**：回执是给协调者看的一行，不拿运维信息占它的上下文。
+
+**选择**：重叠路径数最多的；并列取 `updatedAt` 最近的。**只推 1 个，不列清单。** 状态 `idle` / `running` 从 `agent.status`（兜 `fiber.state`）取，**拿不到就省略括号里那项、不编**；`ctx <pct>%` 同理。**文案不说「省 X 秒」**（那是估算）。**无候选 ⇒ 回执一个字都不加。**
+
+顺序有意义：两条同时出现时 `Reuse candidate:` 在 `Overlap:` **后面**（更具体、更 actionable）。`config.reuseHint: false` 可关掉推荐（与记账员的 `worklog: false` 独立）。
+
+### `INPUT` 的 `none` 约定
+
+`subagent_preset` 与 `send_to_subagent` 的参数说明都加了一段（约 380 字符）：
+
+> Absolute paths, one per line — only the directories or files you are CERTAIN this task will work in. If the task is exploratory or its scope is a broad area, write `none` (reuse hints are suppressed for this dispatch — that is expected). Do NOT write a generic parent directory (drive root, home dir, the whole workspace) to fill the field: that reads as "I don't know" and produces false reuse hints.
+
+实现：读 brief 的 `INPUT:` 段（到下一个 `OUT:` / `RESULT:` 段头为止），出现**独立词** `none`（大小写不敏感）⇒ 本次派活**不做** reuse candidate（仍正常派发、仍派、仍记账）；不靠它做任何拦截。**为什么要有它**：探索性活儿没有可信范围，硬填一个泛化父目录会产出假推荐，而空着又像没写 —— `none` 是「我知道我不知道」的显式写法。
+
 
 ### 附：人格压缩（同版落地，不属「机制」）
 

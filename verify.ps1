@@ -123,16 +123,17 @@ function Find-PresetDeclaration {
 $expected = [ordered]@{
     'cordis.patch.yml'    = 0   # 不参与严格字节校验（人格随编辑变化；5/5 用段数+needle 断言）
     'guard-v10.mjs'       = 210842   # 2026-11-29：失败闸文案改「派活解决」后实测（原 210793）
-    'blackpig-roster.mjs' = 131753   # 2026-11-29：文件亲和复用推荐（Affinity 台账 + 回执尾行）后实测（原 106865）
+    'blackpig-roster.mjs' = 133672   # 2026-11-29：Affinity→Reuse candidate（记账员数据源 / 65% 阈值 + 超限 warn / INPUT none）后实测（原 131753）
+    'blackpig-worklog.mjs' = 24402   # 2026-11-29 新增：记账员（profile 层采集工人真实碰过的文件）
     'blackpig-file-guard.mjs' = 57365   # 2026-11-29：stale-guard 静默降级加 [STALE-GUARD-OFF] 提醒后实测（原 49539）
-    'blackpig-watchdog.mjs'   = 107900  # 2026-11-29：A1 认账改按消息 id（不再靠 tick 时序）+ A4 服务读取统一 reflect.get / spawned 自举（原 88138，原原 40364）
-    'subtalk.mjs'         = 59603   # 2026-11-28：send_to_subagent 描述补「盘点笔记优先」（原 59511）
+    'blackpig-watchdog.mjs'   = 107902  # 2026-11-29：注释里过时的 `affinityDiagnose()` 引用改为 `contextOccupancyOf()`（原 107900；A1/A4 改动见 6c473da）
+    'subtalk.mjs'         = 60067   # 2026-11-29：message 参数补 INPUT 口径（绝对路径 / none / 别写泛化父目录）；原 59603
     'file-info.mjs'       = 39726   # 2026-11-24：描述保守精简（list:true/8192B 保留）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface
     'compat.mjs'          = 57537   # 2026-11-24：applyToTools 的 agent 描述压缩
-    'package.json'        =  768    # 2026-11-27：files[] 13 项（加 blackpig-watchdog.mjs）；无 BOM
-    'README.md'           = 79309   # 记录值；仍在 skipSizeCheck（随文档编辑变化）
-    'CHANGELOG.md'        = 53809   # 记录值；仍在 skipSizeCheck（随文档编辑变化）
+    'package.json'        =  796    # 2026-11-29：files[] 14 项（加 blackpig-worklog.mjs）；无 BOM
+    'README.md'           = 83258   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
+    'CHANGELOG.md'        = 58061   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 0       # 在 $skipSizeCheck 里，不参与比对
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -769,7 +770,128 @@ if ($personaProblems.Count -gt 0) {
     Report 'OK' '5/5' '人格/遮蔽静态断言' ("人格 $($personaParas.Count) 段；needle $($personaNeedles.Count) 全中；反断言 0；section-mute 已挂载")
 }
 
-# ── 结论（非检查项；检查项编号为 0/5 – 5/5，该说明已写进下面的结论行）──
+# ── 6/6. 记账员 + Reuse candidate + INPUT none 静态断言 ──────────────────────
+# 这一项**不能**用字节数代替：上面 1/5 的字节表只是参考，默认不判死。这里查的是
+# 「本版该有的东西在不在、该删的删没删」，判据都是**否定式 / 计数式**，不随注释编辑漂移。
+if (Test-Path -LiteralPath $pkgDir -PathType Container) {
+    $worklogProblems = New-Object System.Collections.ArrayList
+    $rosterPath = Join-Path $pkgDir 'blackpig-roster.mjs'
+    $worklogPath = Join-Path $pkgDir 'blackpig-worklog.mjs'
+    $cordisIdlePath = Join-Path $pkgDir 'cordis.patch.yml'
+    $subtalkPath = Join-Path $pkgDir 'subtalk.mjs'
+
+    # (a) 记账员模块本身
+    if (-not (Test-Path -LiteralPath $worklogPath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 blackpig-worklog.mjs')
+    } else {
+        $worklogText = Get-Content -LiteralPath $worklogPath -Raw -Encoding UTF8
+        foreach ($needle in @("WORKLOG_ITEMS_MAX = 50", "WORKLOG_FILES_MAX = 2000", 'WORKLOG_TTL_MS = 48 * 60 * 60 * 1000', "WORKLOG_DIR_NAME = 'blackpig-worklog'", "event.type !== 'tool/call'", "header.origin === 'subagent'", 'worklog: false', 'shell-read', 'shell-write')) {
+            if (-not $worklogText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-worklog.mjs 缺 $needle") }
+        }
+        # 采集口径必须是「子会话才记」：出现 origin / parentSession / delegationDepth 三条判据
+        foreach ($needle in @('parentSession', 'delegationDepth')) {
+            if (-not $worklogText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-worklog.mjs 缺子会话判据 $needle") }
+        }
+        # 不许硬编码用户名 / 不许跟 DSH_HOME 走
+        # 不许走 DSH_HOME（注释里说明「不跟 DSH_HOME」是允许的，禁的是真的读它）
+        if ($worklogText -match 'env\.DSH_HOME|process\.env\.DSH_HOME') { [void]$worklogProblems.Add('blackpig-worklog.mjs 读取了 DSH_HOME 环境变量（应只走 os.homedir()）') }
+        if ($worklogText.Contains('C:\Users\')) { [void]$worklogProblems.Add('blackpig-worklog.mjs 硬编码了 C:\Users\ 路径') }
+        # 不许开独立定时器（惰性清理）
+        foreach ($banned in @('setInterval(', 'setTimeout(')) {
+            if ($worklogText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-worklog.mjs 出现 $banned（应惰性清理，不开定时器）") }
+        }
+    }
+
+    # (b) 记账员挂在 **profile 层**：cordis.patch.yml 必须有一条与 preset 并列的 - insert:，
+    #     且 preset 的 plugins 段里**不得**出现 blackpig-worklog
+    if (-not (Test-Path -LiteralPath $cordisIdlePath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 cordis.patch.yml')
+    } else {
+        $cordisMountLines = @(Get-Content -LiteralPath $cordisIdlePath -Encoding UTF8)
+        $insertCount = 0
+        $worklogIndent = -1
+        $worklogLine = -1
+        for ($i = 0; $i -lt $cordisMountLines.Count; $i++) {
+            if ($cordisMountLines[$i] -match '^- insert:') { $insertCount++ }
+            if ($cordisMountLines[$i] -match '^(\s*)- id: blackpig-worklog\s*$') { $worklogIndent = $Matches[1].Length; $worklogLine = $i }
+        }
+        if ($insertCount -lt 2) { [void]$worklogProblems.Add("cordis.patch.yml 只有 $insertCount 条 - insert:（记账员需与 preset 并列另起一条）") }
+        if ($worklogLine -lt 0) {
+            [void]$worklogProblems.Add('cordis.patch.yml 缺 blackpig-worklog 挂载行')
+        } elseif ($worklogIndent -ne 4) {
+            # preset 内的 plugins 缩进是 8；profile 层的 insert 列表项是 4
+            [void]$worklogProblems.Add("blackpig-worklog 挂载缩进 $worklogIndent（应为 4 = profile 层，8 = 被塞进 preset）")
+        }
+    }
+
+    # (c) Affinity 必须删净：代码文件里一个标识符都不许留；当前行为文档（README / patch）
+    #     不许再描述它。CHANGELOG 例外 —— 它必须能写「删了什么」，只禁**旧回执格式**
+    #     （`Affinity: worker`），不禁历史叙述。
+    foreach ($pair in @(@('blackpig-roster.mjs', $rosterPath), @('subtalk.mjs', $subtalkPath))) {
+        if (Test-Path -LiteralPath $pair[1] -PathType Leaf) {
+            $text = Get-Content -LiteralPath $pair[1] -Raw -Encoding UTF8
+            foreach ($banned in @('Affinity:', 'AFFINITY_', 'affinityHint', 'affinityState', 'affinityDiagnose', 'rememberAffinity', 'recordObservedPath', 'affinityHintFor', 'isPresentObservation', 'releaseAffinityOf')) {
+                if ($text.Contains($banned)) { [void]$worklogProblems.Add("$($pair[0]) 仍含 $banned（应删净）") }
+            }
+        } else {
+            [void]$worklogProblems.Add("缺 $($pair[0])")
+        }
+    }
+    foreach ($docName in @('README.md', 'cordis.patch.yml')) {
+        $docPath = Join-Path $pkgDir $docName
+        if (Test-Path -LiteralPath $docPath -PathType Leaf) {
+            $docText = Get-Content -LiteralPath $docPath -Raw -Encoding UTF8
+            foreach ($banned in @('Affinity: ', 'AFFINITY_', 'affinityHint')) {
+                if ($docText.Contains($banned)) { [void]$worklogProblems.Add("$docName 仍含 $banned（应删净）") }
+            }
+        }
+    }
+    $changelogPath = Join-Path $pkgDir 'CHANGELOG.md'
+    if (Test-Path -LiteralPath $changelogPath -PathType Leaf) {
+        $changelogText = Get-Content -LiteralPath $changelogPath -Raw -Encoding UTF8
+        # 只要「回执里还会这么写」的痕迹在，就是没删净；历史叙述（删了什么）允许存在。
+        if ($changelogText.Contains('Affinity: worker')) { [void]$worklogProblems.Add('CHANGELOG.md 仍含旧回执格式 Affinity: worker（应删净）') }
+    }
+
+    # (d) Reuse candidate 的四条判据必须在代码里可验
+    if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
+        $rosterText = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
+        foreach ($needle in @('REUSE_CONTEXT_MAX_PCT = 65', 'REUSE_LINE_MAX = 200', 'Reuse candidate: ', 'reuseCandidateFor', 'briefSaysNone', 'extractBriefPaths')) {
+            if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 $needle") }
+        }
+        # 阈值必须是 65，而且是**具名常量**（不许把数字硬编码进判定里）
+        if ($rosterText -match 'REUSE_CONTEXT_MAX_PCT = (\d+)') {
+            if ([int]$Matches[1] -ne 65) { [void]$worklogProblems.Add("REUSE_CONTEXT_MAX_PCT=$($Matches[1])（应为 65）") }
+        }
+        if ($rosterText.Contains('REUSE_CONTEXT_MAX_PERCENT')) { [void]$worklogProblems.Add('blackpig-roster.mjs 仍含旧常量名 REUSE_CONTEXT_MAX_PERCENT（应改名 REUSE_CONTEXT_MAX_PCT）') }
+        # 超阈值排除必须 warn 一行（含 childId 前 8 位 / pct / contextWindow），且**不进回执**
+        foreach ($needle in @('reuse candidate ', 'excluded: context', 'contextWindow=')) {
+            if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺超阈值 warn 字段 $needle") }
+        }
+        # Overlap 必须保留（本次不动它）
+        if (-not $rosterText.Contains('Overlap: worker ')) { [void]$worklogProblems.Add('blackpig-roster.mjs 丢了 Overlap: 提醒') }
+    }
+
+    # (e) INPUT 参数说明（两个工具都要有那 380 字符）
+    $inputNeedle = 'If the task is exploratory or its scope is a broad area, write `none`'
+    if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
+        $rosterText = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
+        if (-not $rosterText.Contains($inputNeedle)) { [void]$worklogProblems.Add('subagent_preset 的 prompt 参数缺 INPUT none 说明') }
+    }
+    if (Test-Path -LiteralPath $subtalkPath -PathType Leaf) {
+        $subtalkText = Get-Content -LiteralPath $subtalkPath -Raw -Encoding UTF8
+        if (-not $subtalkText.Contains($inputNeedle)) { [void]$worklogProblems.Add('send_to_subagent 的 message 参数缺 INPUT none 说明') }
+    }
+
+    if ($worklogProblems.Count -gt 0) {
+        Report 'FAIL' '6/6' '记账员/Reuse candidate/INPUT none 静态断言' ($worklogProblems -join '; ')
+        [void]$script:verdicts.Add('记账员/Reuse candidate/INPUT none 静态断言未过')
+    } else {
+        Report 'OK' '6/6' '记账员/Reuse candidate/INPUT none 静态断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 阈值 65%（具名常量，超限排除记 warn）、行宽 200；Overlap 保留；两个工具的 INPUT none 说明都在'
+    }
+}
+
+# ── 结论（非检查项；检查项编号为 0/5 – 6/6，该说明已写进下面的结论行）──
 Write-Output ''
 Write-Output '------------------------------------------------------------'
 if ($script:hardStop) { $codeOut = 2 }

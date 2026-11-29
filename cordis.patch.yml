@@ -464,3 +464,37 @@
           name: "dsh-blackpig-mode/blackpig-watchdog.mjs"
           config:
             enabled: true
+
+# ── ★ 记账员：采集工人真实碰过的文件（profile 层，**不能塞进 preset**）──
+#
+# 为什么必须在这里、**与上面那条 `- insert:` 并列**，而不是写进
+# `preset-blackpigmodel` 的 `plugins`：
+#
+#   · `ctx.on('session/event')` 在 **profile 层（无 preset scope 标签）** 能收到
+#     **子会话的全部事件**；实测子会话 75 条事件含 10 条 `tool/call`，
+#     read / glob / grep / pwsh / write 全在。
+#   · 一旦放进 preset 的 `plugins`，监听器就带上 preset 标签，只收得到本 preset
+#     自己的事件 —— 别的 preset 派出的工人一条也收不到，记账残缺。
+#   · `{ global: true }` **不是**这里要的东西：实测加不加零差异（profile 层本无标签），
+#     那个选项的真实作用是穿透 preset 标签。
+#
+# 采集口径（详见模块头注释，此处只列结论）：
+#   ① `read` / `read_image` / `write` / `edit` → `arguments.file_path`，
+#      相对路径用 `session.header.cwd` 补绝对（core 保证 cwd 是绝对路径）；
+#   ② `grep` / `glob` → `arguments.path`；没有 `path` 时只在 `pattern` 本身
+#      是路径（含分隔符、无通配符）时采信；
+#   ③ `pwsh` / `bash` → **只认显式路径**（`Get-Content X` / `Select-String -Path X` /
+#      `cat X` / `Out-File X` / `Set-Content X` / `> X`）；脚本里跑 `python x.py` /
+#      `node y.js` 一律不猜不记（已知天花板）。
+#   只记**子会话**（`session.header.origin === 'subagent'` 或 `parentSession` /
+#   `delegationDepth` 非空），协调者自己的调用一条不记。
+#
+# 落盘：`os.homedir()/.dsh/blackpig-worklog/<sha256(childId)[0:16]>.json`
+#   （用 `os.homedir()`，**不跟 `DSH_HOME`**、不硬编码用户名）。
+# 三个上限：每工人 50 条路径 / 目录内最多 2000 个文件 / TTL 48h（惰性清理，无定时器）。
+# 失败安全：任何异常 catch + warn 后忽略，**绝不影响宿主运行**；`worklog: false` 整体关闭。
+- insert:
+    - id: blackpig-worklog
+      name: "dsh-blackpig-mode/blackpig-worklog.mjs"
+      config:
+        worklog: true

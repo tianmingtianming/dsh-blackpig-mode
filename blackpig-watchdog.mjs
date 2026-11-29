@@ -1691,7 +1691,7 @@ function contextUsageOf(ctx, agent) {
   // **必须走 `reflect.get(name, false)`**：`ctx.get()` 是 inject 门禁读法，本模块
   // `inject = []` ⇒ 每次都在这里抛 `cannot get property "sessionProjections" without inject`，
   // 被下面的 catch 吞成 `undefined`，于是 `ctxUnavailable=true`、`ctxHighKeys=0` ——
-  // 而同一个注入点下 roster 的 `affinityDiagnose()` 用 `serviceNoInject()` 读得到。
+  // 而同一个注入点下 roster 的 `contextOccupancyOf()` 用 `serviceNoInject()` 读得到。
   const sessionProjections = serviceNoInject(ctx, 'sessionProjections')
   if (sessionProjections === undefined || sessionProjections === null) return { unavailable: true }
   if (typeof sessionProjections.snapshot !== 'function') return { unavailable: true }

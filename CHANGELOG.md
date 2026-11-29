@@ -1,18 +1,44 @@
 # Changelog — dsh-blackpig-mode
-## 1.1.0（2026-11-29）：文件亲和复用推荐（只推荐，绝不拦截）
+## 1.1.0（2026-11-29）：记账员 + Reuse candidate（取代 Affinity）
 
-> **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次只**新增**一行回执与一本进程内台账，`ok` / 拒绝语义一个字未动。
+> **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次四件事一起落地：新增 profile 层「记账员」、把复用推荐换成 `Reuse candidate:`、把旧的那行亲和提示**整条删净**、`INPUT` 参数说明补 `none`。
 
-**一句话**：`subagent_preset` 派新工人成功后，若同一协调者手上还有**仍存活**、且读过你要碰的路径的老工人，就在回执末尾补一行 `Affinity: …`，点名是谁、重叠几条路径、为什么值得复用、它自己的上下文到多少了。
+**一句话**：复用推荐不再靠 `fs/observed`（只覆盖约 1/3 调用），改读一本**落盘的工人足迹**——记账员在 **profile 层**监听子会话 `session/event` 的 `tool/call`，记下 read / write / grep / glob / pwsh 里**显式出现**的路径；派活时按这本账判「这个工人还活着、真的碰过你要碰的地方、上下文还不到 60%」，就在成功回执末尾补一行 `Reuse candidate:`。
 
-- **与 `Overlap:` 的分工**：`Overlap:` 说的是「这块地方有人碰过」（那个人可能已经死了）；`Affinity:` 说的是「这个工人**还活着**、可以直接复用」。两条同时出现时 `Affinity:` 在后（更 actionable）。
-- **判据（四条全中才算候选）**：同 `callerSessionId`；`agents.get(childId)` 仍存活；与新 brief 的路径**重叠**（目录边界匹配复用现有 `prefixIsRelated`，`observedPaths` 按文件所在目录比）；上下文占用 `< 65%`。选重叠路径最多的，并列取最近活跃。无候选 ⇒ **什么都不加**（零噪音）。
-- **数据来源**：`fs/observed`（宿主读成功时发，全局广播）+ brief 的 `INPUT` 路径前缀。台账是 `globalThis[Symbol.for('dsh-blackpig-mode:affinity:v1')]`，**进程内、不落盘**（重启后不需要知道历史工人），每个工人留最近 50 条实际读过的文件绝对路径，`agent/disposed` 释放。
-- **文案只讲省时间，绝不讲省 token**：复用省的是「重新认路」——实测 `subagent_preset` 回执到子会话第一次 write/edit 中位 **108.6 秒**；缓存命中率复用 98.4% vs 单次 96.3% 拉不开差距，且复用上下文更大、等效全价反而更贵，所以**不能**拿 token 当理由。
-- **拿不到占用百分比就省略那一句**：`contextWindow` 缺失时按任务书**跳过该候选**（不算通过也不算否决）；有窗口但还没有用量样本时可推荐、只是省略最后那句，绝不编一个数。
-- **失败取向**：任何异常（投影读抛错、台账读抛错）一律 catch 后跳过推荐并 warn 一行，**派发照常成功**；`affinityHint: false` 可整条关掉。
-- **局限**：`fs/observed` 只覆盖 `read` / `read_image`，`pwsh` 里的 shell 读与 `grep` / `glob` **不发事件**（约 1/3 覆盖率）⇒ 「读过」是**下界**，宁可漏推荐也不误推荐。
-- **离线验证**（宿主副本 + 生产 profile 只读副本，独立 `DSH_HOME`，未重启）：V1 命中（点名 A、含具体路径、`~110s`、`context is at 1%`，184 字符）；V2 工人已死 ⇒ 无 `Affinity:`；V3 路径不重叠 ⇒ 无；V4 占用 66% ⇒ 无（`Overlap:` 仍在）、占用 10% ⇒ 有（65% 阈值与判据一行未改，只在投影缝上注入占用值做 A/B）；V5 `Overlap`/`Affinity` 共存且后者在后，`brief-not-structured` / `duplicate-task` / `reuse-mode-mismatch` / `failure-not-delegated` / `FS_STALE_WRITE_BASELINE` / `FS_CLAIMED_BY_PEER` 全部仍生效；V6 投影读抛错 6 次、台账读抛错 1 次 ⇒ 派发仍成功且无该行，故障撤除后该行回来；V7 名册 10 模式 / `blackpig-worker` 30 项 / `dsh_im_` 0，与未改版基线逐项一致。
+**1. 记账员 `blackpig-worklog.mjs`（新增，profile 层）**
+
+- **挂载**：`cordis.patch.yml` 里**新增第二条 `- insert:`**，与 `preset-blackpigmodel` 那条**并列**；**不塞进 preset 的 `plugins`**。理由：profile 层（无 preset scope 标签）的 `ctx.on('session/event')` 能收到子会话**全部**事件（实测子会话 75 条事件含 10 条 `tool/call`，read/glob/grep/pwsh/write 全在）；进了 preset 就带上标签，只收得到本 preset 自己的事件。`{ global: true }` 加不加**零差异**（profile 层本无标签；那选项的真实作用是穿透 preset 标签），所以本模块不加。
+- **只记子会话**：`session.header.origin === 'subagent'`，或 `parentSession` / `delegationDepth` 非空；**协调者自己的调用一条不记**。
+- **路径口径**：`read` / `read_image` / `write` / `edit` 取 `arguments.file_path`，相对路径用 `path.resolve(session.header.cwd, file_path)` 补绝对（实测 10 条 read 里 2 条是相对路径）；`grep` / `glob` 取 `path`，没有 `path` 时只在 `pattern` 本身是路径（含分隔符、无通配符）时采信；`pwsh` / `bash` **只认显式路径**（`Get-Content X` / `Select-String -Path X` / `cat X` / `Out-File X` / `Set-Content X` / `> X`），跑脚本（`python x.py` / `node y.js`）**不猜不记**。`tool/result.meta.path` 只覆盖 5/20，**只作旁证**；`working-directory/change` 实测 0 条，不依赖。
+- **记录形状**：`{"childId","task","items":[{"kind":"read|write|search|shell-read|shell-write","path","at"}],"updatedAt"}` —— **只留 name 与路径，不存 `arguments` 原文**。数据量：2000 次调用 ≈ 137–225 KB。
+- **落盘**：`os.homedir()/.dsh/blackpig-worklog/<sha256(childId)[0:16]>.json`（**不硬编码用户名、不跟 `DSH_HOME`**）。三个上限：每工人 **50** 条路径（超出丢最旧）/ 目录内最多 **2000** 个文件（超出按 `updatedAt` 最旧淘汰）/ **TTL 48 小时**惰性清理（**不开独立定时器**）。写盘先 tmp 再 rename。
+- **失败安全**：任何异常 catch + warn 后忽略，**绝不影响宿主运行**；`worklog: false` 可整体关闭。
+
+**2. `Reuse candidate:`（取代 `Affinity: …` 那一行）**
+
+- **判据（四条全中）**：① 同 `callerSessionId`；② 仍存活（`ctx.reflect.get('agents', false)?.get(childId)` 非空）；③ 路径重叠 —— **精确相同或父子包含**（`a === b` / `a + '\'` 是 `b` 前缀 / 反向；兄弟不算），**不做深度阈值、不做泛化排除**（用户明确否掉，会误伤 `E:\Documents` 这类真实目标）；④ 上下文占用 **< 65%**（具名常量 `REUSE_CONTEXT_MAX_PCT = 65`；`pct === null` ⇒ 跳过该候选；`pct >= 65` ⇒ 明确不推荐）。**阈值 65，排除时记 warn**（候选 `childId` 前 8 位 + 实测 `pct` + `contextWindow`），该日志**不进回执**，只供以后判断阈值松紧。
+- **选择**：重叠路径数最多；并列取 `updatedAt` 最近。**只推 1 个。**
+- **文案（≤200 字符，追加在成功回执末尾，排在 `Overlap:` 之后）**：`Reuse candidate: <id8> (<idle|running>, ctx <pct>%) — 读过 <N> 处，如 <第一条重叠路径>`。状态 / 百分比拿不到就省略对应项（不编）；**不说「省 X 秒」**；**无候选一个字都不加**。
+- **数据源**：进程内只留 `childId → { callerSessionId, task, at }` 派发台账，路径一律读记账员落盘文件 ⇒ **重启后老工人的路径仍在**。开关 `reuseHint: false`。
+
+**3. 删掉 Affinity**
+
+`Affinity:` 的生成逻辑、`AFFINITY_KEY` / `AFFINITY_OBSERVED_MAX` / `AFFINITY_CONTEXT_MAX_PERCENT` / `AFFINITY_LINE_MAX` 四个常量、`affinityState()` / `affinityDiagnose()` / `rememberAffinity()` / `affinityHintFor()` / `recordObservedPath()` / `isPresentObservation()` / `absolutePathOfTarget()` / `childSessionIdOfActor()` / `releaseAffinityOf()`、对 `fs/observed` 的订阅、以及 `affinityHint` 配置项**全部删除**；README / CHANGELOG / verify.ps1 里的相关段落同步改写。**`Overlap:` 保留不动**（逻辑不同，且已证明可靠）。
+
+**4. `INPUT` 支持 `none`**
+
+`subagent_preset` 的 `prompt` 与 `send_to_subagent` 的 `message` 参数说明各追加一段（英文，约 380 字符）：只写你有把握的目录 / 文件；探索性或范围很大就写 `none`（本次派活**不做**复用推荐，这是预期行为）；**不许**拿泛化父目录（盘符根 / home / 整个工作区）去凑。代码里读 brief 的 `INPUT:` 段，出现**独立词** `none`（大小写不敏感）⇒ 本次`不做` reuse candidate（**仍正常派发、仍记账**）。
+
+## 1.1.0（2026-11-29）：文件亲和复用推荐（**已被上一节取代**）
+
+> **本节的 `Affinity:` 行已于同日被上面的「记账员 + Reuse candidate」整体取代并删除**（数据源从 `fs/observed` 换成记账员落盘、阈值 65%→60%、文案换成 `Reuse candidate:`）。此处只留历史留痕，**不要再按本节实现**。
+
+**一句话**：`subagent_preset` 派新工人成功后，若同一协调者手上还有**仍存活**、且读过你要碰的路径的老工人，就在回执末尾补一行亲和行，点名是谁、重叠几条路径、为什么值得复用、它自己的上下文到多少了。
+
+- **与 `Overlap:` 的分工**：`Overlap:` 说的是「这块地方有人碰过」（那个人可能已经死了）；亲和行说的是「这个工人**还活着**、可以直接复用」。两条同时出现时亲和行在后（更 actionable）。
+- **数据来源**（已作废）：`fs/observed`（宿主读成功时发，全局广播）+ brief 的 `INPUT` 路径前缀。台账是 `globalThis[Symbol.for('dsh-blackpig-mode:affinity:v1')]`，**进程内、不落盘**，每个工人留最近 50 条实际读过的文件绝对路径。**作废原因**：`fs/observed` 只覆盖 `read` / `read_image`，shell 读与 `grep` / `glob` 不发事件，覆盖率约 1/3 ⇒ 推荐经常点不中。
+- **失败取向**（沿用至今）：任何异常（投影读抛错、台账读抛错）一律 catch 后跳过推荐并 warn 一行，**派发照常成功**。
+- **当次离线验证**（宿主副本 + 生产 profile 只读副本，独立 `DSH_HOME`，未重启）：命中项点名 A、含具体路径与占用百分比（184 字符）；工人已死 / 路径不重叠 / 占用 66% 三种情形都无该行（66% 无、10% 有，阈值判据一行未改，只在投影缝上注入占用值做 A/B）；`brief-not-structured` / `duplicate-task` / `reuse-mode-mismatch` / `failure-not-delegated` / `FS_STALE_WRITE_BASELINE` / `FS_CLAIMED_BY_PEER` 全部仍生效；名册 10 模式 / `blackpig-worker` 30 项 / `dsh_im_` 0。
 
 ## 1.1.0（2026-11-29）：写前版本比对（挡住陈旧读改写）
 
