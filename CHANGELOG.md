@@ -1,4 +1,61 @@
 # Changelog — dsh-blackpig-mode
+## 1.1.0（2026-11-29）：任务台账（派出去但没确认完成的活一直挂着）
+
+> **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次一件事：新增**任务台账** `blackpig-missions.mjs`，把「派出去但没人确认完成」的活记在盘上，并在**每次派活的回执末尾**列出来。
+
+**一句话**：**工人正常结算不算完成**。宿主的结算通知只说明「这个工人这一轮结束了」，不说明「活干完了」——实测最常见的漏账正是工人照常结算却**零输出 / 半成品**：通知一到，协调者不再回看，那件活从此消失。结算对账（`blackpig-watchdog`）补的是「通知没送到」，补上就结账；任务台账管的是「通知送到了、没人确认产出」：**只有显式关闭才算完成**。
+
+**1. 新模块 `blackpig-missions.mjs`（纯叶子模块）**
+
+- **没有 `apply()`、没有事件订阅**，只被 `blackpig-roster.mjs` import。理由与 `blackpig-retention.mjs` 逐条相同：一旦它也成了有 `apply()` 的插件，preset 去 import 一个 profile 层插件会把挂载层级反转。
+- **落盘**：`os.homedir()/.dsh/blackpig-missions/<sha256(callerSessionId)[0:16]>.json`，**一协调者一文件**（判据天然按 caller 聚合，一次读就能把它全部欠账拿到；反过来一记录一文件要先扫全目录才能列出最近 3 条）。用 `os.homedir()`，**不跟 `DSH_HOME`**、不硬编码用户名 —— 与 worklog / settle-ledger 同一取舍。
+- **形状**：`{"callerSessionId":"…","items":[{"task","childId","brief","dispatchedAt","state":"open","note"?}]}`。字段只留这些，**不加没人消费的字段**（例如「曾经被替换过」—— 没有任何代码会读它）。`brief` 只留**前 80 字**（记录不该把整份 brief 抄进盘）。
+- **上限**：每会话 **50 条**，超出按 `dispatchedAt` 最旧淘汰 + `warn` 一行。
+- **不自动过期**：**没有 TTL、没有定时器**。卡住的记录正是最该看的，按时间清理等于先把最该看的扔掉；只有重派或显式 CLOSE 会让它消失。
+
+**2. 两条、也只有两条关闭路径（不加新工具）**
+
+| 路径 | 写法 | 语义 |
+| --- | --- | --- |
+| 重派同一 `task` 标签 | 再用同一个 slug 派一次 | **隐式关**掉旧记录（有人接手了）；台账里该 slug 始终只有 **1 条**，`dispatchedAt` 是新的 |
+| 显式放弃 | `task: <slug> CLOSE` | 从台账删掉该 slug；**不派活**（`dispatched: false`），不需要 `preset`、也不需要 TASK/INPUT/OUT 三段 |
+
+- **不新增关闭工具**：工具面已经够长，brief 内的约定式零成本。
+- **CLOSE 的判定位置**：`delegate()` 里**最早**的一步，排在 `preset` 必填 → brief 三段校验 → `duplicate-task` **之前**。三条都是判据，不是偏好：① CLOSE 不是派活，拿 brief 校验拒它等于永远关不掉；② `duplicate-task` 的人工出路正是「重派或关掉」，让闸拦住关账，欠账就只能等自然消失（而台账没有 TTL）；③ `t-a CLOSE` 归一化后是 `t-a-close`，那是另一个 slug —— 会关错东西并顺手多记一条假欠账。
+- **`duplicate-task` 闸本身一条都没改**：台账只是额外记录，不改那道闸的判据与次序（先判 CLOSE，再走原有判定）。
+
+**3. 暴露频率与回执形状**
+
+- **每次派活都判**，成功回执末尾追加（**≤3 行**，多的写 `+N more`）；**正常态零输出**（一个 `UNCLOSED:` 都不出现，回执与改动前逐字节一致）。
+- 行的形状（最老的排最前 —— 挂得最久的债最该先看；刚派出的这一件**不列**）：
+
+```
+UNCLOSED: t-fix-parser (worker died, 3h ago) — 重派或 `task: t-fix-parser CLOSE`
+UNCLOSED: t-audit-2 (no settlement, 12m ago) — 重派或 `task: t-audit-2 CLOSE`
++2 more
+```
+
+**4. 状态怎么算（宁可少说，不许编）**
+
+| 分支 | 判据 | 写什么 |
+| --- | --- | --- |
+| ① 还活着 | `ctx.reflect.get('agents', false)?.get(childId)` 非空 | `worker alive, still running` —— **仍列出**（刚派出去还没回也算挂着），只是标 running |
+| ② 已结束 | 不在活注册表，但 `blackpig-settle-ledger` 里有它（宿主已结算 = 这个人结束了） | `worker died` |
+| ③ 没看到结束 | 不在活注册表、结算台账也读不到这条 | `no settlement` |
+| ④ 什么都不知道 | 结算台账目录本身读不到 | **什么都不写，只写 `Nh ago`** |
+
+拿不准就只留时间。台账的失败方向必须是「多列一条 + 少说一句」，不是「编一个状态」：`no settlement`（没看到它结束）与 `worker died`（确认结束）是两句话，不许互相顶替。
+
+**5. 失败安全**
+
+落账与列示各自 `try` + `warn`：任何异常**绝不影响那次派活本身**的成败，也不影响回执里 Overlap / Reuse 那两行。台账读不到时只表现为「这次回执没有未闭合清单」，不编一条出来。
+
+**6. 验证（离线，未 push / 未发布 / 未装机 / 未重启生产）**
+
+- M 组：M1 落账（`~/.dsh/blackpig-missions/` 下出现该会话 json，含一条 `state:open`）/ M2 暴露（再派活，回执末尾含 `UNCLOSED: t-a …`，≤3 条）/ M3 显式关（回执说已关闭、记录消失、`dispatched:false`、**没有真的派 worker**）/ M4 隐式关（重派同 slug，台账仍只 1 条、`dispatchedAt` 是新的）/ M5 正常态零输出 / M6 上限（51 → 50，淘汰最旧 + warn 一行）/ M7 重启不丢 / M8 工人死后状态标注（died 或只写时间，**不编**）。
+- V 组（回归）：`Reuse candidate:`（65% 边界 66 不推 / 64 推）、`none` 抑制、无 `Affinity:`、worklog 采集（read/write/shell-read 各一条）、启动时清理、`gave-up` 剔除、`[SETTLE-STUCK]`、`Overlap:`、四道闸、`FS_CLAIMED_BY_PEER`、`FS_STALE_WRITE_BASELINE`、`[SETTLE-MISSED]`、`[CTX-HIGH]`、`list:true` 10 模式 / `blackpig-worker` 工具数 / `dsh_im_` = 0。
+- `verify.ps1`：字节表同步（新增 `blackpig-missions.mjs` 一项、`package.json` files[] 16 项），**新增 6/6 的任务台账静态断言**（叶子模块 / 不自动过期 / 不加工具 / CLOSE 先于 duplicate-task / `files[]` 含新文件），默认与 `-StrictSizes` 均 exit 0。
+
 ## 1.1.0（2026-11-29）：统一清理策略（启动时清理 + 删 gave-up + `[SETTLE-STUCK]`）
 
 > **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次三件事：把三处旁路记录的清理参数收敛成一处、给三处都补上**启动时清理**、结算台账**剔除 `gave-up`**、`receivable` 卡住 10 分钟发 `[SETTLE-STUCK]`。

@@ -123,8 +123,9 @@ function Find-PresetDeclaration {
 $expected = [ordered]@{
     'cordis.patch.yml'    = 0   # 不参与严格字节校验（人格随编辑变化；5/5 用段数+needle 断言）
     'guard-v10.mjs'       = 210842   # 2026-11-29：失败闸文案改「派活解决」后实测（原 210793）
-    'blackpig-roster.mjs' = 133672   # 2026-11-29：Affinity→Reuse candidate（记账员数据源 / 65% 阈值 + 超限 warn / INPUT none）后实测（原 131753）
+    'blackpig-roster.mjs' = 138775   # 2026-11-29：批次三任务台账（CLOSE 解析 / 隐式关 / UNCLOSED 列示）后实测（原 133672）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
+    'blackpig-missions.mjs' = 22018  # 2026-11-29 新增（批次三）：任务台账叶子模块——纯 import，无 apply()、无事件、不自动过期
     'blackpig-worklog.mjs' = 25783   # 2026-11-29：留存参数改引用 RETAIN + 启动时清理后实测（原 24402）
     'blackpig-file-guard.mjs' = 58312   # 2026-11-29：留存参数改引用 RETAIN + 启动清理（原 57365；[STALE-GUARD-OFF] 改动见 6c473da）
     'blackpig-watchdog.mjs'   = 117369  # 2026-11-29：留存参数改引用 RETAIN + 启动清理 + 剔除 gave-up + [SETTLE-STUCK]（原 107902）
@@ -132,7 +133,7 @@ $expected = [ordered]@{
     'file-info.mjs'       = 39726   # 2026-11-24：描述保守精简（list:true/8192B 保留）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface
     'compat.mjs'          = 57537   # 2026-11-24：applyToTools 的 agent 描述压缩
-    'package.json'        =  826    # 2026-11-29：files[] 15 项（加 blackpig-retention.mjs）；无 BOM
+    'package.json'        =  855    # 2026-11-29：files[] 16 项（加 blackpig-missions.mjs）；无 BOM
     'README.md'           = 87257   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
     'CHANGELOG.md'        = 63496   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
@@ -936,11 +937,82 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         }
     }
 
-    if ($worklogProblems.Count -gt 0) {
-        Report 'FAIL' '6/6' '记账员/Reuse candidate/INPUT none/统一清理 静态断言' ($worklogProblems -join '; ')
-        [void]$script:verdicts.Add('记账员/Reuse candidate/INPUT none/统一清理 静态断言未过')
+    # (g) 任务台账（批次三）：落盘 / 上限 / 两条关闭路径 / 不自动过期 / 纯叶子模块
+    #     全部是**存在式 + 否定式**判据：改注释不会让它们漂。
+    $missionsPath = Join-Path $pkgDir 'blackpig-missions.mjs'
+    if (-not (Test-Path -LiteralPath $missionsPath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 blackpig-missions.mjs（任务台账）')
     } else {
-        Report 'OK' '6/6' '记账员/Reuse candidate/INPUT none/统一清理 静态断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 阈值 65%（具名常量，超限排除记 warn）、行宽 200；Overlap 保留；两个工具的 INPUT none 说明都在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）'
+        $missionsText = Get-Content -LiteralPath $missionsPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            "MISSIONS_DIR_NAME = 'blackpig-missions'",
+            'MISSIONS_ITEMS_MAX = 50',
+            'UNCLOSED_LINES_MAX = 3',
+            'BRIEF_SNIPPET_MAX = 80',
+            'export function missionsDir',
+            'export function parseCloseDirective',
+            'export function recordDispatch',
+            'export function closeMission',
+            'export function unclosedBlock',
+            'UNCLOSED: ',
+            "worker alive, still running",
+            "'worker died'",
+            "'no settlement'",
+            "digest('hex')"
+        )) {
+            if (-not $missionsText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-missions.mjs 缺 $needle") }
+        }
+        # 纯叶子模块：不许有 apply()、不许订阅事件（层级关系会被 import 反转）
+        if ($missionsText -match 'export function apply' -or $missionsText.Contains('ctx.on(')) {
+            [void]$worklogProblems.Add('blackpig-missions.mjs 不该有 apply() 或事件订阅（应是纯叶子模块）')
+        }
+        # **不许**有自动过期：卡住的记录正是最该看的
+        # 判据是「不许出现任何定时 / 过期机制」，只查代码标识符（注释里写「没有 TTL 字段」
+        # 这种否定式说明是允许的 —— 所以这里查的是 setInterval/setTimeout/expiresAt 等
+        # 真的会执行的东西，以及 ttl 常量名）。
+        foreach ($banned in @('ttlMs', 'TTL_MS', 'setInterval(', 'setTimeout(', 'queueMicrotask(', 'expiresAt', 'expiredAt', 'purgeStale')) {
+            if ($missionsText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-missions.mjs 出现 $banned（台账不自动过期）") }
+        }
+        # 不许硬编码用户名；不许跟 DSH_HOME 走（与 worklog 同一取舍）
+        if ($missionsText -match 'env\.DSH_HOME') { [void]$worklogProblems.Add('blackpig-missions.mjs 读取了 DSH_HOME 环境变量（应只走 os.homedir()）') }
+        if ($missionsText.Contains('C:\Users\')) { [void]$worklogProblems.Add('blackpig-missions.mjs 硬编码了 C:\Users\ 路径') }
+        # 不加新工具：台账只经 brief 约定式关闭
+        if ($missionsText.Contains('ctx.tools') -or $missionsText.Contains('tools.register')) {
+            [void]$worklogProblems.Add('blackpig-missions.mjs 试图注册工具（应只用 brief 约定式，不加关闭工具）')
+        }
+    }
+    # roster 必须接上台账的四个入口，且 CLOSE 判定排在 duplicate-task 之前
+    if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
+        $rosterMissions = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
+        foreach ($needle in @("from './blackpig-missions.mjs'", 'parseCloseDirective(', 'recordDispatch(', 'unclosedBlock(', 'closeMission(')) {
+            if (-not $rosterMissions.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺任务台账接入 $needle") }
+        }
+        $closeAt = $rosterMissions.IndexOf('parseCloseDirective(')
+        $dupAt = $rosterMissions.IndexOf("failure('duplicate-task'")
+        if ($closeAt -lt 0 -or $dupAt -lt 0 -or $closeAt -gt $dupAt) {
+            [void]$worklogProblems.Add('blackpig-roster.mjs 的 CLOSE 判定没有排在 duplicate-task 之前')
+        }
+    }
+    # 打包清单必须含新文件（漏了 = 装完没有这个模块，派活直接起不来）。
+    # 判据读的是**包自己的** package.json（$pkgDir），不是 profile 的（$pkgPath 是 profile 登记表）。
+    $pkgManifestPath = Join-Path $pkgDir 'package.json'
+    if (Test-Path -LiteralPath $pkgManifestPath -PathType Leaf) {
+        try {
+            $pkgJson = Get-Content -LiteralPath $pkgManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $filesList = @($pkgJson.files)
+            if ($filesList -notcontains 'blackpig-missions.mjs') {
+                [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-missions.mjs')
+            }
+        } catch {
+            # 包 package.json 解析失败已由 1/5 的字节表覆盖，这里不重复计
+        }
+    }
+
+    if ($worklogProblems.Count -gt 0) {
+        Report 'FAIL' '6/6' '记账员/Reuse candidate/INPUT none/统一清理/任务台账 静态断言' ($worklogProblems -join '; ')
+        [void]$script:verdicts.Add('记账员/Reuse candidate/INPUT none/统一清理/任务台账 静态断言未过')
+    } else {
+        Report 'OK' '6/6' '记账员/Reuse candidate/INPUT none/统一清理/任务台账 静态断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 阈值 65%（具名常量，超限排除记 warn）、行宽 200；Overlap 保留；两个工具的 INPUT none 说明都在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件'
     }
 }
 

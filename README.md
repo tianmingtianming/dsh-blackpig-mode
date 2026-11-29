@@ -195,7 +195,7 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 
 ## 文件说明
 
-13 个文件（无子目录；r5 删 `lib/client.js`、r6 删 `defaults/` 与 `docs/` 两个文件，2026-11-24 删 `blackpig-anchor.mjs`），一句话一个（其中三个不参与字节校验，见下）：
+14 个文件（无子目录；r5 删 `lib/client.js`、r6 删 `defaults/` 与 `docs/` 两个文件，2026-11-24 删 `blackpig-anchor.mjs`，2026-11-29 增 `blackpig-retention.mjs` 与 `blackpig-missions.mjs`），一句话一个（其中三个不参与字节校验，见下）：
 
 | 文件 | 作用 |
 | --- | --- |
@@ -203,13 +203,15 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 | `guard-v10.mjs` | 大脑的工具面收窄与硬拦：`deny = 可见集 − 保留集`，只在大脑自己的 agent scope 上装；另有**一处结构性摘除**作用于队友（subtalk 摘 `stop_subagent`），那不是收窄 |
 | `compat.mjs` | **委派控制接口兼容层**：`detectControlApi` / `callSendMessage` / `resolveTargetId` / `applyToTools`。旧宿主的 `agent_id` 与新宿主的 `agent`（名字）在这里归一化，调用点不再各判一遍版本 |
 | `blackpig-roster.mjs` | `subagent_preset` 工具 + 代理名册：`list: true` **优先从活注册表派生**（`agentPresets.acquireScope` + `tools.view` + `skills.list`）；接口缺失时报 `live roster unavailable`；派活走活的注册表校验 |
+| `blackpig-retention.mjs` | 三处旁路记录的留存参数**唯一出处**（`RETAIN`）+ `bootSweep()` 启动时清理；纯叶子模块，无 `apply()`、无事件 |
+| `blackpig-missions.mjs` | **任务台账**：记「派出去但没确认完成」的活，每次派活的回执末尾列 ≤3 条 `UNCLOSED:`；两条关闭路径（重派同 slug / `task: <slug> CLOSE`）；**不自动过期**。纯叶子模块，无 `apply()`、无事件、不加新工具 |
 | `subtalk.mjs` | `send_to_subagent` / `stop_subagent`：与已派出的代理继续对话或叫停，冷恢复它自己的上下文 |
 | `file-info.mjs` | `file_info`：只 stat 不读内容，给类型 / 存在性 / 字节数；`list: true` + `path` 时列目录直接子条目（200 条 / 8 KB 硬顶、不递归），已取代原 `ls` |
 | `section-mute.mjs` | 在 preset scope 注册**空文本段**，遮蔽全局 `harness:source` / `app:web-surface` 两个 prompt 段（空文本段被宿主渲染丢弃）；任何异常只记日志、不影响启动 |
 | `package.json` | `dsh.bundle.patch` 声明 + `"exports": { "./*": "./*" }` 子路径映射 |
 | `README.md` | 本文件（不参与字节校验） |
 | `check.ps1` | **装前**只读检查（**6 项编号检查**；`-DryRun` 才额外打印装包影响范围，**不编号**，`Report` 编号最大只到 `6/7`，默认不跑），发现同名声明时报行号并 exit 1。装完之后再跑它通常仍返回 0（READY）：「已含包名」判为 INFO（正常升级态），只有另有需清理项（如旧名 `dsh-blackpig-model` 残留）才返回 1（不参与字节校验） |
-| `verify.ps1` | **装后**生效验证（编号 0/5–5/5）：包落盘（缺件判 FAIL）、`bundles` 登记、`dump-config` 退出码；包内文件字节以**参考信息**打印，**默认不影响退出码**，加 `-StrictSizes` 才按字节判；`README.md` / `check.ps1` / `verify.ps1` 三个恒 SKIP |
+| `verify.ps1` | **装后**生效验证（编号 0/5–6/6）：包落盘（缺件判 FAIL）、`bundles` 登记、`dump-config` 退出码、人格/遮蔽静态断言、记账员/任务台账静态断言；包内文件字节以**参考信息**打印，**默认不影响退出码**，加 `-StrictSizes` 才按字节判；`README.md` / `check.ps1` / `verify.ps1` 三个恒 SKIP |
 | `LICENSE` | MIT 许可证全文 |
 
 逐文件字节数不写在这张表里：包内的 `verify.ps1` 有一份内置参考值表，本表抄一份只会过期。要核对就运行 `verify.ps1`，第 1 项会逐个打印实际字节与参考值的差值——**它只是参考，不会让退出码变红**（要严格判就加 `-StrictSizes`）。
@@ -470,7 +472,42 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 顺序有意义：两条同时出现时 `Reuse candidate:` 在 `Overlap:` **后面**（更具体、更 actionable）。`config.reuseHint: false` 可关掉推荐（与记账员的 `worklog: false` 独立）。
 
-### `INPUT` 的 `none` 约定
+### 任务台账：派出去但没确认完成的活一直挂着（1.1.0）
+
+`blackpig-missions.mjs`（纯叶子模块，**没有** `apply()`、**没有**事件订阅，只被 `blackpig-roster.mjs` import）回答一个别处没有答案的问题：**哪些活派出去了、到现在还没人确认做完？**
+
+**为什么「工人结算」不算完成。** 宿主的结算通知只说明「这个工人这一轮结束了」，不说明「活干完了」。实测里最常见的漏账是：工人正常结算（`stopReason=completed`）却**零输出或半成品** —— 通知照发，协调者看到「已完成」就不再回看，那件活从此消失。结算对账（`blackpig-watchdog`）补的是「通知没送到」，补上就结账；任务台账管的是「通知送到了、但没人确认产出」：**只有显式关闭才算完成**。
+
+**两条、也只有两条关闭路径**：
+
+| 路径 | 写法 | 语义 |
+| --- | --- | --- |
+| 重派同一 `task` 标签 | 再用同一个 slug 派一次 | 隐式关掉旧记录（有人接手了）；台账里该 slug 始终只有 1 条，`dispatchedAt` 是新的 |
+| 显式放弃 | `task: <slug> CLOSE` | 从台账删掉该 slug；**不派活**（`dispatched: false`），也不需要 `preset` / 结构化 brief |
+
+不新增 `task_close` 工具：工具面已经够长，brief 内的约定式零成本。CLOSE 的判定排在 `preset` 必填、brief 三段校验与 `duplicate-task` **之前** —— 那三条闸的人工出路正是「重派或关掉」，让闸拦住关账就等于欠账只能等自然消失（而台账**没有** TTL）。
+
+**暴露频率**：每次派活都判一次，成功回执末尾追加（≤3 行，多的写 `+N more`）；**正常态零输出**（`UNCLOSED:` 一个字都不出现）。
+
+```
+UNCLOSED: t-fix-parser (worker died, 3h ago) — 重派或 `task: t-fix-parser CLOSE`
+UNCLOSED: t-audit-2 (no settlement, 12m ago) — 重派或 `task: t-audit-2 CLOSE`
+```
+
+**状态怎么算（宁可少说，不许编）**：
+
+| 分支 | 判据 | 写什么 |
+| --- | --- | --- |
+| ① 还活着 | `ctx.reflect.get('agents', false)?.get(childId)` 非空 | `worker alive, still running` —— **仍列出**（刚派出去还没回也算挂着），只是标 running |
+| ② 已结束 | 不在活注册表，但 `blackpig-settle-ledger` 里有它（宿主已结算） | `worker died` |
+| ③ 没看到结束 | 不在活注册表、结算台账也读不到 | `no settlement` |
+| ④ 什么都不知道 | 结算台账目录本身读不到 | **什么都不写，只写 `Nh ago`** |
+
+拿不准就不写状态，只留时间 —— 台账的失败方向必须是「多列一条 + 少说一句」，不是「编一个状态」。
+
+**落盘**：`os.homedir()/.dsh/blackpig-missions/<sha256(callerSessionId)[0:16]>.json`，一协调者一文件（判据天然按 caller 聚合；反过来一记录一文件要先扫全目录才能列出最近 3 条）。形状 `{"callerSessionId","items":[{"task","childId","brief","dispatchedAt","state":"open","note"?}]}`，`brief` 只留前 80 字。**上限每会话 50 条**（超出按 `dispatchedAt` 最旧淘汰 + warn 一行）。**不自动过期**：卡住的记录正是最该看的，按时间删等于先把最该看的扔掉；只有重派或显式 CLOSE 会让它消失。
+
+**失败安全**：落账与列示各自 `try`，任何异常只 `warn`，**绝不影响那次派活本身**的成败。
 
 `subagent_preset` 与 `send_to_subagent` 的参数说明都加了一段（约 380 字符）：
 

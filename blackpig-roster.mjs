@@ -36,6 +36,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { callSendMessage, callerSessionIdsOf, readCallerChildCatalog, resolveTargetId } from './compat.mjs'
+import { closeMission, parseCloseDirective, recordDispatch, unclosedBlock } from './blackpig-missions.mjs'
 
 
 /** Cordis 插件名，用于 loader 诊断。 */
@@ -2287,6 +2288,46 @@ export function apply(ctx, config) {
   const delegate = async (args, exec) => {
     const presetId = typeof args?.preset === 'string' ? args.preset.trim() : ''
 
+    // ── 批次三①：`task: <slug> CLOSE` —— 显式关账，**不派活** ─────────────────
+    // 位置：`delegate()` 里**最早**的一步，在 preset / brief 三段 / duplicate-task 之前。
+    // 三条理由都是判据，不是偏好：
+    //   · CLOSE 不是一次派活 —— 它不需要 `preset`，也不需要 TASK/INPUT/OUT 三段
+    //     （关账指令本身就没有活可派，拿 brief 校验去拒它等于永远关不掉）；
+    //   · 它必须排在 `duplicate-task` 之前 —— 那条闸的**人工出路**正是「重派或关掉」，
+    //     让闸拦住关账，欠账就只能等 TTL 自然消失（而台账没有 TTL）；
+    //   · 它必须排在 `normalizeTaskSlug()` 之前 —— `t-a CLOSE` 归一化后是 `t-a-close`，
+    //     那是另一个 slug，会关错东西并顺手多记一条假欠账。
+    // 两条关闭路径之一（另一条是重派同一 slug 的隐式关），这里**不新增工具**：
+    // brief 内约定式，零工具面成本。
+    {
+      const closeSlug = parseCloseDirective(args?.task, args?.prompt)
+      if (closeSlug !== '') {
+        const closeCaller = callerSessionIdsOf(exec?.agent ?? null)[0] ?? ''
+        if (closeCaller === '') {
+          return failure('no-caller', NO_CALLER_MESSAGE, { stop: true })
+        }
+        const removed = closeMission(closeCaller, closeSlug, warn)
+        if (removed === undefined) {
+          // 没有这条记录 ≠ 关账失败：很可能它早就被重派接手或被关过了。
+          return {
+            ok: true,
+            message:
+              `任务台账里没有 \`${closeSlug}\` 这条未闭合记录（可能已被重派接手，或已经关过）。` +
+              ' `dispatched: false` —— 没有派任何 worker。',
+            evidence: { broken: null, presetId: null, childSessionId: null, level: null },
+          }
+        }
+        return {
+          ok: true,
+          message:
+            `已关闭 ${closeSlug}（closedBy=explicit）。` +
+            ` 它不再出现在未闭合清单里。\`dispatched: false\` —— 没有派任何 worker。` +
+            (removed.childId === '' ? '' : ` 原 worker ${removed.childId} 不受影响：它若还在跑，你可以继续用 \`send_to_subagent\` 追问。`),
+          evidence: { broken: null, presetId: null, childSessionId: null, level: null },
+        }
+      }
+    }
+
     // ★ 必填：把「忘传」从静默降级变成可见失败。
     if (presetId === '') {
       const known = await knownIds()
@@ -2647,6 +2688,30 @@ export function apply(ctx, config) {
           )
         }
       }
+      // ── 批次三②③：落账（隐式关旧记录）+ 列未闭合清单 ────────────────────────
+      // 顺序固定：**先落新记录，再算清单**，并且把刚派出的 slug 排除掉 —— 否则这一次
+      // 的派活会以「自己也欠着账」的形式出现在自己的回执里（噪声，不是欠账）。
+      // 落账放在 Overlap / Reuse 之后：那两行可能抛错，而记账必须无论如何都执行到；
+      // 三者各自 try，互不影响，也都不影响这次派发成功这件事。
+      let unclosed = ''
+      if (callerSessionId !== '') {
+        try {
+          recordDispatch({ callerSessionId, task: taskSlug, childId: childSessionId, brief: prompt, now: Date.now(), warn })
+        } catch (error) {
+          warn(
+            'recording the task ledger entry failed; the dispatch itself succeeded. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        }
+        try {
+          unclosed = unclosedBlock(callerSessionId, { ctx, now: Date.now(), excludeTask: taskSlug })
+        } catch (error) {
+          warn(
+            'rendering the unclosed-task list threw; the dispatch itself succeeded. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        }
+      }
       return {
         ok: true,
         presetId,
@@ -2660,7 +2725,9 @@ export function apply(ctx, config) {
           'then either end your turn (its completion notice will wake you) or do independent work ' +
           'that writes different files (a peer write to a file another worker holds is rejected).' +
           (overlapLine === '' ? '' : ' ' + overlapLine) +
-          (reuseLine === '' ? '' : ' ' + reuseLine),
+          (reuseLine === '' ? '' : ' ' + reuseLine) +
+          // 未闭合清单**只有真的有**才追加；正常态逐字节与改动前一致（零输出）。
+          (unclosed === '' ? '' : '\n' + unclosed),
         evidence: {
           broken: null,
           presetId,
@@ -2792,6 +2859,8 @@ export function apply(ctx, config) {
         'When reusable workers already exist in this conversation you MUST choose explicitly: pass `reuseId` (a childSessionId from the roster or a prior receipt) to cold-resume one, or `fresh: true` to start a new worker; otherwise the call is refused with `reusable-worker-exists` and up to 3 candidates. When no reusable worker exists, neither is needed. ' +
         'Briefs must be structured, because the worker sees nothing of this conversation: `TASK:` what to do, `INPUT:` which files to read (absolute paths), `OUT:` what to return (say `RESULT / EVIDENCE / FILES`, and that EVIDENCE needs `path:line` or byte counts). OUT must state the evidence form required back: path:line, byte counts, or exact counts. A brief missing any of the three is refused with `brief-not-structured`. ' +
         '`task` is a stable slug for this one job: reusing the same tag while a worker is still on it is refused with `duplicate-task` (send that worker a follow-up instead, or pick a different tag). ' +
+        // 批次三：任务台账的两条关闭路径 —— 模型必须知道「结算 ≠ 确认完成」，否则清单只会越来越长。
+        'Every successful dispatch is recorded in a task ledger, and the receipt ends with `UNCLOSED:` lines for jobs dispatched earlier that nobody has confirmed done — a worker settling is NOT confirmation (it can finish with zero output). Close one only two ways: dispatch the same `task` slug again (the old entry is replaced), or pass `task: <slug> CLOSE` (drop it on purpose). A CLOSE call dispatches nothing and needs neither `preset` nor a structured brief. Entries never expire on their own, so an uncleared `UNCLOSED:` line means the job is still owed. ' +
         'A returned `degraded` field is absent when nothing degraded; `stop: true` means do not retry. The ' +
         'worker does not see this conversation. It starts in the background and this call returns its ' +
         'id immediately.',
@@ -2821,7 +2890,9 @@ export function apply(ctx, config) {
             type: 'string',
             description:
               '这件事的唯一标签：同一件事用同一个标签（派过一次就别换写法），换一件事才换标签。' +
-              '小写字母/数字/点/下划线/连字符，不超过 64 字符，例如 `fix-parser`。同一标签在同一个调用方下只允许一个活着的工人。',
+              '小写字母/数字/点/下划线/连字符，不超过 64 字符，例如 `fix-parser`。同一标签在同一个调用方下只允许一个活着的工人。' +
+              '关掉一条未闭合记录：写成 `<slug> CLOSE`（例：`t-fix-parser CLOSE`）—— 该调用不派活，' +
+              '也不需要 `preset` / 结构化 brief；或在 brief 里写一行 `task: <slug> CLOSE`。',
           },
           list: {
             // `list` 是纯 boolean：`{ all: true }` 分支已于 2026-11-14 移除（只服务旧基准流程，且绕过 hidden 过滤）。

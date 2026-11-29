@@ -13,6 +13,7 @@
     "blackpig-watchdog.mjs",
     "blackpig-worklog.mjs",
     "blackpig-retention.mjs",
+    "blackpig-missions.mjs",
     "file-info.mjs",
     "section-mute.mjs",
     "blackpig-roster.mjs",
