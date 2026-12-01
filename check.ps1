@@ -157,6 +157,11 @@ function Find-DeniedTool {
 $dshHome    = Get-DshHome
 $profileDir = Join-Path (Join-Path $dshHome 'profiles') $Profile
 $patchPath  = Join-Path $profileDir 'cordis.patch.yml'
+
+# 包自带的 cordis.patch.yml（本文件所在目录）。黑猪的 keep: / extraDeny / preset 声明都由它
+# 经 bundle 层挂载提供；profile 侧那份是用户自己的文件，设计上不该有黑猪配置，
+# 所以「keep 是否留位 blackpig_query」必须查包内这份，不能查 profile 侧那份。
+$bundlePatchPath = Join-Path $PSScriptRoot 'cordis.patch.yml'
 $pkgPath    = Join-Path $profileDir 'package.json'
 $pkgDir     = Join-Path (Join-Path $profileDir 'node_modules') 'dsh-blackpig-mode'
 $legacyDir  = Join-Path (Join-Path $profileDir 'node_modules') 'dsh-blackpig-model'
@@ -217,6 +222,7 @@ if (-not (Test-Path -LiteralPath $patchPath)) {
         if ($null -ne $synLines -and $synLines.Count -gt 0) {
             $synBlockIndent = -1
             $synQuotePending = $false
+            $synPendingQ = '\"'
             for ($si = 0; $si -lt $synLines.Count; $si++) {
                 $synRaw = [string]$synLines[$si]
                 $synTrim = $synRaw.Trim()
@@ -226,11 +232,14 @@ if (-not (Test-Path -LiteralPath $patchPath)) {
                     if ($synIndent -gt $synBlockIndent) { continue }
                     $synBlockIndent = -1
                 }
+                # 续行里必须认**开引号的那一种**（双引用 `"`、单引用 `'`）。
+                # 原实现在这里硬编码只认 `"`，于是单引号开头的多行值（如
+                # `prefix: 'You are a …` 换行到下一行才闭合）永远闭不了 → 误报「未闭合引号」。
                 if ($synQuotePending) {
                     $synP = 0
                     while ($synP -lt $synRaw.Length) {
                         if ($synRaw[$synP] -eq '\') { $synP += 2; continue }
-                        if ($synRaw[$synP] -eq '"') { $synQuotePending = $false; break }
+                        if ($synRaw[$synP] -eq $synPendingQ) { $synQuotePending = $false; break }
                         $synP++
                     }
                     if ($synQuotePending) { continue }
@@ -249,7 +258,8 @@ if (-not (Test-Path -LiteralPath $patchPath)) {
                         }
                         $synP++
                     }
-                    if ($synClose -lt 0) { $synQuotePending = $true; continue }
+                    # YAML 允许值跨行（双/单引号均可）；记下是哪种引号开的，续行按同一种寻找闭合。
+                    if ($synClose -lt 0) { $synQuotePending = $true; $synPendingQ = $synQ; continue }
                 }
             }
             if ($synQuotePending) { $patchSyntaxIssue = '末尾仍有未闭合的引号值' }
@@ -388,13 +398,13 @@ if ($installedPresent -and $legacyPresent) {
     Report 'OK' '5/7' 'node_modules' '没有 dsh-blackpig-mode / dsh-blackpig-model 目录'
 }
 
-# ── 6/7 extraDeny 是否禁掉了 subagent_preset ──
+# ── 6/7 extraDeny 是否禁掉了 blackpig_subagent_preset ──
 $denyHits = @()
 $denyReadError = $null
 if (Test-Path -LiteralPath $patchPath) {
     try {
         $patchLines = @(Get-Content -LiteralPath $patchPath -Encoding UTF8)
-        $denyHits = @(Find-DeniedTool -Lines $patchLines -Tool 'subagent_preset')
+        $denyHits = @(Find-DeniedTool -Lines $patchLines -Tool 'blackpig_subagent_preset')
     } catch {
         $denyReadError = $_.Exception.Message
         Report 'WARN' '6/7' 'extraDeny' ('无法读取 cordis.patch.yml，可能被占用: ' + $denyReadError + ' —— 本项无法判断') -Hard
@@ -404,11 +414,47 @@ if (Test-Path -LiteralPath $patchPath) {
 if ($denyReadError) {
     # 已在上面报过 WARN，本项按「无法判断」处理，不再给 OK/FAIL
 } elseif ($denyHits.Count -eq 0) {
-    Report 'OK' '6/7' 'extraDeny' '没有显式 deny subagent_preset'
+    Report 'OK' '6/7' 'extraDeny' '没有显式 deny blackpig_subagent_preset'
 } else {
-    Report 'FAIL' '6/7' 'extraDeny' ('显式 deny 了 subagent_preset（第 ' + (($denyHits) -join ', ') + ' 行）—— 装了也用不了：大脑无法把活派给别的 preset')
-    Write-Output '            处置: 删掉 extraDeny 列表里的 subagent_preset 一行，或整段 extraDeny。'
-    [void]$script:reasons.Add('extraDeny 禁了 subagent_preset')
+    Report 'FAIL' '6/7' 'extraDeny' ('显式 deny 了 blackpig_subagent_preset（第 ' + (($denyHits) -join ', ') + ' 行）—— 装了也用不了：大脑无法把活派给别的 preset')
+    Write-Output '            处置: 删掉 extraDeny 列表里的 blackpig_subagent_preset 一行，或整段 extraDeny。'
+    [void]$script:reasons.Add('extraDeny 禁了 blackpig_subagent_preset')
+}
+
+# ── 6/7 附加（批次 2 改动 11）：keep 段必须给只读查询工具黑猪留位。
+#     漏了它，工具注册成功也会被执行层拒（表面现象是「工具在表里、一调就报
+#     not on the coordinator's tool surface」）。跟着 6/7 一起报，不动七项结构。
+#
+# ⚠️ 断言目标是**包自带**的 cordis.patch.yml（$bundlePatchPath = $PSScriptRoot\cordis.patch.yml），
+#    不是 profile 侧那份 $patchPath。profile 侧是用户自己的文件，靠 bundle 层挂载才生效，
+#    设计上就不该有黑猪的 keep: 段；拿它判「keep 缺 blackpig_query」必然假 FAIL。
+#    上面 6/7 的 extraDeny 仍查 profile 侧 $patchPath，保持不变。
+# 为什么放在上面的 if/elseif *之后*：前一支已经把 `$patchLines` / `$denyReadError`
+# 定好；它必须整体跑完，不能插在两级分支中间（否则 $patchLines 在那条路径上是空的）。
+# ⚠️ 判空用 `@($bundlePatchLines).Count`：未赋值时是 $null（PowerShell 的 -ne 会把
+#    $null 与空数组判成相等，写 `$null -ne $bundlePatchLines` 会静默跳过检查）。
+$bundlePatchLines = @()
+$bundlePatchReadError = $null
+if (Test-Path -LiteralPath $bundlePatchPath -PathType Leaf) {
+    try {
+        $bundlePatchLines = @(Get-Content -LiteralPath $bundlePatchPath -Encoding UTF8)
+    } catch {
+        $bundlePatchReadError = $_.Exception.Message
+    }
+} else {
+    $bundlePatchReadError = '包内 cordis.patch.yml 不存在'
+}
+if ($bundlePatchReadError -ne $null) {
+    Report 'WARN' '6/7' 'keep' ('无法读取包内 cordis.patch.yml（" + $bundlePatchPath + "），可能被占用: ' + $bundlePatchReadError + ' —— 本项无法判断') -Hard
+    [void]$script:hardReasons.Add('包内 cordis.patch.yml 无法读取（可能被占用），keep 无法判断')
+} elseif ($bundlePatchReadError -eq $null -and @($bundlePatchLines).Count -gt 0) {
+    if (@($bundlePatchLines | Where-Object { $_ -match '^\s*-\s*blackpig_query\s*$' }).Count -eq 0) {
+        Report 'FAIL' '6/7' 'keep' '包内 cordis.patch.yml 的 keep 段缺 blackpig_query（工具注册了也会被 keep 白名单拦掉）'
+        Write-Output '            处置: 在包的 cordis.patch.yml 的 keep: 列表里加一行 `- blackpig_query`。'
+        [void]$script:reasons.Add('keep 缺 blackpig_query')
+    } else {
+        Report 'OK' '6/7' 'keep' '包内 cordis.patch.yml 的 keep 段含 blackpig_query'
+    }
 }
 
 # ── 7/7 dry-run 影响范围 ──

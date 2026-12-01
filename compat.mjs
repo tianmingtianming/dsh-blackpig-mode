@@ -31,7 +31,7 @@
  * ── 设计原则 ──────────────────────────────────────────────────────────────────
  *
  * 1. 只有一个归一化点。所有判别与字段映射都只在本文件里写一次，调用点
- *    （subtalk.mjs 的 send_to_subagent / stop_subagent）只调这里的函数，
+ *    （subtalk.mjs 的 blackpig_send_to_subagent / blackpig_stop_subagent）只调这里的函数，
  *    不在各自的地方再判一遍版本 —— 两套判据必然漂移。
  *
  * 2. 探测失败不静默。判别不出来时按旧版走（旧版是当前已发布、已验证的那一套），
@@ -66,8 +66,8 @@ export const UNRESOLVED_TARGET = 'BLACKPIG_UNRESOLVED_TARGET'
 /**
  * childId 前缀容错的最低长度（v1.0.8）。
  *
- * 实测错误形态：大脑拿着截断/带修饰的 childId 来调 `send_to_subagent` /
- * `stop_subagent`（session-24720769 内 9 次工具名/截断 UUID 错误）。
+ * 实测错误形态：大脑拿着截断/带修饰的 childId 来调 `blackpig_send_to_subagent` /
+ * `blackpig_stop_subagent`（session-24720769 内 9 次工具名/截断 UUID 错误）。
  * 前缀最短取 8 位：4 位以下歧义率不可接受，8 位在会话级 worker 数（<100）下
  * 碰撞概率可忽略。宿主全量 childSessionId 是 `session-<36 位 UUID>` 形态，
  * 长度远超 8，任何 ≥8 位前缀都可安全区分。
@@ -398,7 +398,7 @@ export function targetOf(args) {
         '(agent=' + JSON.stringify(fromAgent) + ', agent_id=' + JSON.stringify(fromId) + '). ' +
         'Correct form: keep exactly ONE of them. ' +
         '"agent" must be the agent NAME (a name/path such as "reviewer/checker" — resolve names with list_agents first); ' +
-        '"agent_id" must be the FULL childSessionId returned by subagent_preset — either the bare "<uuid>" form or the "session-<uuid>" form; both are accepted. ' +
+        '"agent_id" must be the FULL childSessionId returned by blackpig_subagent_preset — either the bare "<uuid>" form or the "session-<uuid>" form; both are accepted. ' +
         'These two values address different targets or one of them is malformed: re-check which worker you mean, ' +
         'then resend with only the correct parameter.',
     )
@@ -407,7 +407,7 @@ export function targetOf(args) {
   if (target === undefined) {
     throw new Error(
       'this tool requires a target: pass either "agent" (the agent NAME, new hosts; resolve names with list_agents first) ' +
-        'or "agent_id" (the FULL childSessionId returned by subagent_preset — the bare "<uuid>" form or the "session-<uuid>" form; both are accepted). ' +
+        'or "agent_id" (the FULL childSessionId returned by blackpig_subagent_preset — the bare "<uuid>" form or the "session-<uuid>" form; both are accepted). ' +
         'Neither was provided, so nothing was sent.',
     )
   }
@@ -538,7 +538,7 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
       candidateNote =
         ' Your durable child catalog is UNREADABLE in this composition (catalog unavailable: neither ' +
         'sessionQuery.subagentCatalog nor subagents.listDescendants() could be read), so no closest entries ' +
-        'can be listed. Do not guess an id — copy the full childSessionId from the original subagent_preset receipt.'
+        'can be listed. Do not guess an id — copy the full childSessionId from the original blackpig_subagent_preset receipt.'
     } else if (similar.exact.length > 0) {
       candidateNote =
         ' Your id prefix matched ' + similar.exact.length + ' of your children — it is ambiguous, so nothing ' +
@@ -554,7 +554,7 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
     } else {
       candidateNote =
         ' Your durable child catalog was read (' + similar.total + ' entries) but none is close to this value; ' +
-        'do not retry a truncated id — copy the full childSessionId from the original subagent_preset receipt.'
+        'do not retry a truncated id — copy the full childSessionId from the original blackpig_subagent_preset receipt.'
     }
   } catch {
     // 候选列举失败不影响主错误——文本保持可读即可（但要说清没列成，不让读者以为名册为空）。
@@ -565,10 +565,10 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
       'nor a resolvable agent name (tried: ' + (tried.join(', ') || 'nothing') + '). ' +
       'Nothing was sent. ' +
       'Correct form: pass the FULL childSessionId — the exact UUID (or "session-<uuid>") string that ' +
-      '`subagent_preset` returned in its childSessionId field — as agent_id. ' +
+      '`blackpig_subagent_preset` returned in its childSessionId field — as agent_id. ' +
       'An abbreviated id (a prefix) is only accepted when it matches exactly one child of yours; ' +
       'if the value you hold is truncated or decorated, do not retry it: re-read the original dispatch ' +
-      'receipt (your todo_write entry or the subagent_preset result) and copy the full id verbatim.' + candidateNote,
+      'receipt (your todo_write entry or the blackpig_subagent_preset result) and copy the full id verbatim.' + candidateNote,
   )
   error.name = UNRESOLVED_TARGET
   error.code = UNRESOLVED_TARGET

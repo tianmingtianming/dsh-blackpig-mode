@@ -3,7 +3,7 @@
  *
  * ── 它解决什么问题 ────────────────────────────────────────────────────────────
  *
- * 本模块服务于 `subagent_preset` 派出的子代理；团队通道走 `send_message`。
+ * 本模块服务于 `blackpig_subagent_preset` 派出的子代理；团队通道走 `send_message`。
  * （`subagent`/`subagent_fork` 仍声明在 YAML，但已被 extraDeny 从大脑面摘掉，
  *   不是保留给大脑的委派路径；`团队派活工具` 属于团队通道。）
  *
@@ -66,12 +66,12 @@
  *
  * ── 适用范围：大脑 + 队友，只到「直接子代理」这一层 ───────────────────────────
  *
- * `send_to_subagent` 对**所有 agent** 可用（大脑、队友都能调）。底层
+ * `blackpig_send_to_subagent` 对**所有 agent** 可用（大脑、队友都能调）。底层
  * `ctx.subagents.sendMessage` 的授权是「直接父 ↔ 直接子」，越界抛
  * `belongs to another parent session` —— 所以这条通路天然有硬边界：
  * 只能给自己**直接派出**的代理发消息，发不到孙代理，也发不到别人派出的代理。
  *
- * `stop_subagent` 仍然只给大脑：它给子会话的新增能力只有「停自己的后代」，
+ * `blackpig_stop_subagent` 仍然只给大脑：它给子会话的新增能力只有「停自己的后代」，
  * 而协调者对这件事零可见性（宿主 `interrupt()` 返回 void，没有回执），
  * 所以不下放。子会话 scope 上它被 `restrict` 摘掉（B7）。
  *
@@ -95,7 +95,7 @@ import {
   resolveTargetId,
   targetOf,
 } from './compat.mjs'
-// brief 三段判据只有一份：`subagent_preset` 与 `send_to_subagent` 是同一条「给 worker
+// brief 三段判据只有一份：`blackpig_subagent_preset` 与 `blackpig_send_to_subagent` 是同一条「给 worker
 // 派活」契约的两个入口，各写一个正则必然漂（改了 A 忘了 B 就是两套标准）。
 import { briefGaps, briefRefusal } from './blackpig-roster.mjs'
 
@@ -111,10 +111,10 @@ export const name = 'blackpig-subtalk'
 export const inject = ['tools']
 
 /** 工具名。必须与 guard 的保留集逐字一致（否则会被 guard 自己拦掉）。 */
-export const TOOL_NAME = 'send_to_subagent'
+export const TOOL_NAME = 'blackpig_send_to_subagent'
 
 /** 另一个工具名：只中断、不发送。 */
-export const INTERRUPT_TOOL_NAME = 'stop_subagent'
+export const INTERRUPT_TOOL_NAME = 'blackpig_stop_subagent'
 
 /**
  * Logger sinks are untrusted too: ctx.logger?.error?.() may throw (throwing
@@ -203,8 +203,8 @@ function warnOnceFactory(ctx) {
  *
  * 与 guard 里的同名函数保持同一判据（四信号：origin / delegationDepth / isSeeded 取反排除 /
  * parentSession 兜底）；fork 会话（种子会话）的 parentSession 只是历史来源，不算子会话。
- * 本模块在 preset 层注册两个工具（一次）。`stop_subagent` 在**子会话 scope 上
- * 被隐藏**（B7）；`send_to_subagent` 对子会话**开放** —— 队友需要它才能给
+ * 本模块在 preset 层注册两个工具（一次）。`blackpig_stop_subagent` 在**子会话 scope 上
+ * 被隐藏**（B7）；`blackpig_send_to_subagent` 对子会话**开放** —— 队友需要它才能给
  * 自己派出的直接子代理追加指令。服务层 `sendMessage` 的授权是「直接父 ↔ 直接子」，
  * 越界必抛 UNAUTHORIZED，所以这条通路天然只到一层。
  */
@@ -394,7 +394,7 @@ async function describeTarget(ctx, sub, sender, targetId, signal) {
 }
 
 /**
- * 「这个 id 是不是我派出过的」判据 —— `send_to_subagent` 与 `stop_subagent` 共用的**唯一**一份。
+ * 「这个 id 是不是我派出过的」判据 —— `blackpig_send_to_subagent` 与 `blackpig_stop_subagent` 共用的**唯一**一份。
  *
  * 参数按调用点原样传入：`exec` 整个传进来，`exec?.signal` 仍在闭包体内按**调用时刻**读，
  * 与原闭包捕获自由变量的求值时机一致（提前读会改变 throwing getter 的抛点）。
@@ -465,22 +465,23 @@ function requestInterrupt(sub, ctx, sender, childId) {
 export function apply(ctx, config) {
   if (config?.enabled === false) return
 
-  const interruptBeforeSend = config?.interruptBeforeSend !== false
+  // 2026-12-01（改动 21）：没配置时默认不打断；只有显式 true 才在发送前 interrupt。
+  const interruptBeforeSend = config?.interruptBeforeSend === true
   const warn = warnOnceFactory(ctx)
 
   /**
-   * 子会话 scope 上 `stop_subagent` 的隐藏 disposer。
+   * 子会话 scope 上 `blackpig_stop_subagent` 的隐藏 disposer。
    *
    * B7：`subagent_fork` 没配 `agentPreset`，子会话走 `composeFrom` 继承黑猪 preset，
-   * 于是子会话的工具表里也出现 `stop_subagent`，一调用就撞 coordinator-only 闸门 —— 白烧一步。
-   * 最干净的做法是**不要把 `stop_subagent` 给队友**（`send_to_subagent` 则保留：
+   * 于是子会话的工具表里也出现 `blackpig_stop_subagent`，一调用就撞 coordinator-only 闸门 —— 白烧一步。
+   * 最干净的做法是**不要把 `blackpig_stop_subagent` 给队友**（`blackpig_send_to_subagent` 则保留：
    * 队友要靠它给自己派出的直接子代理追加指令）。注册发生在 preset 层（一次），而隐藏是
    * **按 agent scope** 做的（`agent.ctx.tools.restrict({ deny })`），这正是 guard
    * 自己用的同一机制：restriction 过滤的是「继承来的」工具面，preset 层在子会话的祖先
    * 链上，所以只有该队友看不见，协调者不受影响。
    *
    * 失败取向：restrict 不可用 / 名字不可收紧时**只记一条 info**，回落到底下的
-   * 结构化拒绝 —— 队友误调 `stop_subagent` 时「看得见但调不动、且有可读原因」，
+   * 结构化拒绝 —— 队友误调 `blackpig_stop_subagent` 时「看得见但调不动、且有可读原因」，
    * 好过静默地什么都不做。
    */
   // ⚠️ 2026-11-02 改（简化审计发现 17）：原来是 `WeakMap<agent, disposer>`，
@@ -590,19 +591,20 @@ export function apply(ctx, config) {
     }
   }
 
-  // 工具 1：send_to_subagent
+  // 工具 1：blackpig_send_to_subagent
   try {
     ctx.tools.register({
       name: TOOL_NAME,
       description:
-        'Follow-up to a worker delegated via `subagent_preset`; pass its `childSessionId` as `agent_id`. ' +
-        'Any member of your subagent tree (children, grandchildren, root) is addressable. ' +
-        'WHAT THE RETURN PROVES: `messageId` = host admission only — the message is in the inbox, ' +
-        'NOT that the child stopped or read it. `interrupt=true` hands a cancel request to the host ' +
-        '(no receipt): `interruptRequested=true` / `interruptVerified=false` means requested, not confirmed. ' +
-        'TIMING: an interrupted running child receives this at its NEXT TURN, not the step boundary — ' +
-        'the in-flight action may finish before your correction is read. Team members: use `send_message`. ' +
-        'The message must carry `TASK:` / `INPUT:` / `OUT:` labels (same brief contract as `subagent_preset`); ' +
+        'Follow-up to a worker delegated via `blackpig_subagent_preset`; pass its `childSessionId` as `agent_id`. ' +
+        // 2026-12-01：底层 sendMessage 只支持直接父 ↔ 直接子；原整棵树可寻址的描述不实。
+        'Only a DIRECT child is addressable: send to your immediate children; for a grandchild, message its parent and ask it to forward. ' +
+        'WHAT THE RETURN PROVES: `messageId` = host admission only → the message is in the inbox, ' +
+        'NOT that the child stopped or read it. It delivers WITHOUT interrupting unless you pass `interrupt: true`: ' +
+        'then a cancel request goes to the host (no receipt): `interruptRequested=true` / `interruptVerified=false` means requested, not confirmed. ' +
+        'TIMING: an interrupted running child receives this at its NEXT TURN, not the step boundary → ' +
+        'the in-flight action may finish before your correction is read. ' +
+        'The message must carry `TASK:` / `INPUT:` / `OUT:` labels (same brief contract as `blackpig_subagent_preset`); ' +
         'OUT must name the evidence form: path:line, byte counts, or exact counts. ' +
         'one missing any of them is refused with `brief-not-structured` and nothing is sent. ' +
         'Prefer the notes file from an earlier inventory worker over re-reading source.',
@@ -617,21 +619,21 @@ export function apply(ctx, config) {
         properties: {
           agent_id: {
             type: 'string',
-            description: 'The `childSessionId` from `subagent_preset`.',
+            description: 'The `childSessionId` from `blackpig_subagent_preset`.',
           },
           message: {
             type: 'string',
-            description: 'The follow-up instruction or correction to deliver. ' +
-              'Absolute paths, one per line — only the directories or files you are CERTAIN this task will work in. ' +
-              'If the task is exploratory or its scope is a broad area, write `none` (reuse hints are suppressed for this dispatch — that is expected). ' +
-              'Do NOT write a generic parent directory (drive root, home dir, the whole workspace) to fill the field: that reads as "I don\'t know" and produces false reuse hints.',
+            description: 'The brief body to deliver — the follow-up instruction or correction itself, not a file path. ' +
+              'Same contract as `blackpig_subagent_preset`: `TASK:` what to do, `INPUT:` the absolute paths it should read ' +
+              '(one per line), `OUT:` what must come back — an unlabelled message cannot be executed safely because the ' +
+              'worker cannot see this conversation, so a brief missing any of the three is refused with `brief-not-structured`.',   // 批次 1 改动 16：原文案说的是「文件路径」，但本参数的本义是 brief 正文
           },
           interrupt: {
             type: 'boolean',
             description:
-              'Default true. When true a cancel request goes out first, so a correction is not stuck behind the running tool call; ' +
-              'the host gives no receipt and the child stops only at its next observation of the signal. ' +
-              'Pass false to add information while the direction is still correct — nothing is cancelled and the message is read at the next step boundary.',
+              'Default false: the message is delivered and read at the next natural step. ' +
+              'Pass true to cancel a running call first - a correction stuck behind a long tool call; the host gives no receipt, ' +
+              'and the child stops only at its next observation of the signal.',
           },
         },
         required: ['agent_id', 'message'],
@@ -679,7 +681,7 @@ export function apply(ctx, config) {
               // ⚠️ 用 label（targetOf 的兜底包装）而不是 args.agent_id：新宿主传的是 args.agent，
               // 直接读 agent_id 会渲染成 "undefined" —— 一个看起来像成功的假回执。
               text: value?.refused === true
-                ? `send_to_subagent did NOT deliver anything to ${label} | refused=true | reason=${value?.reason ?? '?'}`
+                ? `blackpig_send_to_subagent did NOT deliver anything to ${label} | refused=true | reason=${value?.reason ?? '?'}`
                 : `message accepted into the inbox of subagent ${label}` +
                   ` | messageId=${String((value && value.messageId) ?? '?')}` +
                   // 2026-11-19（缺陷 1）：目标被前缀/名字解析过时，**必须在正文里显式回显
@@ -701,12 +703,12 @@ export function apply(ctx, config) {
       async execute(args, exec) {
         const sender = exec?.agent
         if (sender === undefined || sender === null) {
-          throw new Error('send_to_subagent requires a calling agent (exec.agent was undefined)')
+          throw new Error('blackpig_send_to_subagent requires a calling agent (exec.agent was undefined)')
         }
         const sub = subagentsOf(ctx)
 
         if (sub === undefined || typeof sub.sendMessage !== 'function') {
-          throw new Error('send_to_subagent requires the subagents service, which is not available in this composition')
+          throw new Error('blackpig_send_to_subagent requires the subagents service, which is not available in this composition')
         }
 
         // 逐次可覆盖默认取向：
@@ -764,11 +766,13 @@ export function apply(ctx, config) {
           }
         }
 
-        // ── 批二①：brief 三段校验（与 `subagent_preset` 共用同一份判据）──────────
+        // ── 批二①：brief 三段校验（与 `blackpig_subagent_preset` 共用同一份判据）──────────
         // 顺序刻意排在这里：**在发任何中断之前**。一条缺段的消息不可能让 worker 干活，
         // 先掐掉它正在跑的动作只会白丢一个动作，然后再送来一条读不懂的话。
         // 本工具的 output schema 没有 nextAction 字段（模型只看得见 render 输出的
         // `note=`），所以「缺什么 + 怎么补」都写进 reason：前缀是机器可读的 code。
+        // 批次 1 改动 16：`message` 是 brief 正文，三段契约由 `briefGaps()` 强制。以下反馈正文逐字引用它的判据与拒绝码，
+        // 不自己再拄一份（一旦两处逆断，模型就会被告知错误的理由）。
         const briefGapsFound = briefGaps(args.message)
         if (briefGapsFound.length > 0) {
           const refusal = briefRefusal(briefGapsFound)
@@ -873,25 +877,25 @@ export function apply(ctx, config) {
     )
   }
 
-  // 工具 2：stop_subagent（只停，不问）
+  // 工具 2：blackpig_stop_subagent（只停，不问）
   try {
     ctx.tools.register({
       name: INTERRUPT_TOOL_NAME,
       description:
-        'Stop the current turn of a worker delegated via `subagent_preset`, keeping its inbox and ' +
+        'Stop the current turn of a worker delegated via `blackpig_subagent_preset`, keeping its inbox and ' +
         'descendants intact. COORDINATOR-ONLY. CANNOT confirm the stop: the host returns nothing and ' +
         'an unknown/ended target is a silent no-op, so `stopRequested` + `verified=false` is never a ' +
         'claim it stopped; it checks existence first and refuses rather than faking success. ' +
-        '`send_to_subagent` already requests an interrupt before delivering; use this only to stop ' +
+        '`blackpig_send_to_subagent` interrupts only when you pass `interrupt: true`; use this tool to stop ' +
         'a child WITHOUT sending it anything.',
-      // 同 send_to_subagent：两种名字都收，由 compat.applyToTools 统一算 required。
+      // 同 blackpig_send_to_subagent：两种名字都收，由 compat.applyToTools 统一算 required。
       parameters: applyToTools({
         type: 'object',
         additionalProperties: false,
         properties: {
           agent_id: {
             type: 'string',
-            description: 'The `childSessionId` from `subagent_preset`.',
+            description: 'The `childSessionId` from `blackpig_subagent_preset`.',
           },
         },
         required: ['agent_id'],
@@ -922,7 +926,7 @@ export function apply(ctx, config) {
         // 旧实现无条件返回 `{ stopped: true }`，于是渲染永远是 "sent"。
         // 现在渲染只陈述**结果分类**，不再暗示「已停止」。
         render: (args, value) => {
-          // ⚠️⚠️ 2026-11-06（P1-2）：同 send_to_subagent —— 绝不裸调 `targetOf(args)`。
+          // ⚠️⚠️ 2026-11-06（P1-2）：同 blackpig_send_to_subagent —— 绝不裸调 `targetOf(args)`。
           // 参数非法时 execute 已经抛过明确错误，render 再抛会把「明确错误」变成「渲染失败」。
           const label = (() => {
             try {
@@ -935,8 +939,8 @@ export function apply(ctx, config) {
             {
               type: 'text',
               text:
-                // 同 send_to_subagent：新宿主给的是 agent（名字），不是 agent_id。
-                `stop_subagent ${label}` +
+                // 同 blackpig_send_to_subagent：新宿主给的是 agent（名字），不是 agent_id。
+                `blackpig_stop_subagent ${label}` +
                 ` | outcome=${value?.outcome ?? '?'}` +
                 ` | stopRequested=${value?.stopRequested === true ? 'true' : 'false'}` +
                 ` | verified=${value?.verified === true ? 'true' : 'false'}` +
@@ -949,7 +953,7 @@ export function apply(ctx, config) {
       async execute(args, exec) {
         const sender = exec?.agent
         if (sender === undefined || sender === null) {
-          throw new Error('stop_subagent requires a calling agent (exec.agent was undefined)')
+          throw new Error('blackpig_stop_subagent requires a calling agent (exec.agent was undefined)')
         }
         if (isDelegatedChild(sender)) {
           return {
@@ -958,13 +962,13 @@ export function apply(ctx, config) {
             verified: false,
             outcome: 'coordinator-only',
             detail:
-              'stop_subagent is coordinator-only: a delegated child cannot stop other agents or its own parent. ' +
+              'blackpig_stop_subagent is coordinator-only: a delegated child cannot stop other agents or its own parent. ' +
               'Nothing was stopped and no interrupt was issued.',
           }
         }
         const sub = subagentsOf(ctx)
         if (sub === undefined || typeof sub.interrupt !== 'function') {
-          throw new Error('stop_subagent requires the subagents service, which is not available in this composition')
+          throw new Error('blackpig_stop_subagent requires the subagents service, which is not available in this composition')
         }
 
         // ⚠️ 2026-11-06 通用化：目标可以是 id 也可以是名字，先解析成 id 一次。
@@ -1044,8 +1048,8 @@ export function apply(ctx, config) {
           detail:
             'the cancel request was handed to the host; it issues no receipt, so whether the child has ' +
             'observed the signal is unverified — this result is the only evidence you get. This worker is a ' +
-            'continuable subagent, not a teammate: `list_agents` lists it but its rows say nothing about this worker\'s progress. ' +
-            'Judge it from a `send_to_subagent` reply (`targetState`) or from the ' +
+            'continuable subagent, not a member of a team: `blackpig_query` with the full id shows this worker\'s own last report. ' +
+            'Judge it from a `blackpig_send_to_subagent` reply (`targetState`) or from the ' +
             'host\'s completion notice.',
         }
       },
@@ -1056,8 +1060,8 @@ export function apply(ctx, config) {
     )
   }
 
-  // B7：把 `stop_subagent` 从**子会话**的可见面上摘掉（协调者不受影响）。
-  // `send_to_subagent` 不摘 —— 子会话（尤其队友）需要它才能给自己派出的
+  // B7：把 `blackpig_stop_subagent` 从**子会话**的可见面上摘掉（协调者不受影响）。
+  // `blackpig_send_to_subagent` 不摘 —— 子会话（尤其队友）需要它才能给自己派出的
   // 直接子代理追加指令、纠正方向；服务层 `sendMessage` 只允许「直接父 ↔ 直接子」，
   // 越界抛 UNAUTHORIZED，通路本身有硬边界。
   // 用 `agent/created` + agent 自己的 scope，理由见上面 `memberHides` 的注释。

@@ -1,4 +1,31 @@
 # Changelog — dsh-blackpig-mode
+
+本卡最近全文复核：2026-12-01
+## 1.1.0（2026-12-01）：`tools/pre-execute` 监听丢了 `return next()`，全部工具调用报 `reading 'kind'`
+
+> **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次只改 `guard-v10.mjs` 一处。
+
+**症状**：黑猪会话里**任何**工具调用（`list_agents` / `subagent_preset` / `blackpig_file_info` …）都立刻返回同一条错误：
+
+```
+Error: Cannot read properties of undefined (reading 'kind')
+```
+
+**根因**：`guard-v10.mjs` 为「切完团队开关后下一次工具调用就看到新工具面」新增的 resync 监听写成
+
+```js
+ctx.on('tools/pre-execute', (exec) => { /* sync(agent) */ })   // ← 没有 next 参数、没有返回值
+```
+
+`tools/pre-execute` 是**瀑布（waterfall）**。不拥有决策的监听器必须把下游 decision 原样交回（宿主文档原句：「a waterfall listener … that does not own the decision must return `next()`」）。写成普通监听后它返回 `undefined`，整条链的 decision 变成 `undefined`，宿主随即读 `decision.kind` 抛错 —— 于是**每一次工具调用都失败**，而具体工具根本没被执行。本包 `blackpig-watchdog.mjs` 里早就记着同一条教训（「写成普通监听（返回 undefined）会让每一次工具调用拿到 undefined —— 表现为工具全炸、动作却已经执行」）。
+
+**修法**：监听器签名改为 `(exec, next)`，函数**末尾无条件** `return next()`；`agent` 为空时只跳过 `sync`，不再提前 `return`。
+
+**判据**（可复跑，离线）：
+- `node --check guard-v10.mjs` → exit 0
+- 用一个 mock ctx 装载本模块、取它注册在 `tools/pre-execute` 上的监听器，按宿主的方式驱动：修前 listener 返回 `undefined` 且读 `.kind` 复现出**与线上逐字相同**的错误串；修后两个监听器都返回 `next()` 的值。脚本：工作区 `tools\dsh-home-restore\_guard-preexecute-probe.mjs`。
+- 包内 `verify.ps1 -Profile desktop` = exit 0（FAIL 0 / WARN 0），`check.ps1` = READY；`verify.ps1` 字节表 `guard-v10.mjs` 219464 → **220378**。
+
 ## 1.1.0（2026-11-29）：任务台账（派出去但没确认完成的活一直挂着）
 
 > **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次一件事：新增**任务台账** `blackpig-missions.mjs`，把「派出去但没人确认完成」的活记在盘上，并在**每次派活的回执末尾**列出来。
@@ -48,12 +75,12 @@ UNCLOSED: t-audit-2 (no settlement, 12m ago) — 重派或 `task: t-audit-2 CLOS
 
 **5. 失败安全**
 
-落账与列示各自 `try` + `warn`：任何异常**绝不影响那次派活本身**的成败，也不影响回执里 Overlap / Reuse 那两行。台账读不到时只表现为「这次回执没有未闭合清单」，不编一条出来。
+落账与列示各自 `try` + `warn`：任何异常**绝不影响那次派活本身**的成败，也不影响回执里的成功文案。台账读不到时只表现为「这次回执没有未闭合清单」，不编一条出来。
 
 **6. 验证（离线，未 push / 未发布 / 未装机 / 未重启生产）**
 
 - M 组：M1 落账（`~/.dsh/blackpig-missions/` 下出现该会话 json，含一条 `state:open`）/ M2 暴露（再派活，回执末尾含 `UNCLOSED: t-a …`，≤3 条）/ M3 显式关（回执说已关闭、记录消失、`dispatched:false`、**没有真的派 worker**）/ M4 隐式关（重派同 slug，台账仍只 1 条、`dispatchedAt` 是新的）/ M5 正常态零输出 / M6 上限（51 → 50，淘汰最旧 + warn 一行）/ M7 重启不丢 / M8 工人死后状态标注（died 或只写时间，**不编**）。
-- V 组（回归）：`Reuse candidate:`（65% 边界 66 不推 / 64 推）、`none` 抑制、无 `Affinity:`、worklog 采集（read/write/shell-read 各一条）、启动时清理、`gave-up` 剔除、`[SETTLE-STUCK]`、`Overlap:`、四道闸、`FS_CLAIMED_BY_PEER`、`FS_STALE_WRITE_BASELINE`、`[SETTLE-MISSED]`、`[CTX-HIGH]`、`list:true` 10 模式 / `blackpig-worker` 工具数 / `dsh_im_` = 0。
+- V 组（回归）：（已在 1.2.0 移除）`Reuse candidate:`、`none` 抑制、无 `Affinity:`、worklog 采集（read/write/shell-read 各一条）、启动时清理、`gave-up` 剔除、`[SETTLE-STUCK]`、四道闸、`FS_CLAIMED_BY_PEER`、`FS_STALE_WRITE_BASELINE`、`[SETTLE-MISSED]`、`[CTX-HIGH]`、`list:true` 10 模式 / `blackpig-worker` 工具数 / `dsh_im_` = 0。
 - `verify.ps1`：字节表同步（新增 `blackpig-missions.mjs` 一项、`package.json` files[] 16 项），**新增 6/6 的任务台账静态断言**（叶子模块 / 不自动过期 / 不加工具 / CLOSE 先于 duplicate-task / `files[]` 含新文件），默认与 `-StrictSizes` 均 exit 0。
 
 ## 1.1.0（2026-11-29）：统一清理策略（启动时清理 + 删 gave-up + `[SETTLE-STUCK]`）
@@ -95,6 +122,24 @@ UNCLOSED: t-audit-2 (no settlement, 12m ago) — 重派或 `task: t-audit-2 CLOS
 - V 组（回归）：`Reuse candidate:`（含 65% 边界）/ `none` 抑制 / 无 `Affinity:` / worklog 采集 / `Overlap:` / 四道闸 / `FS_CLAIMED_BY_PEER` / `FS_STALE_WRITE_BASELINE` / `[SETTLE-MISSED]` `credited=1` / `[CTX-HIGH]` / `[STALE-GUARD-OFF]` / `list:true` 10 模式 / `dsh_im_` = 0。
 - `verify.ps1`：字节表同步，默认与 `-StrictSizes` 均 exit 0。
 
+## 1.2.0（2026-11-30，批次 3）：人格定稿 + 工具描述配套（**最后一轮语义改动**）
+
+> 批次 2 已经把行为改完（删 `Overlap:` / `Reuse candidate:`、新增查询工具 `blackpig_query`、`interrupt` 代码默认改 false——当时 YAML 未改，`interruptBeforeSend` 仍为 `true`；2026-12-01 补改 YAML 为 `false`、三工具随团队开关显隐）。本批只做**文案面**的配套，不改任何行为代码。 〔2026-12-01 改·事实〕
+
+- **人格（`cordis.patch.yml` 的 `prefix`）**：
+  - `:88` 改写：删掉 `send_message` / `interrupt_agent` 的引用、`/` 名字那句、`Without team_task_create you are solo` 那句；权限原则两句保留，例子换成 `blackpig_stop_subagent`。
+  - `:82` 合并（**不新起段**，段数仍 10）：报告回来按 brief 逐项核对 → 不合格打回 → 打回 5 次或连续 2 次同一处判失败 → 合格才 `CLOSE` → 批量口径（合格一起报、失败单独标注）→ 停下说清「卡在哪 / 试过什么 / 要用户定什么」；并把「All returned」的判据升级为「都回来了**且核对过了**」，同时保留「报错也算回来、不阻塞收口」。
+  - `:74`：`If none, take the smallest mode;` → `If none and the smallest mode lists what the job needs, take it;`；加「缺工具先换模式，不要自己造；`pwsh` 什么都显得够用」。
+  - `:72`：加「不知道有哪些模式、或忘了谁碰过某个路径 → 调 `blackpig_query`」。
+  - 实测：`prefix` **7,330 B → 8,203 B / 10 段**（`maxBytes: 65536`）。
+- **工具描述**：
+  - `blackpig_query`：重写为「四个模式什么时候用哪个」的选择判据（`{}` 名册 / `near` 路径名单 / `near:"*"` 全量 / `detail` 最后报告 + ctx / `search` 自己的会话记录），不写字段格式（那在参数描述里）。
+  - `blackpig_send_to_subagent`：`interrupt` 的描述从 `Default true` 改成 `Default false`（批次 2 只改了 `subtalk.mjs` 的代码默认；YAML `interruptBeforeSend` 当时未改、仍为 `true`；2026-12-01 补改 YAML 为 `false`）；顺手删掉「Team members: use `send_message`」。 〔2026-12-01 改·事实〕
+  - `blackpig_stop_subagent`：`already requests an interrupt before delivering` → `interrupts only when you pass interrupt: true`。
+  - `blackpig_subagent_preset`：`list` 说明改为「转发到 `blackpig_query`；看名册用 `blackpig_query`，这里只派活」；删两处「知道 id 也能派」。
+  - 名册全局索引（`renderNumberedTable`）为 `pwsh` / `run_code` / `web_fetch` 加注记（三者不在黑猪工具面上，所以注记只能写在索引里）。
+- **一致性清理**：`send_message` / `list_agents` / `interrupt_agent` 不再以「还可用」口吻出现在人格与工具文案里（`list_agents lists it`、`Team members: use send_message`、`要更多信息就 send_message 追问它` 三处已改）；解释历史决策的注释按原样保留。
+- **README**：现行工具名统一为 `blackpig_` 前缀；`Overlap:` / `Reuse candidate:` / `inspect` 名单层相关段落标注「已移除」；历史段落顶部加「旧名对照」提示。
 ## 1.1.0（2026-11-29）：记账员 + Reuse candidate（取代 Affinity）
 
 > **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次四件事一起落地：新增 profile 层「记账员」、把复用推荐换成 `Reuse candidate:`、把旧的那行亲和提示**整条删净**、`INPUT` 参数说明补 `none`。
@@ -127,11 +172,11 @@ UNCLOSED: t-audit-2 (no settlement, 12m ago) — 重派或 `task: t-audit-2 CLOS
 
 ## 1.1.0（2026-11-29）：文件亲和复用推荐（**已被上一节取代**）
 
-> **本节的 `Affinity:` 行已于同日被上面的「记账员 + Reuse candidate」整体取代并删除**（数据源从 `fs/observed` 换成记账员落盘、阈值 65%→60%、文案换成 `Reuse candidate:`）。此处只留历史留痕，**不要再按本节实现**。
+> **本节的 `Affinity:` 行已于同日被上面的「记账员 + Reuse candidate」整体取代并删除（该节的两行推荐于 1.2.0 也一并移除）**（数据源从 `fs/observed` 换成记账员落盘、阈值 65%→60%、文案换成 `Reuse candidate:`）。此处只留历史留痕，**不要再按本节实现**。
 
 **一句话**：`subagent_preset` 派新工人成功后，若同一协调者手上还有**仍存活**、且读过你要碰的路径的老工人，就在回执末尾补一行亲和行，点名是谁、重叠几条路径、为什么值得复用、它自己的上下文到多少了。
 
-- **与 `Overlap:` 的分工**：`Overlap:` 说的是「这块地方有人碰过」（那个人可能已经死了）；亲和行说的是「这个工人**还活着**、可以直接复用」。两条同时出现时亲和行在后（更 actionable）。
+- **与 `Overlap:` 的分工（两条回执行均已于 1.2.0 移除，此处为历史记录）**：`Overlap:` 说的是「这块地方有人碰过」（那个人可能已经死了）；亲和行说的是「这个工人**还活着**、可以直接复用」。两条同时出现时亲和行在后（更 actionable）。
 - **数据来源**（已作废）：`fs/observed`（宿主读成功时发，全局广播）+ brief 的 `INPUT` 路径前缀。台账是 `globalThis[Symbol.for('dsh-blackpig-mode:affinity:v1')]`，**进程内、不落盘**，每个工人留最近 50 条实际读过的文件绝对路径。**作废原因**：`fs/observed` 只覆盖 `read` / `read_image`，shell 读与 `grep` / `glob` 不发事件，覆盖率约 1/3 ⇒ 推荐经常点不中。
 - **失败取向**（沿用至今）：任何异常（投影读抛错、台账读抛错）一律 catch 后跳过推荐并 warn 一行，**派发照常成功**。
 - **当次离线验证**（宿主副本 + 生产 profile 只读副本，独立 `DSH_HOME`，未重启）：命中项点名 A、含具体路径与占用百分比（184 字符）；工人已死 / 路径不重叠 / 占用 66% 三种情形都无该行（66% 无、10% 有，阈值判据一行未改，只在投影缝上注入占用值做 A/B）；`brief-not-structured` / `duplicate-task` / `reuse-mode-mismatch` / `failure-not-delegated` / `FS_STALE_WRITE_BASELINE` / `FS_CLAIMED_BY_PEER` 全部仍生效；名册 10 模式 / `blackpig-worker` 30 项 / `dsh_im_` 0。

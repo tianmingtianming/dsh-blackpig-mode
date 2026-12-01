@@ -69,6 +69,10 @@
  *     但仍然如实报 `status: 'directory'`；
  *   · 不存在 / 不可读**各自成类**（`missing` / `error`），绝不当成 0 字节的文件。
  *
+ * 批次 1（改动 22）：`FsInfo` 没有独立的 mtime 字段，但 **`version` 字符串里含 `mtimeNs`**。
+ * 宿主格式逐字是 `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`
+ * （见 `dsh-fs-local/lib/index.js:146-148` 的 `versionOf()`）⇒ 取第 4 段、除以 1e6 得毫秒。
+ *
  * ── 失败要响亮（与「宁可装不上也不注册坏工具」的取向一致）─────────────────────
  *
  * 本模块存在的理由是「拿不到元数据时还有第二条路」。所以**装不上必须喊出来**：
@@ -102,26 +106,33 @@ export const inject = ['tools', 'fs', 'workingDirectory']
 /**
  * 模型面工具名。
  *
- * ── 为什么叫 `file_info` 而不是 `stat` ────────────────────────────────────────
+ * ── 为什么叫 `blackpig_file_info` 而不是 `stat` ────────────────────────────────────────
+ * （批次 2 改动 4：加 `blackpig_` 前缀，与宿主 / 第三方工具名区分开；回执标签名同步改。）
  *
  * 1. `stat` 会**过度承诺**：POSIX `stat` 回 mtime / mode / uid / inode…，而本工具只回
  *    「字节数 + 类型」这几项（`FsInfo` 里本来也只有这些）。名字一旦叫 `stat`，
  *    模型会期待一个它拿不到的完整 stat 结构。
  * 2. 与既有命名风格一致：DSH 的工具名是 snake_case 的「名词_动词/名词」形
  *    （`read_image` `job_list` `job_output` `task_board_get` `subagent_minimal`），
- *    `file_info` 落在这个形态里；`stat` 是个孤立的动词。
+ *    `blackpig_file_info` 落在这个形态里；`stat` 是个孤立的动词。
  * 3. 与 `read` / `grep` / `glob` 并列时也不歧义：那三个都是「对文件做什么」，
- *    `file_info` 一眼就是「问它的元数据」。
+ *    `blackpig_file_info` 一眼就是「问它的元数据」。
  *
  * ⚠️ 不要改成 `run_code` —— 那是 PTC 呈现的保留传输名，`register()` 会**硬拒**
  * （`dsh-tools/lib/index.js:2885`）。
  */
-const TOOL_NAME = 'file_info'
+const TOOL_NAME = 'blackpig_file_info'
 
 /** 一次调用允许的路径数上限。防的是一条畸形调用把整个回合拖死，不是防模型。 */
 const MAX_PATHS = 256
 
-/** 列目录模式的硬限（沿用原 ls）：条目数与文本 UTF-8 字节两个都生效，先到先截。 */
+/** 列目录模式的硬限（沿用原 ls）：条目数与文本 UTF-8 字节两个都生效，先到先截。
+ *
+ * ⚠️ 批次 1（改动 22）：`listingLines()` 每条多渲染一个 `mtime="…"` 属性（ISO 8601）。
+ * 这会**吃掉可用条数** —— `inspectDirectory()` 的 `fits()` 循环会自动回退末尾条目，直到整段输出 ≤ 8192 B。
+ * **这是预期行为变化**（宁可少列几条，也不超预算；回执里 `shown`/`truncated`/`notice` 会如实告知）。
+ * 如果以后要把条数拉回来，应调这个常量或改渲染，而不是删 mtime。
+ */
 const MAX_ENTRIES = 200
 const MAX_BYTES = 8192
 
@@ -158,10 +169,7 @@ const PARAMETERS = {
         '`true` lists the immediate entries of `path` (name, dir or file, bytes; never content, never recursion). ' +
         'Omit it to report metadata for `paths`.',
     },
-    recursive: {
-      type: 'boolean',
-      description: 'Reserved and defaults to false; this tool never recurses.',
-    },
+    // 2026-12-01：删除 recursive 保留参数；该工具从不递归，参数本身是死配置。
   },
   required: [],
 }
@@ -198,6 +206,10 @@ const OUTPUT_SCHEMA = {
               name: { type: 'string' },
               kind: { type: 'string', enum: ['dir', 'file'] },
               sizeBytes: { type: 'integer' },
+              // 批次 1（改动 22）：列目录也报修改时间。两个都**不在 required 里**：解不出来时整对省略，而 `additionalProperties: false` 意味着
+              // 多一个没声明的键就是 `ToolOutputError` ⇒ 这里必须与 `rows.push()` 逐字对得上。
+              mtime: { type: 'string', description: 'Modification time, ISO 8601 (e.g. 2026-11-29T10:11:12.345Z). Absent when the backend did not report it.' },
+              mtimeMs: { type: 'integer', description: 'Modification time in Unix epoch milliseconds (parsed from FsInfo.version mtimeNs).' },
             },
             required: ['name', 'kind', 'sizeBytes'],
           },
@@ -240,6 +252,9 @@ const OUTPUT_SCHEMA = {
             type: 'string',
             description: 'Why this entry is in this state, when that is not self-evident.',
           },
+          // 批次 1（改动 22）：修改时间。同样不进 required、解不出就整对省略；与 `makeEntry()` 的展开逐字一致。
+          mtime: { type: 'string', description: 'Modification time, ISO 8601. Absent when the backend did not report a parseable version.' },
+          mtimeMs: { type: 'integer', description: 'Modification time in Unix epoch milliseconds.' },
         },
         required: ['requestedPath', 'resolvedPath', 'status', 'sizeKnown'],
       },
@@ -322,17 +337,15 @@ function parseArgs(args) {
   }
   // 声明了 additionalProperties: false 就必须真的拒绝多余键 —— 否则 schema 在说谎。
   for (const key of Object.keys(args)) {
-    if (key !== 'paths' && key !== 'path' && key !== 'list' && key !== 'recursive') {
-      throw new Error(`${TOOL_NAME}: unknown argument "${key}"; this tool accepts only "paths", "path", "list", "recursive"`)
+    // 2026-12-01：recursive 参数已删除，白名单和报错文案同步收窄。
+    if (key !== 'paths' && key !== 'path' && key !== 'list') {
+      throw new Error(`${TOOL_NAME}: unknown argument "${key}"; this tool accepts only "paths", "path", "list"`)
     }
   }
   if (args.list !== undefined && typeof args.list !== 'boolean') {
     throw new Error(`${TOOL_NAME}: "list" must be a boolean, received ${typeName(args.list)}`)
   }
-  // `recursive` 是保留参数：接受但永不递归（与合并前的 ls 行为一致）。
-  if (args.recursive !== undefined && typeof args.recursive !== 'boolean') {
-    throw new Error(`${TOOL_NAME}: "recursive" must be a boolean; it is reserved and never recurses`)
-  }
+  // 2026-12-01：recursive 参数及其类型校验已删除；不再接受该键。
 
   if (args.list === true) {
     if (args.paths !== undefined) {
@@ -476,7 +489,38 @@ function escapeAttribute(text) {
     })
 }
 
-function makeEntry(requestedPath, resolvedPath, status, sizeKnown, note, sizeBytes) {
+/**
+ * 从 `version` 字符串里取出修改时间（批次 1，改动 22）。
+ *
+ * 宿主 `versionOf()`（`dsh-fs-local/lib/index.js:146-148`）写的是
+ * `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`，第 4 段就是 `mtimeNs`（纳秒）。
+ * 不猜：不是 5 段 / 该段不是整数 / 数值超出安全区间 ⇒ 返回 `undefined`（调用方就不写这两个字段）。
+ * 纳秒值在 JS `Number` 里不是精确整数（约 1.7e18），毫秒精度足够，所以转毫秒后 `Math.trunc`。
+ *
+ * @param version - `FsInfo.version`（对象还是字符串都不假设，先 `String()`）。
+ * @returns `{ mtimeMs: number, mtime: string }` 或 `undefined`。
+ */
+function mtimeOf(version) {
+  try {
+    if (version === undefined || version === null) return undefined
+    const parts = String(version).split(':')
+    if (parts.length !== 5) return undefined
+    const nsText = parts[3]
+    if (typeof nsText !== 'string' || !/^\d+$/.test(nsText)) return undefined
+    const ns = Number(nsText)
+    if (!Number.isFinite(ns) || ns <= 0) return undefined
+    const mtimeMs = Math.trunc(ns / 1e6)
+    if (!Number.isFinite(mtimeMs) || mtimeMs <= 0) return undefined
+    const date = new Date(mtimeMs)
+    if (Number.isNaN(date.getTime())) return undefined
+    return { mtimeMs, mtime: date.toISOString() }
+  } catch {
+    // 解析不了就当没有：宁可少报一个字段，也不报一个假的时间。
+    return undefined
+  }
+}
+
+function makeEntry(requestedPath, resolvedPath, status, sizeKnown, note, sizeBytes, mtimeFields) {
   return {
     requestedPath,
     resolvedPath,
@@ -484,6 +528,8 @@ function makeEntry(requestedPath, resolvedPath, status, sizeKnown, note, sizeByt
     sizeKnown,
     ...(note === undefined ? {} : { note }),
     ...(sizeBytes === undefined ? {} : { sizeBytes }),
+    // 批次 1（改动 22）：修改时间两个字段（ISO 8601 + 毫秒），解不出就整对省略。
+    ...(mtimeFields === undefined ? {} : { mtime: mtimeFields.mtime, mtimeMs: mtimeFields.mtimeMs }),
   }
 }
 
@@ -535,6 +581,8 @@ async function inspectOne(fs, requestedPath, options, signal) {
     return makeEntry(requestedPath, resolvedPath, 'missing', false, 'no such path (absent — this is not a zero-byte file)')
   }
 
+  // 批次 1（改动 22）：修改时间对「正常文件」与「其它类型」都有意义，所以在下面两个分支里都带出。
+  const mtimeFields = mtimeOf(info.version)
   if (info.type === 'directory') {
     return makeEntry(requestedPath, resolvedPath, 'directory', false, 'a directory has no meaningful byte count')
   }
@@ -546,6 +594,8 @@ async function inspectOne(fs, requestedPath, options, signal) {
       'other',
       false,
       `the backend reports this as "${String(info.type)}", neither a regular file nor a directory`,
+      undefined,
+      mtimeFields,
     )
   }
 
@@ -558,10 +608,13 @@ async function inspectOne(fs, requestedPath, options, signal) {
       'file',
       false,
       'the filesystem backend did not report a byte size for this file — the size is UNKNOWN, not 0',
+      undefined,
+      // 批次 1（改动 22）：大小未知不影响 mtime；同一 version 串里能解析就照样带出。
+      mtimeFields,
     )
   }
 
-  return makeEntry(requestedPath, resolvedPath, 'file', true, undefined, Math.trunc(size))
+  return makeEntry(requestedPath, resolvedPath, 'file', true, undefined, Math.trunc(size), mtimeFields)
 }
 
 /**
@@ -611,17 +664,19 @@ function truncationNotice(shown, total) {
 function listingLines(listing) {
   const entries = Array.isArray(listing?.entries) ? listing.entries : []
   const lines = [
-    `<file_info mode="listing" path="${escapeAttribute(listing?.path ?? '')}" total="${listing?.total ?? entries.length}" shown="${listing?.shown ?? entries.length}" truncated="${listing?.truncated === true}">`,
+    `<blackpig_file_info mode="listing" path="${escapeAttribute(listing?.path ?? '')}" total="${listing?.total ?? entries.length}" shown="${listing?.shown ?? entries.length}" truncated="${listing?.truncated === true}">`,
   ]
   for (const entry of entries) {
+    // 批次 1（改动 22）：每条多一个 `mtime`（ISO 8601）。它会占用 {@link MAX_BYTES} 余额 ⇒ 可用条数变少（fits() 回退，见常量注释）。
+    const mtime = typeof entry?.mtime === 'string' && entry.mtime !== '' ? ` mtime="${escapeAttribute(entry.mtime)}"` : ''
     lines.push(
-      `  <entry kind="${escapeAttribute(entry?.kind ?? 'file')}" name="${escapeAttribute(entry?.name ?? '')}" bytes="${entry?.sizeBytes ?? 0}"/>`,
+      `  <entry kind="${escapeAttribute(entry?.kind ?? 'file')}" name="${escapeAttribute(entry?.name ?? '')}" bytes="${entry?.sizeBytes ?? 0}"${mtime}/>`,
     )
   }
   if (typeof listing?.notice === 'string' && listing.notice !== '') {
     lines.push(`  <notice>${escapeAttribute(listing.notice)}</notice>`)
   }
-  lines.push('</file_info>')
+  lines.push('</blackpig_file_info>')
   return lines
 }
 
@@ -676,7 +731,14 @@ async function inspectDirectory(fs, requestedPath, options, signal) {
       const size = entry?.size
       if (typeof size === 'number' && Number.isFinite(size) && size >= 0) sizeBytes = Math.trunc(size)
     }
-    rows.push({ name: String(entry?.name ?? ''), kind: isDir ? 'dir' : 'file', sizeBytes })
+    // 批次 1（改动 22）：条目也拿修改时间。`listDir` 的条目与 `stat` 同形（都带 `version`），解不出就不写键。
+    const mtimeFields = mtimeOf(entry?.version)
+    rows.push({
+      name: String(entry?.name ?? ''),
+      kind: isDir ? 'dir' : 'file',
+      sizeBytes,
+      ...(mtimeFields === undefined ? {} : { mtime: mtimeFields.mtime, mtimeMs: mtimeFields.mtimeMs }),
+    })
   }
   rows.sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1
@@ -730,13 +792,15 @@ function render(_args, value) {
   const entries = Array.isArray(value?.entries) ? value.entries : []
   const totals = value?.totals ?? {}
   const lines = [
-    `<file_info requested="${totals.requested ?? entries.length}" files="${totals.files ?? 0}" directories="${totals.directories ?? 0}" others="${totals.others ?? 0}" missing="${totals.missing ?? 0}" errors="${totals.errors ?? 0}" bytes="${totals.bytes ?? 0}" unknown_sizes="${totals.unknownSizes ?? 0}" complete="${totals.complete === true}">`,
+    `<blackpig_file_info requested="${totals.requested ?? entries.length}" files="${totals.files ?? 0}" directories="${totals.directories ?? 0}" others="${totals.others ?? 0}" missing="${totals.missing ?? 0}" errors="${totals.errors ?? 0}" bytes="${totals.bytes ?? 0}" unknown_sizes="${totals.unknownSizes ?? 0}" complete="${totals.complete === true}">`,
   ]
   for (const entry of entries) {
     const size = entry?.sizeKnown === true ? String(entry.sizeBytes) : 'unknown'
     const note = typeof entry?.note === 'string' && entry.note !== '' ? ` note="${escapeAttribute(entry.note)}"` : ''
+    // 批次 1（改动 22）：同样把 `mtime` 摊平进文本（模型只看得见 render 的输出）；没有就不出这个属性。
+    const mtime = typeof entry?.mtime === 'string' && entry.mtime !== '' ? ` mtime="${escapeAttribute(entry.mtime)}"` : ''
     lines.push(
-      `<entry path="${escapeAttribute(entry?.requestedPath ?? '')}" resolved="${escapeAttribute(entry?.resolvedPath ?? '')}" status="${escapeAttribute(entry?.status ?? 'error')}" bytes="${size}"${note}/>`,
+      `<entry path="${escapeAttribute(entry?.requestedPath ?? '')}" resolved="${escapeAttribute(entry?.resolvedPath ?? '')}" status="${escapeAttribute(entry?.status ?? 'error')}" bytes="${size}"${mtime}${note}/>`,
     )
   }
   if (totals.unknownSizes > 0) {
@@ -744,7 +808,7 @@ function render(_args, value) {
       `<warning>${totals.unknownSizes} regular file(s) reported no byte count — bytes is a partial sum, not a total</warning>`,
     )
   }
-  lines.push('</file_info>')
+  lines.push('</blackpig_file_info>')
   return [{ type: 'text', text: lines.join('\n') }]
 }
 
@@ -787,11 +851,12 @@ export function apply(ctx, config) {
     ctx.tools.register({
       name: TOOL_NAME,
       description:
+        // 2026-12-01：描述补上 metadata 模式 256 路径上限，并移除已删的 recursive 说明。
         'Read-only metadata (byte count, kind) for paths, or list a directory. Default: one entry per path — ' +
         'file → byte count (or explicit unknown-size marker, never a fabricated 0); directory → marked as such; ' +
         'missing/uninspectable → reported, never as 0. With `list: true`, pass one `path`; get immediate entries ' +
         '(name, dir/file, bytes) — names only, never content, never recursion; capped at 200 entries / 8192 bytes, ' +
-        'truncated with a total. `recursive` is reserved and never recurses. Nothing is read into the conversation ' +
+        'truncated with a total. Metadata mode accepts at most 256 paths. Nothing is read into the conversation ' +
         'or modified.',
       parameters: PARAMETERS,
       output: {

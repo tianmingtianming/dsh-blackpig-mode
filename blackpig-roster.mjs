@@ -37,6 +37,35 @@ import { join } from 'node:path'
 
 import { callSendMessage, callerSessionIdsOf, readCallerChildCatalog, resolveTargetId } from './compat.mjs'
 import { closeMission, parseCloseDirective, recordDispatch, unclosedBlock } from './blackpig-missions.mjs'
+// 批次 2（改动 11）：`blackpig_query` 的 `near` 模式直接读记账员的记录。
+// 这里 import 的是**叶子式**函数（`readWorklogOf` / `WORKLOG_TTL_MS` / `WORKLOG_ITEMS_MAX`，
+// 以及改动 14 的 `recordCtxPct` 写入口），不调用它的 `apply()` —— 本模块自己仍从
+// `readWorklogOf()` 的本地副本读（见该函数注释，preset 层不要跨层挂载 profile 层的监听器；
+// 那条纪律针对的是 `apply()`，不是这几个纯函数）。
+import { readWorklogOf as readWorklogRecord, recordCtxPct, WORKLOG_ITEMS_MAX, WORKLOG_TTL_MS } from './blackpig-worklog.mjs'
+
+
+/**
+ * 改动 9：预设短码 —— `sha256(String(presetId))` 的前 8 位小写十六进制。
+ *
+ * 确定性：同一个真实 preset id 在任意进程、任意时刻都得到同一个短码；不引入随机数。
+ * 输入必须是**真实 preset id**（如 `standard`），不是已经带 `mode-` 的标签。
+ * 返回值只有 8 位十六进制，完整对外标识 = `mode-` + 这个返回值。
+ *
+ * @param presetId - 真实 preset id。
+ * @returns 8 位小写十六进制短码。
+ */
+function shortCodeOf(presetId) {
+  return createHash('sha256').update(String(presetId), 'utf8').digest('hex').slice(0, 8)
+}
+
+/**
+ * 改动 9：带 `mode-` 前缀的完整对外标识。
+ * 与 `shortCodeOf()` 同源，供回执文案统一输出短码体系。
+ */
+function shortCode(presetId) {
+  return 'mode-' + shortCodeOf(presetId)
+}
 
 
 /** Cordis 插件名，用于 loader 诊断。 */
@@ -48,7 +77,18 @@ export const name = 'blackpig-roster'
  * `guard-v10.mjs` 的保留集必须含这个名字，否则工具注册成功也会被执行层拒绝
  * （模型连看都看不到）。两处硬编码过一次就会漂，所以从本模块导出。
  */
-export const TOOL_NAME = 'subagent_preset'
+export const TOOL_NAME = 'blackpig_subagent_preset'
+
+/**
+ * 只读查询工具名（批次 2，改动 11）—— **单一权威来源**。
+ *
+ * 与 `TOOL_NAME` 同理：`guard-v10.mjs` 的 `DEFAULT_KEEP` 与 `cordis.patch.yml` 的
+ * `keep` 必须含这个名字，否则工具注册成功也会被执行层拒绝（模型连看都看不到）。
+ *
+ * 为什么单独一个工具，而不塞进别的工具的参数：读了就写、写了就读的混用，是这一轮
+ * 改造要消灭的东西（见本文件顶部那批只读查询函数的注释）。
+ */
+export const QUERY_TOOL_NAME = 'blackpig_query'
 
 /** 需要的能力：工具注册 + 代理服务（派活）+ 预设注册表（读名册）。
  *
@@ -238,26 +278,32 @@ function foldLastRequestHeader(events) {
  * 与 `tools.view(key).visible` 的区别：后者是该 scope 的**注册**面，executor 模式（ptc）
  * 注册一堆、只下发 `run_code`。想回答「这个模式真正能用什么」只能读请求头。
  *
+ * 批次 1（改动 23 / A-2）：三态返回。原来一律 `catch { return null }`，「没有请求头」
+ * 与「读失败 / 报错」不可分，调用方不能告诉人为什么只有 `~reg`。
+ *
  * @param ctx - 插件上下文。
  * @param childId - 子会话 id。
- * @returns 工具名数组；会话还没发过请求（无请求头）或任何异常 → `null`。
+ * @returns `{ tools: string[] | null, why: string }`：
+ *   · `tools` 非空 → 真实下发面；
+ *   · `tools === null` → 没有请求头（会话还没发过请求、还在跑）或服务缺失，`why` 写清楚；
+ *   · `why` 以 `threw:` 开头 → 读取抛错（调用方必须 warn，且**不得写入缓存**）。
  */
 async function readRealTools(ctx, childId) {
-  if (typeof childId !== 'string' || childId.trim() === '') return null
+  if (typeof childId !== 'string' || childId.trim() === '') return { tools: null, why: 'no childId' }
   try {
     const sessionQuery = typeof ctx?.get === 'function' ? ctx.get('sessionQuery') : undefined
-    if (typeof sessionQuery?.readSession !== 'function') return null
+    if (typeof sessionQuery?.readSession !== 'function') return { tools: null, why: 'sessionQuery unavailable' }
     const session = await sessionQuery.readSession(childId)
     const header = foldLastRequestHeader(session?.events)
     // 新建会话还没发过请求 → 没有请求头 → 拿不到真实工具表（绝不是「零个工具」）。
-    if (header === undefined || header === null) return null
+    if (header === undefined || header === null) return { tools: null, why: 'no request header yet' }
     const tools = Array.isArray(header.tools) ? header.tools : []
     const names = tools
       .map((entry) => (typeof entry === 'string' ? entry : typeof entry?.name === 'string' ? entry.name : ''))
       .filter((entry) => entry !== '')
-    return names
-  } catch {
-    return null
+    return { tools: names, why: names.length === 0 ? 'empty tool list in header' : 'ok' }
+  } catch (error) {
+    return { tools: null, why: 'threw:' + (error instanceof Error ? error.message : String(error)) }
   }
 }
 
@@ -518,7 +564,9 @@ async function collectLive(ctx, selfId, options = {}) {
         const createdAt = Number(row.createdAt)
         if (Number.isFinite(createdAt) && createdAt > 0 && Number(cached?.capturedAt) >= createdAt) continue
         const real = await readRealTools(ctx, row.id)
-        if (real !== null && real.length > 0) return { childId: row.id, tools: real }
+        // 批次 1（A-2）：抛错必须留一行日志，否则「拿不到工具表」与「读失败」在现场难以区分。
+        if (real.why.startsWith('threw:')) warn('reading the real tool table of a finished child failed: ' + real.why)
+        if (real.tools !== null && real.tools.length > 0) return { childId: row.id, tools: real.tools }
       }
       return null
     } catch {
@@ -576,8 +624,10 @@ async function collectLive(ctx, selfId, options = {}) {
         // 子会话失败也让下面的读取试一次：失败前可能已经记下请求头。
       }
       const real = await readRealTools(ctx, childId)
-      if (real === null || real.length === 0) return null
-      return { childId, tools: real }
+      // 批次 1（A-2）：抛错时 warn；且保证只在真拿到工具表时才返回（调用方只在非 null 时写缓存）。
+      if (real.why.startsWith('threw:')) warn('capturing the real tool table of "' + presetId + '" failed: ' + real.why)
+      if (real.tools === null || real.tools.length === 0) return null
+      return { childId, tools: real.tools }
     } catch (error) {
       warn(`capturing the real tool table of "${presetId}" failed: ${error instanceof Error ? error.message : String(error)}`)
       return null
@@ -642,7 +692,9 @@ async function collectLive(ctx, selfId, options = {}) {
           const recordedId = typeof cached?.childId === 'string' ? cached.childId.trim() : ''
           if (recordedId !== '') {
             const real = await readRealTools(ctx, recordedId)
-            if (real !== null && real.length > 0) refreshed = { childId: recordedId, tools: real }
+            // 批次 1（A-2）：同上，抛错要可见。
+            if (real.why.startsWith('threw:')) warn('reading the recorded child tool table failed: ' + real.why)
+            if (real.tools !== null && real.tools.length > 0) refreshed = { childId: recordedId, tools: real.tools }
           }
         }
       }
@@ -701,6 +753,14 @@ async function collectLive(ctx, selfId, options = {}) {
 }
 
 
+// 批三（改动 7）：这三个工具不在黑猪工具面上（guard 摘掉 / PTC 硬拒），所以它们的说明只能写在名册的全局索引里：
+// 它们是模型最容易拿来「自己造工具」的三条路 —— 注记只解释黄线，不改编号、不改模式行。
+const TOOL_INDEX_NOTES = new Map([
+  ['pwsh', 'builds anything, so it always looks sufficient — if a mode already lists the tools for this job, use that mode instead'],
+  ['run_code', 'builds anything through code — if a mode already lists the tools for this job, use that mode instead'],
+  ['web_fetch', 'fetches one URL as text — it cannot click, log in, or render a page; use browser tools if the job needs those'],
+])
+
 /** 三位补零编号。 */
 const num3 = (n) => String(n).padStart(3, '0')
 
@@ -747,6 +807,13 @@ function renderNumberedTable(numbering) {
     }
     line += piece
   }
+  // 批三（改动 7）：索引项 + 注记。整名 / mcp__ 折叠组内的短名都按完整工具名查表；
+  // 表里没有就原样输出（不伪造、不缩短）。注记接在工具名后，仍受上面的 100 字符折行约束。
+  const pieceOf = (label, fullName) => {
+    const note = TOOL_INDEX_NOTES.get(fullName)
+    const head = '[' + label + '] ' + fullName
+    return note === undefined ? head + ', ' : head + ' — ' + note + ', '
+  }
   const flush = () => {
     if (line.trim() !== '') lines.push(line.replace(/,\s*$/, ','))
     line = ''
@@ -757,7 +824,7 @@ function renderNumberedTable(numbering) {
     const [name, n] = entries[i]
     const match = MCP.exec(name)
     if (match === null) {
-      pushPiece(`[${num3(n)}] ${name}, `)
+      pushPiece(pieceOf(num3(n), name))
       i += 1
       continue
     }
@@ -772,14 +839,14 @@ function renderNumberedTable(numbering) {
       j += 1
     }
     if (items.length < 2) {
-      pushPiece(`[${num3(n)}] ${name}, `)
+      pushPiece(pieceOf(num3(n), name))
       i += 1
       continue
     }
     // 组：flush 当前普通行 → 组头 → 组内工具（续行缩进两格）→ flush。
     flush()
     line = `mcp__${server}__: `
-    for (const item of items) pushPiece(`[${num3(item.n)}] ${item.tool}, `)
+    for (const item of items) pushPiece(pieceOf(num3(item.n), `mcp__${server}__${item.tool}`))
     flush()
     i = j
   }
@@ -859,7 +926,7 @@ const PTC_EXPLANATION = [
  *
  * 输出形状：
  *
- *     Tool roster (A numbering: first-seen order across presets; installed modes missing here can still be dispatched if you know their id)
+ *     Tool roster (A numbering: first-seen order across presets; if the work needs a mode that is not in the roster, ask the user which mode to use instead of guessing an id)
  *     Global tool index (N tools):
  *     [001] tool_a, [002] tool_b, …
  *
@@ -896,7 +963,7 @@ function renderRows(rows) {
   }
 
   const lines = [
-    'Tool roster (A numbering: first-seen order across presets; installed modes missing here can still be dispatched if you know their id)',
+    'Tool roster (A numbering: first-seen order across presets; if the work needs a mode that is not in the roster, ask the user which mode to use instead of guessing an id)',
     '',
     `Global tool index (${numbering.size} tools):`,
     renderNumberedTable(numbering),
@@ -922,7 +989,8 @@ function renderRows(rows) {
     const tools = Array.isArray(row?.tools) ? row.tools : []
     const nums = tools.map((tool) => numbering.get(String(tool))).filter((n) => typeof n === 'number')
     if (row.unknown === true || row.live !== true) {
-      lines.push(`- ${row.id}: — [unknown]`)
+      // 改动 9：名册对外只显示短码；row.id 仍是真实 id，只用于内部编号/查找。
+      lines.push(`- mode-${shortCodeOf(row.id)}: — [unknown]`)
       continue
     }
     const skillNums = row.live === true && Array.isArray(row.skills)
@@ -937,14 +1005,17 @@ function renderRows(rows) {
     if (row.source === 'executor') {
       const n = numbering.get(PTC_TOOL)
       if (typeof n === 'number') {
-        lines.push(`- ${row.id}: [${num3(n)}]${skillPart} — ${PTC_EXPLANATION[0]}`)
+        // 改动 9：执行器模式行同样只暴露短码。
+        lines.push(`- mode-${shortCodeOf(row.id)}: [${num3(n)}]${skillPart} — ${PTC_EXPLANATION[0]}`)
         for (const extra of PTC_EXPLANATION.slice(1)) lines.push(`  ${extra}`)
       } else {
-        lines.push(`- ${row.id}: ${compressRuns(nums)}${skillPart}${regPart}`)
+        // 改动 9：执行器兜底行同样只暴露短码。
+        lines.push(`- mode-${shortCodeOf(row.id)}: ${compressRuns(nums)}${skillPart}${regPart}`)
       }
       continue
     }
-    lines.push(`- ${row.id}: ${compressRuns(nums)}${skillPart}${regPart}`)
+    // 改动 9：普通模式行只暴露短码；编号分配逻辑一个字不动。
+    lines.push(`- mode-${shortCodeOf(row.id)}: ${compressRuns(nums)}${skillPart}${regPart}`)
   }
 
   return { text: lines.join('\n'), degraded }
@@ -990,7 +1061,7 @@ function applyMaxDepth(request, subagents) {
 
 // ── 批二①：brief 三段校验 ─────────────────────────────────────────────────────
 //
-// 为什么在工具入参处拦：`subagent_preset` 的 description 自己就写着「worker 看不到
+// 为什么在工具入参处拦：`blackpig_subagent_preset` 的 description 自己就写着「worker 看不到
 // 本对话」，但模型仍会把「见上」「接着做」这种 brief 派出去 —— worker 拿一句无法执行
 // 的话空烧一整轮，而大脑那边只看到「已派活」。三行标签的成本远低于一次白烧。
 //
@@ -1009,7 +1080,7 @@ const BRIEF_LABELS = [
 /**
  * 缺哪几段。
  *
- * 纯函数、不读 ctx：`subagent_preset`（prompt）与 `send_to_subagent`（message）
+ * 纯函数、不读 ctx：`blackpig_subagent_preset`（prompt）与 `blackpig_send_to_subagent`（message）
  * 共用这一份判据，两处各写一个正则必然会漂。
  *
  * @param text - 要派出去的正文。
@@ -1223,256 +1294,28 @@ function releaseDispatchClaimsOf(stateBag, childSessionId) {
   return released
 }
 
-// ── 派发路径台账（重叠提醒，只提醒、绝不拦截）────────────────────────────────
+// ── 派发路径台账已整段删除（批次 2，改动 13）────────────────────────────────
 //
-// 并行 worker 互不知情时最容易重复读同一片源码。这里在**派发成功之后**记下每个
-// worker 的 brief 里出现过的目录前缀，下一次派发时若能对上，就在回执末尾点名
-// 「这个区域已经有人覆盖过」。
+// 原来这里维护 `DISPATCH_PATHS_KEY` / `DISPATCH_PATHS_MAX_PER_SESSION` /
+// `DISPATCH_PATH_PREFIX_MAX` / `DISPATCH_PATH_MIN_SEGMENTS`、`dispatchPathsState()`、
+// `extractPathPrefixes()`、`prefixIsRelated()`、`pruneDispatchPaths()`、
+// `releaseDispatchPathsOf()`、`overlapReminderFor()`、`rememberDispatchPaths()` 与
+// `abbreviatePrefixForReceipt()`，唯一产出是回执里那行 `Overlap: worker …`。
 //
-// 三条硬边界（刻意如此）：
-//   · 只读 brief 文本、只写回执文案 —— 不改 ok/拒绝语义，任何异常一律 catch 后跳过；
-//   · 状态在进程内（globalThis + Symbol.for），不落盘；与派发去重表同 TTL、同释放时机；
-//   · 文案是固定格式，不含时间戳 / 随机量（避免破坏缓存友好性）。
+// 为什么整段删：实测 120 次派活里它出现 16 次（13.3%），**改变模型行为 0 次**
+// （16 次里有 0 次改用复用），却每次都要花字节和注意力。现在要看「谁碰过这条路径」
+// 就去调 `blackpig_query({near: "<path>"})` —— 那里的名单更全、还带 ctx / label / status。
+// 连带的 `abbreviatePrefixForReceipt()`（`Overlap:` 行的唯一使用者）一并删除；
+// `agent/disposed` 里的 `releaseDispatchPathsOf(dispatchPathsState(), id)` 那行也删了。
 
-/** 派发路径台账的进程内键：`Map<callerSessionId, Array<{ childId, task, prefixes, at }>>`。 */
-export const DISPATCH_PATHS_KEY = Symbol.for('dsh-blackpig-mode:dispatch-paths:v1')
-
-/** 每个调用方最多保留多少条路径记录（先进先出）。 */
-export const DISPATCH_PATHS_MAX_PER_SESSION = 50
-
-/** 从一条 brief 里最多提取多少个路径前缀。 */
-export const DISPATCH_PATH_PREFIX_MAX = 20
-
-/** 参与比对的最小目录段数（含盘符）；`C:\Users\X\Documents` 这类浅层根一律排除。 */
-export const DISPATCH_PATH_MIN_SEGMENTS = 5
-
-/** Windows 绝对路径：盘符 + `\` 或 `/`；到空白 / 引号 / 常见分隔符为止。
- *  负向后行断言排除 `https:` 这类 URL（`s:` 前面是字母），否则 URL 会被误当成 `s:\...`。 */
-const ABSOLUTE_PATH_RE = /(?<![A-Za-z])[A-Za-z]:[\\/][^\s"'`<>|?*]*/g
-
-/** 紧贴路径的正文标点不属于路径。 */
-const PATH_TRAILING_PUNCTUATION_RE = /[.,;:!?)\]}'"`，。；：、）】》]+$/
-
-/**
- * 取（或建）进程内的派发路径台账。
- *
- * 形状固定为 `Map<callerSessionId, Array<...>>`；别处留下形状不对的同名属性就重建 ——
- * 半损坏的状态比空状态更危险。
- *
- * @returns {Map<string, Array<{ childId: string, task: string, prefixes: string[], at: number }>>}
- */
-function dispatchPathsState() {
-  const bag = globalThis
-  let current = bag[DISPATCH_PATHS_KEY]
-  if (!(current instanceof Map)) {
-    current = new Map()
-    bag[DISPATCH_PATHS_KEY] = current
-  }
-  return current
-}
-
-/**
- * 从 brief 文本里抓绝对路径，取**文件所在目录的完整路径**（去掉文件名）作为前缀。
- *
- * 例：`C:\Users\X\Documents\proj\src\a.md` → `C:\Users\X\Documents\proj\src`。
- * 段数（含盘符）< {@link DISPATCH_PATH_MIN_SEGMENTS} 的浅层根不参与比对
- * （`C:\` / `C:\Users` / `C:\Users\X` / `C:\Users\X\Documents` 都排除），
- * 否则「都在 Documents 下」会变成每次派活都提醒。去重按小写，最多
- * {@link DISPATCH_PATH_PREFIX_MAX} 个。
- *
- * @param text - brief 的 `prompt` 原文。
- * @returns {string[]} 目录前缀（保持原大小写）；抓不到则空数组。
- */
-export function extractPathPrefixes(text) {
-  const found = []
-  if (typeof text !== 'string' || text === '') return found
-  const seen = new Set()
-  try {
-    for (const match of text.matchAll(ABSOLUTE_PATH_RE)) {
-      let raw = match[0].replace(PATH_TRAILING_PUNCTUATION_RE, '')
-      // 以分隔符结尾的路径本身已是目录，不能再砍最后一段。
-      const endsWithSeparator = /[\\/]$/.test(raw)
-      raw = raw.replace(/[\\/]+$/, '')
-      if (!/^[A-Za-z]:[\\/]/.test(raw)) continue
-      const parts = raw.split(/[\\/]+/).filter((part) => part !== '')
-      if (parts.length < 2) continue
-      // 去掉文件名（最后一个 segment）；浅层根直接不参与。
-      const dirParts = endsWithSeparator ? parts : parts.slice(0, -1)
-      if (dirParts.length < DISPATCH_PATH_MIN_SEGMENTS) continue
-      const prefix = dirParts[0] + '\\' + dirParts.slice(1).join('\\')
-      const key = prefix.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      found.push(prefix)
-      if (found.length >= DISPATCH_PATH_PREFIX_MAX) break
-    }
-  } catch {
-    // 正则/字符串异常一律当「没有路径」：提醒缺失不能影响派发。
-  }
-  return found
-}
-
-/**
- * 两个前缀是否重叠：**必须在目录边界上匹配**（大小写不敏感）。
- *
- * 判据：`a === b`，或 `a + '\'` 是 `b` 的前缀，或反向。不能用裸 `startsWith`——
- * 那会让 `...\doc` 匹配 `...\docs`。
- *
- * @param a - 前缀 A。
- * @param b - 前缀 B。
- * @returns {boolean}
- */
-function prefixIsRelated(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a === '' || b === '') return false
-  const left = a.toLowerCase()
-  const right = b.toLowerCase()
-  if (left === right) return true
-  return left.startsWith(right + '\\') || right.startsWith(left + '\\')
-}
-
-/**
- * 每次派发前 prune：与派发去重表同 TTL、同「活着就不清」取向。
- *
- * @param state - `dispatchPathsState()`。
- * @param ctx - 插件上下文。
- * @param ttlMs - 本次判定的 TTL。
- * @param now - 本次判定的时刻。
- */
-function pruneDispatchPaths(state, ctx, ttlMs, now) {
-  for (const [caller, entries] of [...state]) {
-    if (!Array.isArray(entries)) {
-      state.delete(caller)
-      continue
-    }
-    const kept = entries.filter((entry) => {
-      const at = typeof entry?.at === 'number' ? entry.at : 0
-      if (now - at < ttlMs) return true
-      return livenessOf(ctx, entry?.childId) === 'alive'
-    })
-    if (kept.length === 0) state.delete(caller)
-    else state.set(caller, kept)
-  }
-}
-
-/**
- * 释放某个 childSessionId 名下的路径记录（`agent/disposed` 用）。
- *
- * @param state - `dispatchPathsState()`。
- * @param childSessionId - 被释放的子会话 id。
- * @returns {number} 释放条数。
- */
-function releaseDispatchPathsOf(state, childSessionId) {
-  let released = 0
-  for (const [caller, entries] of [...state]) {
-    if (!Array.isArray(entries)) {
-      state.delete(caller)
-      continue
-    }
-    const kept = entries.filter((entry) => entry?.childId !== childSessionId)
-    released += entries.length - kept.length
-    if (kept.length === 0) state.delete(caller)
-    else state.set(caller, kept)
-  }
-  return released
-}
-
-/**
- * 回执里显示过长的目录前缀：保留盘符 + 末 N 段（`C:\...\proj\docs`），只影响显示，
- * 比对始终用完整前缀。固定规则、不含随机量。
- *
- * @param prefix - 完整前缀。
- * @param budget - 可用字符数。
- * @returns {string}
- */
-function abbreviatePrefixForReceipt(prefix, budget) {
-  if (prefix.length <= budget) return prefix
-  const parts = prefix.split('\\').filter((part) => part !== '')
-  for (let keep = Math.min(parts.length - 1, 3); keep >= 1; keep--) {
-    const candidate = parts[0] + '\\...\\' + parts.slice(-keep).join('\\')
-    if (candidate.length <= budget) return candidate
-  }
-  return prefix.slice(0, Math.max(0, budget - 3)) + '...'
-}
-
-/**
- * 生成本次派发的重叠提醒（固定一行，≤200 字符）。
- *
- * 阈值：重叠对手 ≥1 且重叠前缀 ≥1；否则返回空串（回执一个字都不加）。
- *
- * @param state - `dispatchPathsState()`。
- * @param callerSessionId - 调用方会话 id。
- * @param prefixes - 本次 brief 的前缀。
- * @returns {string}
- */
-function overlapReminderFor(state, callerSessionId, prefixes) {
-  if (callerSessionId === '' || prefixes.length === 0) return ''
-  const entries = state.get(callerSessionId)
-  if (!Array.isArray(entries) || entries.length === 0) return ''
-  /** @type {Map<string, { count: number, prefix: string }>} */
-  const peers = new Map()
-  const hitPrefixes = new Set()
-  for (const entry of entries) {
-    if (!entry || !Array.isArray(entry.prefixes)) continue
-    for (const oldPrefix of entry.prefixes) {
-      for (const newPrefix of prefixes) {
-        if (!prefixIsRelated(newPrefix, oldPrefix)) continue
-        hitPrefixes.add(newPrefix.toLowerCase())
-        const hit = peers.get(entry.childId) ?? { count: 0, prefix: oldPrefix }
-        hit.count += 1
-        // 展示更宽（更短）的那个，避免显示成只覆盖某一个文件。
-        if (oldPrefix.length < hit.prefix.length) hit.prefix = oldPrefix
-        peers.set(entry.childId, hit)
-      }
-    }
-  }
-  if (peers.size === 0 || hitPrefixes.size === 0) return ''
-  const [peerId, hit] = [...peers.entries()].sort((a, b) => b[1].count - a[1].count)[0]
-  const shortId = typeof peerId === 'string' ? peerId.slice(0, 8) : 'unknown'
-  const suffix =
-    `(${hitPrefixes.size} paths). If 2+ workers share this area, reuse it via send_to_subagent ` +
-    'or pass an inventory notes file as INPUT.'
-  const head = `Overlap: worker ${shortId} already covered `
-  // 固定格式、上限 200：超长前缀缩成「盘符 + 末段」，显示层处理，不改变比对用的完整前缀。
-  const budget = 200 - head.length - suffix.length
-  const shown = abbreviatePrefixForReceipt(hit.prefix, budget)
-  return head + shown + suffix
-}
-
-/**
- * 记录本次派发路径并返回提醒。
- *
- * 顺序固定：先 prune → 用**已有**记录判重叠 → 再写入本次记录，所以新 worker 不会
- * 跟自己对上。抓不到任何路径 → 不记录、不提醒（不参与）。
- *
- * @param ctx - 插件上下文。
- * @param callerSessionId - 调用方会话 id。
- * @param childSessionId - 新派出的 worker id。
- * @param task - 归一化后的 task 标签。
- * @param prompt - brief 原文。
- * @param ttlMs - TTL。
- * @returns {string} 提醒文本（可能为空串）。
- */
-function rememberDispatchPaths(ctx, callerSessionId, childSessionId, task, prompt, ttlMs) {
-  if (callerSessionId === '') return ''
-  const prefixes = extractPathPrefixes(prompt)
-  if (prefixes.length === 0) return ''
-  const state = dispatchPathsState()
-  pruneDispatchPaths(state, ctx, ttlMs, Date.now())
-  const reminder = overlapReminderFor(state, callerSessionId, prefixes)
-  const entries = Array.isArray(state.get(callerSessionId)) ? state.get(callerSessionId) : []
-  entries.push({ childId: childSessionId, task, prefixes, at: Date.now() })
-  while (entries.length > DISPATCH_PATHS_MAX_PER_SESSION) entries.shift()
-  state.set(callerSessionId, entries)
-  return reminder
-}
-
-// ── 复用推荐（只推荐、绝不拦截）───────────────────────────────────────────────
+// ── 复用台账 + 复用判定的诊断 ──────────────────────────────────────────────
 //
-// `Overlap:` 说的是「这块地方有人碰过」（那个人可能已经死了）；`Reuse candidate:`
-// 说的是「这个工人**还活着**、而且真的碰过你要碰的路径，直接唤他继续干更便宜」——
-// 后者更具体、更可执行，所以排在 `Overlap:` **后面**（一条回执两条可能同时出现）。
+// 批次 2（改动 13）：回执里的 `Overlap:` 与 `Reuse candidate:` 两行**已整段删除** ——
+// 前者 16/120 次出现、改变行为 0 次；后者真实回执里 0 次触发。现在想「谁碰过这条路径」
+// 或「某个 worker 最后说了什么」，走只读工具 `blackpig_query`（near / near:"*" / detail）。
+// 下面留下的只有：派发台账（谁派的 / 什么活，供 `agent/disposed` 释放）。
 //
-// 复用省的是**时间**：实测 `subagent_preset` 回执到子会话第一次 write/edit 中位
+// 复用省的是**时间**：实测 `blackpig_subagent_preset` 回执到子会话第一次 write/edit 中位
 // 108.6 秒，而把同一个工人唤醒继续干省掉这段「重新认路」。**文案不许写「省 X 秒」**
 // —— 那是估算，不是实测于这一次。也不许写「省 token」（复用上下文更大，等效更贵）。
 //
@@ -1502,7 +1345,7 @@ const WORKLOG_DIR = join(homedir(), '.dsh', 'blackpig-worklog')
  * 所以这里只重复**一条只读的哈希+读文件**，两份都写死在注释里指向同一个文件名规则。
  *
  * @param childId - 子会话 id。
- * @returns {{ childId: string, task: string, items: Array<{ kind: string, path: string, at: number }>, updatedAt: number } | null}
+ * @returns {{ childId: string, task: string, items: Array<{ kind: string, path: string, at: number }>, updatedAt: number, ctxPct?: number } | null}
  */
 function readWorklogOf(childId) {
   if (typeof childId !== 'string' || childId === '') return null
@@ -1520,15 +1363,20 @@ function readWorklogOf(childId) {
 }
 
 /**
- * 上下文占用达到这个比例就**不推荐**复用（硬阈值，改它要先想清楚理由与代价）。
+ * 改动 11 的二级 ctx 来源：worklog 里由 `agent/disposed` 存下的最终 `ctxPct`。
  *
- * 2026-11-29 用户裁定：**60 → 65**（偏保守：宁可多推一次，也别因为 60% 就把一个还能干的
- * 工人判死）。判据是 `pct >= 65` 不推荐、`pct < 65` 推荐、`pct === null` 跳过该候选。
+ * 只接受有限且落在 0–100 的数字；字段缺失 / 类型不对一律返回 `undefined`。
+ * **未知不能折成 0**（否则会被当成「很空/合格」），所以这里绝不 `?? 0`。
+ *
+ * @param childId - 子会话 id。
+ * @param record - 已读到的记录（调用方已有就复用；省略则现读）。
+ * @returns {number | undefined}
  */
-export const REUSE_CONTEXT_MAX_PCT = 65
-
-/** `Reuse candidate:` 行的字符上限（回执是给人看的一行，太长反而没人读）。 */
-export const REUSE_LINE_MAX = 200
+function worklogCtxPctOf(childId, record) {
+  const known = record !== undefined ? record : (readWorklogOf(childId) ?? readWorklogRecord(childId))
+  const pct = known?.ctxPct
+  return typeof pct === 'number' && Number.isFinite(pct) && pct >= 0 && pct <= 100 ? pct : undefined
+}
 
 /**
  * 取（或建）进程内的派发台账。
@@ -1638,18 +1486,21 @@ function liveAgentOf(ctx, childSessionId) {
  *
  * 任何异常都退化成 `{ skip: true }`（宁可不推荐，也不拿猜的数去劝人复用）。
  *
+ * ⚠️ 批次 1（改动 18 / S1-19）契约：**未知 ≠ 0 ≠ 合格**。
+ *   `percent === undefined` 只意味着「有窗口但还没用量样本」，它**不是 0%（不能当成『很空』）**，
+ *   也**不是合格**（不能当成『已验过低于阈值』）；展示时只能写 `ctx unknown`。
+ *   所以判断只能是**三态穷举**：`skip` / `percent === undefined` / `typeof percent === 'number'`。
+ *
  * @param ctx - 插件上下文。
  * @param childSessionId - 候选 worker 的会话 id。
  * @returns {{ skip: boolean, percent?: number, window?: number, reason?: string }}
  */
-function contextOccupancyOf(ctx, childSessionId) {
+function contextOccupancyOfSession(ctx, session) {
   try {
     const projections = projectionsServiceOf(ctx)
     if (projections === undefined || typeof projections.snapshot !== 'function') {
       return { skip: true, reason: 'sessionProjections unavailable' }
     }
-    const agent = liveAgentOf(ctx, childSessionId)
-    const session = agent?.session
     if (session === undefined || session === null) return { skip: true, reason: 'candidate session unavailable' }
     // `contextPressure` 标了 `summary: false`，**必须显式传 keys**，默认摘要里没有它。
     const snapshot = projections.snapshot(session, ['contextPressure'])
@@ -1671,119 +1522,571 @@ function contextOccupancyOf(ctx, childSessionId) {
 }
 
 /**
- * 从 brief 的 `INPUT:` 段里抓**绝对路径**（文件或目录，**不设段数阈值**）。
+ * 改动 14：直接对**给定 session** 算占用，不经过 `agents.get(id)` 存活查找。
  *
- * 与 `extractPathPrefixes()` 的关键差别：那个是给 `Overlap:` 用的，会砍掉文件名并排除
- * 浅层根（段数 <5）；复用推荐要的是「用户写下的那条路径」本身，所以**不砍文件名、
- * 不设深度阈值、不做泛化排除** —— 用户明确否掉了深度阈值，因为 `E:\Documents` 这类
- * 短路径可能就是真实目标，排除它等于把正确候选踢掉。
- *
- * @param prompt - brief 原文。
- * @returns {string[]} 绝对路径（保持原大小写、去重）；抓不到则空数组。
+ * `agent/disposed` 时 agent 已从注册表摘掉，活投影按 id 查不到；但 payload.agent.session
+ * 在 dispose 之后、detach 之前仍可读，所以监听器必须用这一入口。
  */
-export function extractBriefPaths(prompt) {
-  const found = []
-  if (typeof prompt !== 'string' || prompt === '') return found
-  const seen = new Set()
-  try {
-    for (const match of prompt.matchAll(ABSOLUTE_PATH_RE)) {
-      let raw = match[0].replace(PATH_TRAILING_PUNCTUATION_RE, '')
-      const endsWithSeparator = /[\\/]$/.test(raw)
-      raw = raw.replace(/[\\/]+$/, '')
-      if (!/^[A-Za-z]:[\\/]/.test(raw)) continue
-      const parts = raw.split(/[\\/]+/).filter((part) => part !== '')
-      if (parts.length < 2) continue
-      const normalized = endsWithSeparator
-        ? parts[0] + '\\' + parts.slice(1).join('\\') + '\\'
-        : parts[0] + '\\' + parts.slice(1).join('\\')
-      const key = normalized.toLowerCase()
-      if (seen.has(key)) continue
-      seen.add(key)
-      found.push(normalized)
-      if (found.length >= DISPATCH_PATH_PREFIX_MAX) break
-    }
-  } catch {
-    // 正则/字符串异常一律当「没有路径」：推荐缺失不能影响派发。
-  }
-  return found
+function contextOccupancyOf(ctx, childSessionId) {
+  const agent = liveAgentOf(ctx, childSessionId)
+  const session = agent?.session
+  if (session === undefined || session === null) return { skip: true, reason: 'candidate session unavailable' }
+  return contextOccupancyOfSession(ctx, session)
 }
 
 /**
- * 取 brief 的 `INPUT:` 段正文（到下一个 `OUT:` / `RESULT:` 段头为止）。
+ * 改动 11：`blackpig_query` 报 ctx 的三级优先级的**前两级**。
  *
- * @param prompt - brief 原文。
- * @returns {string} 段正文；没有 `INPUT:` 段头时返回空串。
+ * ① 活投影（`contextPressure`）→ ② worklog 的 `ctxPct`（改动 14 存下的 dispose 快照）。
+ * 都没有时原样返回「未知」形态（`skip` 或 `percent: undefined`），供 detail 再走
+ * ③ `readSession()` 日志现算；list 不读日志，因此保持 `unknown`。
+ *
+ * @param ctx - 插件上下文。
+ * @param childId - worker 的会话 id。
+ * @param record - 调用方已读到的 worklog 记录（可选，避免重复读盘）。
+ * @returns {{ skip: boolean, percent?: number, window?: number, reason?: string }}
  */
-function inputSectionOf(prompt) {
-  if (typeof prompt !== 'string' || prompt === '') return ''
+function ctxOccupancyForQuery(ctx, childId, record) {
+  const live = contextOccupancyOf(ctx, childId)
+  if (live?.skip !== true && typeof live.percent === 'number') return live
+  const stored = worklogCtxPctOf(childId, record)
+  if (stored !== undefined) return { skip: false, percent: stored }
+  return live
+}
+
+// 2026-12-01：删除包内 0 引用的 abbreviatePathForReceipt，避免保留死代码。
+// ── 批次 2（改动 11）：`blackpig_query` —— 纯只读查询 ─────────────────────────
+//
+// 四个模式靠**参数**区分（不靠子命令字符串），判定顺序写死：detail → search → near → 空对象。
+//   · `{}`                       → 模式名册（与 `blackpig_subagent_preset({list:true})` 同一份渲染）
+//   · `{near: "<绝对路径>"}`      → worker 名单，按 worklog 里的路径过滤（精确相同 / 目录前缀）
+//   · `{near: "*"}`              → 全量名单（**不显示任何路径**）
+//   · `{detail: "<id>"}`         → 该 worker 最后一份 `assistant/message` 的全部 text 块 + ctx
+//   · `{search: "<关键词>"}`      → 搜**自己**的会话记录（走宿主 `sessionQuery.filterEvents`）
+//
+// 为什么必须是一个独立工具、而不是某个写工具的隐藏参数：读了就写、写了就读的那种混用，
+// 会让「只想看一眼」的调用走成「发消息 / 打断 / 新开 worker」。这里**没有**
+// `targetOf` / `describeTarget` / `shouldInterrupt` / `requestInterrupt` 任何一行 ——
+// 结构上不可能打断任何人。
+
+/** `near` 缺参时的拒错原文（逐字，改动 11 写死；别改文案，模型靠它学会怎么给路径）。 */
+export const QUERY_NEAR_REQUIRED_MESSAGE =
+  'near is required: pass the absolute path this job will touch, or near:"*" for the full roster ' +
+  '(use "*" only when you genuinely do not know where to look). Nothing was listed.'
+
+/** 名单里「上下文占用」的过滤阈值：与复用门槛同一个数（`ctx >= 65%` 不列）。 */
+const QUERY_CTX_MAX_PCT = 65
+
+/** `detail` 返回正文的上限（UTF-8 字节）：超了做「开头 + 结尾」的结构化截断。 */
+const QUERY_DETAIL_MAX_BYTES = 64 * 1024
+
+/** 截断时保留的开头 / 结尾字节数（结论通常落在最后一段，所以两边都要留）。 */
+const QUERY_DETAIL_KEEP_HEAD = 32 * 1024
+const QUERY_DETAIL_KEEP_TAIL = 4 * 1024
+
+/** `search` 的命中条数上限。 */
+const QUERY_SEARCH_MAX_HITS = 10
+
+/** `search` 每条命中的片段半径（前后各 40 字符）。 */
+const QUERY_SEARCH_SNIPPET_RADIUS = 40
+
+/** 路径历史多久没更新算「过期」（与记账员的 TTL 同一个数，改动 11 写死）。 */
+const QUERY_PATH_TTL_MS = WORKLOG_TTL_MS
+
+const QUERY_EXPIRED_SUFFIX = ' (path history expired)'
+
+/** 字符串的 UTF-8 字节数（拿不到 TextEncoder 时退回「按码点估」，绝不抛）。 */
+function utf8Bytes(text) {
+  const value = typeof text === 'string' ? text : String(text ?? '')
   try {
-    const head = /^[ \t>*\-]*INPUT\b[ \t]*:?/im.exec(prompt)
-    if (head === null) return ''
-    const rest = prompt.slice(head.index + head[0].length)
-    const tail = /^[ \t>*\-]*(OUT|RESULT)\b[ \t]*:?/im.exec(rest)
-    return tail === null ? rest : rest.slice(0, tail.index)
+    if (typeof TextEncoder === 'function') return new TextEncoder().encode(value).length
   } catch {
-    return ''
+    // 落到下面的估算。
   }
+  let bytes = 0
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
+  }
+  return bytes
 }
 
 /**
- * brief 的 `INPUT` 是否显式写了 `none`（大小写不敏感、独立词）。
+ * 按字节截断到 `maxBytes` 以内（只在码点边界切，**绝不切出半个字符**）。
  *
- * 用户写了 `none` = 「这活是探索性的、或范围是一大片区域，别给我推复用」——
- * 于是本次派活**不做** reuse candidate（但仍正常派发），并且 `Overlap:` 的路径台账
- * 也照旧按绝对路径走（`none` 不是路径，抽不出前缀，自然不会提醒）。
- *
- * @param prompt - brief 原文。
- * @returns {boolean}
+ * @param text - 原文。
+ * @param maxBytes - 字节上限。
+ * @returns 截断后的文本。
  */
-export function briefSaysNone(prompt) {
-  const section = inputSectionOf(prompt)
-  if (section === '') return false
-  try {
-    return /\bnone\b/i.test(section)
-  } catch {
-    return false
+function utf8Slice(text, maxBytes) {
+  const value = typeof text === 'string' ? text : String(text ?? '')
+  if (utf8Bytes(value) <= maxBytes) return value
+  let bytes = 0
+  let out = ''
+  for (const ch of value) {
+    const size = utf8Bytes(ch)
+    if (bytes + size > maxBytes) break
+    bytes += size
+    out += ch
   }
+  return out
 }
 
 /**
- * 两个路径是否重叠：**精确相同**，或**父子包含**（`a === b` / `a + sep` 是 `b` 的前缀 /
- * 反向）；大小写不敏感，分隔符 `\` 与 `/` 等价。
+ * 按字节预算取原文的**结尾**（尽量从码点边界开始）。
  *
- * 兄弟不算（`...\docs\a.md` vs `...\docs\b.md` 只有共同的父目录，本身不重叠 ——
- * 但**父目录** `...\docs` 与文件 `...\docs\a.md` 算父子包含，这是有意的：brief 里的
- * INPUT 常常写目录，工人记的是文件）。
- *
- * @param a - 路径 A。
- * @param b - 路径 B。
- * @returns {boolean}
+ * @param text - 原文。
+ * @param maxBytes - 字节上限。
+ * @returns 末尾至多 maxBytes 字节的文本。
  */
-function reusePathsRelated(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a === '' || b === '') return false
-  const left = a.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
-  const right = b.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+function utf8SliceTail(text, maxBytes) {
+  const value = typeof text === 'string' ? text : String(text ?? '')
+  if (utf8Bytes(value) <= maxBytes) return value
+  const chars = Array.from(value)
+  let bytes = 0
+  let out = ''
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const size = utf8Bytes(chars[i])
+    if (bytes + size > maxBytes) break
+    bytes += size
+    out = chars[i] + out
+  }
+  return out
+}
+
+/**
+ * 64 KB 硬顶 + 「开头 32 KB + 结尾 4 KB」结构化截断（提示里必须给出全长与省略量）。
+ *
+ * @param text - 正文。
+ * @returns 可能被截断的正文。
+ */
+function clampDetailText(text) {
+  const value = typeof text === 'string' ? text : String(text ?? '')
+  const total = utf8Bytes(value)
+  if (total <= QUERY_DETAIL_MAX_BYTES) return value
+  const head = utf8Slice(value, QUERY_DETAIL_KEEP_HEAD)
+  const tail = utf8SliceTail(value, QUERY_DETAIL_KEEP_TAIL)
+  const omitted = total - utf8Bytes(head) - utf8Bytes(tail)
+  return (
+    `${head}\n…[truncated: kept first ${QUERY_DETAIL_KEEP_HEAD} B and last ${QUERY_DETAIL_KEEP_TAIL} B of ` +
+    `${total} B total; ${omitted} B omitted]…\n${tail}`
+  )
+}
+
+/** 上下文占用的展示口径：已知写百分比，未知只写 `unknown`（**未知 ≠ 0**）。 */
+function describeCtx(occupancy) {
+  if (occupancy === undefined || occupancy === null || occupancy.skip === true) return 'unknown'
+  if (typeof occupancy.percent === 'number') return `${occupancy.percent}%`
+  return 'unknown'
+}
+
+/** 两条路径是否相关（精确相同，或一方是另一方的目录前缀；`\` 与 `/` 等价、大小写不敏感）。 */
+function queryPathsRelated(queryPath, recorded) {
+  const left = String(queryPath ?? '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  const right = String(recorded ?? '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
   if (left === '' || right === '') return false
   if (left === right) return true
   return left.startsWith(right + '\\') || right.startsWith(left + '\\')
 }
 
-/**
- * 回执里显示过长的路径：保留盘符 + 末 N 段（`C:\...\proj\docs\a.md`），只影响显示。
- *
- * @param target - 完整路径。
- * @param budget - 可用字符数。
- * @returns {string}
- */
-function abbreviatePathForReceipt(target, budget) {
-  if (target.length <= budget) return target
-  const parts = target.split('\\').filter((part) => part !== '')
-  for (let keep = Math.min(parts.length - 1, 3); keep >= 1; keep--) {
-    const candidate = parts[0] + '\\...\\' + parts.slice(-keep).join('\\')
-    if (candidate.length <= budget) return candidate
-  }
-  return target.slice(0, Math.max(0, budget - 3)) + '...'
+/** 会话 id 前 8 位（与派活回执里的 id8 口径一致）。 */
+function id8Of(id) {
+  return typeof id === 'string' && id !== '' ? id.slice(0, 8) : '-'
 }
+
+/** worker 状态：**只用** running / idle 两个词（宿主注释：activity 不编码终态）。 */
+function queryStatusOf(row, ctx, childId) {
+  const activity = row?.activity
+  if (activity === 'running') return 'running'
+  if (activity === 'inactive') return 'idle'
+  const state = workerStateOf(liveAgentOf(ctx, childId))
+  return state === '' ? 'unknown' : state
+}
+
+/**
+ * 枚举调用方树里的全部子会话行（`subagents.listDescendants()`，无信号参数）。
+ *
+ * 只读：失败返回 `{ rows: [], why }`，绝不抛。
+ *
+ * @param ctx - 插件上下文。
+ * @param sender - 调用方 agent。
+ * @returns `Promise<{ rows: object[], why: string }>`。
+ */
+async function queryDescendantRows(ctx, sender) {
+  try {
+    const sub = serviceNoInject(ctx, 'subagents')
+    if (sub === undefined) return { rows: [], why: 'subagents service unavailable' }
+    if (typeof sub.listDescendants !== 'function') {
+      return { rows: [], why: 'subagents.listDescendants() unavailable' }
+    }
+    // 2026-12-01 根因：真实 dsh-subagent 的 rootOf(agent) 返回 agent-like 对象
+    // （compat.mjs 的退路本身就读 `rootOf(sender)?.id`），不是字符串 id。
+    // 旧代码把返回值直接当 string 判空，于是真实调用必然走到 `rootOf() returned no id`，
+    // near:* / near:<path> 两条分支都拿不到 descendants。这里统一兼容 string / id /
+    // sessionId / session.id；若 rootOf 缺失、抛错或没给出 id，再退回当前 agent 自身
+    // （协调者通常就是 root，至少能查到它自己的子树），最后才诚实报告查不到。
+    const sessionIdOf = (value) => {
+      if (typeof value === 'string') return value === '' ? '' : value
+      if (value === null || typeof value !== 'object') return ''
+      for (const candidate of [value.id, value.sessionId, value.session?.id]) {
+        if (typeof candidate === 'string' && candidate !== '') return candidate
+      }
+      return ''
+    }
+    let rootId = ''
+    if (typeof sub.rootOf === 'function') {
+      try {
+        rootId = sessionIdOf(sub.rootOf(sender))
+      } catch {
+        rootId = ''
+      }
+    }
+    if (rootId === '') rootId = sessionIdOf(sender)
+    if (rootId === '') return { rows: [], why: 'rootOf() returned no id and the caller has no session id' }
+    const entries = await sub.listDescendants(rootId)
+    const rows = []
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (entry?.kind !== 'child') continue
+      if (typeof entry.id !== 'string' || entry.id === '') continue
+      rows.push(entry)
+    }
+    return { rows, why: 'ok' }
+  } catch (error) {
+    return { rows: [], why: 'listDescendants threw: ' + (error instanceof Error ? error.message : String(error)) }
+  }
+}
+
+/**
+ * `near` 模式的名单：worklog 里碰过这条路径的 worker（`near: "*"` = 全量、不带路径）。
+ *
+ * 过期标注（改动 11 写死）：路径记录可能来自**过期快照**（worklog TTL 48h，或
+ * `pushItem()` 的 50 条上限把最旧的那条挤掉了），此时该行追加 `(path history expired)`——
+ * 表示「这条路径曾经碰过，但记录已过期，可能已经不准」。**不因此隐藏该行**。
+ *
+ * @param ctx - 插件上下文。
+ * @param sender - 调用方 agent。
+ * @param near - `"*"` 或绝对路径。
+ * @returns `Promise<{ lines: string[] }>`。
+ */
+async function queryWorkerList(ctx, sender, near) {
+  const listed = await queryDescendantRows(ctx, sender)
+  if (listed.rows.length === 0) {
+    // 2026-12-01：空名单不是错误。区分「查成功但确实没有 worker」与「宿主接口没查成」，
+    // 并明确给出原因；旧文案把两种都写成 No worker is listed，像故障又不给线索。
+    const why = listed.why === 'ok'
+      ? 'the tree query succeeded and no descendant worker session is recorded yet'
+      : 'the tree query did not complete: ' + listed.why
+    return { lines: [`No worker is currently recorded for this tree (${why}).`] }
+  }
+  const now = Date.now()
+  const wildcard = near === '*'
+  /** @type {Array<{ row: object, status: string, pct: string, expired: boolean }>} */
+  const kept = []
+  let matchedByPath = 0
+  for (const row of listed.rows) {
+    const childId = row.id
+    // 先读本模块那份只读副本（与「谁派的」台账同一套口径、不跨层 import 的 apply），
+    // 读不到（文件不存在 / 半截 JSON）再退到记账员模块导出的叶子函数 —— 两份实现同一个
+    // 文件名规则，退过去只是多一次机会，不会把「没有记录」变成「有记录」。
+    const record = readWorklogOf(childId) ?? readWorklogRecord(childId)
+    const items = Array.isArray(record?.items) ? record.items : []
+    const updatedAt = typeof record?.updatedAt === 'number' ? record.updatedAt : 0
+    const recordExpired = record !== null && now - updatedAt > QUERY_PATH_TTL_MS
+    // `pushItem()` 的上限淘汰：命中「在最旧那一头」就没有证据 —— 同一份记录里条数已满时，
+    // 我们无法区分「从没碰过」与「碰过但被 50 条上限挤掉」，所以按「路径历史可能过期」处理。
+    const historySaturated = items.length >= WORKLOG_ITEMS_MAX
+    let expired = recordExpired || historySaturated
+    if (!wildcard) {
+      const hits = items.filter((item) => typeof item?.path === 'string' && queryPathsRelated(near, item.path))
+      if (hits.length === 0) continue
+      matchedByPath += 1
+      // 命中来自过期快照 ⇒ 照样列出，但打上「可能不准」的标。
+      expired = expired || hits.some((item) => typeof item?.at === 'number' && now - item.at > QUERY_PATH_TTL_MS)
+    }
+    // 改动 11：活投影 → worklog 的 dispose 快照；都没有才是 unknown（不按 0 处理）。
+    const occupancy = ctxOccupancyForQuery(ctx, childId, record)
+    const pct = describeCtx(occupancy)
+    // 过滤规则（改动 11 写死）：已知且 >= 65% 不列；未知照样列（读不到 ≠ 不合格）。
+    if (typeof occupancy?.percent === 'number' && occupancy.percent >= QUERY_CTX_MAX_PCT) continue
+    kept.push({ row, status: queryStatusOf(row, ctx, childId), pct, expired })
+  }
+  // 排序（改动 11 写死）：`status === 'running'` 在前，其余保持 `listDescendants()` 的稳定
+  // pre-order（比较函数只区分 running / 非 running，同段内由 `Array#sort` 的稳定性保序）。
+  const ordered = [...kept].sort((a, b) => (a.status === 'running' ? 0 : 1) - (b.status === 'running' ? 0 : 1))
+  const lines = []
+  if (wildcard) {
+    lines.push(`Workers in this tree (${ordered.length} of ${listed.rows.length}): full roster, no path detail.`)
+  } else {
+    lines.push(
+      `Workers whose recorded work touched ${near} (${ordered.length} of ${listed.rows.length}` +
+        (matchedByPath !== ordered.length ? `, ${matchedByPath - ordered.length} hidden at ctx >= ${QUERY_CTX_MAX_PCT}%` : '') +
+        '):',
+    )
+  }
+  if (ordered.length === 0) {
+    lines.push(
+      wildcard
+        ? `- none (every listed worker is at ctx >= ${QUERY_CTX_MAX_PCT}% or unreadable)`
+        : `- none. No worker in this tree has a worklog record for that path — a fresh dispatch is the honest option.`,
+    )
+    return { lines }
+  }
+  for (const item of ordered) {
+    const label = typeof item.row?.label === 'string' && item.row.label.trim() !== '' ? item.row.label.trim() : '-'
+    const name = typeof item.row?.name === 'string' && item.row.name !== '' ? `name=${item.row.name}` : 'name=-'
+    lines.push(
+      `- ${name} id8=${id8Of(item.row.id)} label=${label} status=${item.status} ctx=${item.pct}` +
+        (item.expired ? QUERY_EXPIRED_SUFFIX : ''),
+    )
+  }
+  return { lines }
+}
+
+/**
+ * 从会话事件里取「最后一个 `assistant/message` 的全部 text 块」（按原序拼接）。
+ *
+ * 只取**最后一份**：协调者问的是「这个 worker 最后说什么」，多回合全倒出来既没意义
+ * 又体积不可控。非 text 块跳过但**报出数量**，避免「看起来是全文其实缺了一半」。
+ *
+ * @param events - `readSession()` 的事件数组。
+ * @returns `{ text: string, skipped: number, found: boolean }`。
+ */
+function lastAssistantTextOf(events) {
+  const list = Array.isArray(events) ? events : []
+  for (let i = list.length - 1; i >= 0; i--) {
+    const event = list[i]
+    if (event?.type !== 'assistant/message') continue
+    const content = event?.data?.message?.content
+    const blocks = Array.isArray(content) ? content : []
+    const texts = []
+    let skipped = 0
+    for (const block of blocks) {
+      if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text)
+      else skipped += 1
+    }
+    return { text: texts.join('\n'), skipped, found: true }
+  }
+  return { text: '', skipped: 0, found: false }
+}
+
+/**
+ * 日志现算上下文占用（`detail` 的兜底）：最后一个 `assistant/message` 的 usage 分子、
+ * 最后一个 `request/context` 的 contextWindow 分母。
+ *
+ * 公式写死为 `inputTokens + cacheReadTokens + cacheWriteTokens`（**不能用 totalTokens**：
+ * 含 output 会把占比算高）。拿不到就返回 `unknown`，绝不显示 0%。
+ *
+ * @param events - `readSession()` 的事件数组。
+ * @returns {number | undefined} 百分比（四舍五入，封顶 100）或 undefined。
+ */
+function occupancyFromLog(events) {
+  const list = Array.isArray(events) ? events : []
+  let usage
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]?.type !== 'assistant/message') continue
+    usage = list[i]?.data?.usage
+    if (usage !== null && typeof usage === 'object') break
+    usage = undefined
+  }
+  let window
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]?.type !== 'request/context') continue
+    const candidate = list[i]?.data?.contextWindow
+    if (typeof candidate === 'number') {
+      window = candidate
+      break
+    }
+  }
+  if (usage === undefined || typeof window !== 'number' || !Number.isFinite(window) || window <= 0) return undefined
+  const compact = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0)
+  const tokens = compact(usage.inputTokens) + compact(usage.cacheReadTokens) + compact(usage.cacheWriteTokens)
+  if (!Number.isFinite(tokens) || tokens <= 0) return undefined
+  return Math.min(100, Math.round((tokens / window) * 100))
+}
+
+/**
+ * `detail` 模式：某个 worker 最后一份报告全文（64 KB 顶）+ ctx。
+ *
+ * ctx 两级（改动 11 写死）：
+ *   ① `contextPressure` 投影 —— **活的** worker 才读得到（`contextOccupancyOf()` 同一套算���）；
+ *   ② 投影拿不到 → `readSession()` 现算：分子取最后一个 `assistant/message` 的
+ *      `inputTokens + cacheReadTokens + cacheWriteTokens`，分母取最后一个
+ *      `request/context` 的 `contextWindow`；
+ *   ③ 两级都拿不到 → 写 `ctx: unknown (…)`，**绝不显示 0%**（读不到 ≠ 很低）。
+ *
+ * @param ctx - 插件上下文。
+ * @param id - worker 的会话 id（允许唯一前缀，与 `resolveTargetId()` 同一份解析）。
+ * @param signal - 取消信号。
+ * @returns `Promise<{ ok: boolean, message: string, reason?: string, nextAction?: string }>`。
+ */
+async function queryWorkerDetail(ctx, id, sender, signal) {
+  // ⚠️ 读法用 `serviceNoInject()`（`ctx.reflect.get(name, false)`）：`ctx.get()` 在本插件的
+  // `inject = ['tools','subagents','agentPresets']` 之外会抛 `cannot get property … without inject`，
+  // 而 `sessionQuery` 是**可选**依赖（不写进 inject，否则缺它整个工具起不来）。
+  const sessionQuery = serviceNoInject(ctx, 'sessionQuery')
+  if (sessionQuery === undefined || sessionQuery === null || typeof sessionQuery.readSession !== 'function') {
+    return {
+      ok: false,
+      reason: 'session-store-unavailable',
+      message: 'The session store is unavailable in this composition, so no report can be read.',
+      nextAction: 'nothing to retry: report to the user that the session store is missing',
+    }
+  }
+  // 解析目标：先按「我看得见的子会话」收敛（防止拿别人的 id 去读），再允许唯一前缀。
+  let childId = ''
+  try {
+    const sub = serviceNoInject(ctx, 'subagents')
+    const readable = new Set((await queryDescendantRows(ctx, sender)).rows.map((row) => row.id))
+    if (readable.size > 0) {
+      const resolved = await resolveTargetId(ctx, id, {
+        sub,
+        sender,
+        signal,
+        isKnownId: async (candidate) => readable.has(candidate),
+        logger: ctx.logger,
+      })
+      childId = typeof resolved?.id === 'string' ? resolved.id : ''
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      reason: 'detail-id-unresolved',
+      message: `detail ${JSON.stringify(id)} could not be resolved to a worker in your tree: ` +
+        (error instanceof Error ? error.message : String(error)),
+      nextAction: 'call blackpig_query with near:"<path>" and copy the full id8/full id from that list',
+    }
+  }
+  if (childId === '') {
+    return {
+      ok: false,
+      reason: 'detail-id-unresolved',
+      message: `detail ${JSON.stringify(id)} is not a worker in your tree. Nothing was read.`,
+      nextAction: 'call blackpig_query with near:"*" to see ids, then pass detail: "<full id>"',
+    }
+  }
+  let session
+  try {
+    session = await sessionQuery.readSession(childId)
+  } catch (error) {
+    return {
+      ok: false,
+      reason: 'detail-read-failed',
+      message: `Reading the session of ${childId} failed: ` + (error instanceof Error ? error.message : String(error)),
+      nextAction: 'the session log is unreadable; do not retry — ask the worker to re-report via blackpig_send_to_subagent',
+    }
+  }
+  const events = Array.isArray(session?.events) ? session.events : []
+  const last = lastAssistantTextOf(events)
+  // ctx 三级（改动 11）：① 活投影 → ② worklog 的 agent/disposed 快照 ctxPct →
+  // ③ readSession() 日志现算。每级都可能返回「未知」，未知只写 unknown，绝不当 0%。
+  const occupancy = ctxOccupancyForQuery(ctx, childId)
+  let ctxText = describeCtx(occupancy)
+  const notes = []
+  if (ctxText === 'unknown') {
+    const computed = occupancyFromLog(events)
+    if (typeof computed === 'number') ctxText = `${computed}% (computed from its log)`
+    else ctxText = 'unknown (worker ended; no usage/contextWindow in its log)'
+  }
+  if (!last.found) {
+    return {
+      ok: true,
+      message: `${childId} — no assistant reply yet (the worker has not produced an assistant message). ctx: ${ctxText}`,
+    }
+  }
+  if (last.skipped > 0) notes.push(`(skipped ${last.skipped} non-text block(s) in that last message)`)
+  const body = last.text.trim() === '' ? '(that last message contains no text block)' : last.text
+  const lines = [
+    `Last report of ${childId}:`,
+    clampDetailText(body),
+    `ctx: ${ctxText}`,
+  ]
+  if (notes.length > 0) lines.push(notes.join(' '))
+  return { ok: true, message: lines.join('\n') }
+}
+
+/**
+ * `search` 模式：搜**自己**的会话记录（不自写扫描器，走宿主 `sessionQuery.filterEvents`）。
+ *
+ * `selfSeq` = 本次 `tool/call` 的 seq（宿主给 `exec` 的是 `callId`，落到日志上就是一个
+ * `tool/call` 事件；这里在 `agent.session.log` 上**只读**扫一遍取它的 `seq`），上界截到
+ * `selfSeq - 1` —— 否则下一次搜同一个关键词会命中**上一次的输入参数与回执**，看起来
+ * 「有结果」其实只是自己搜过。这是本模式唯一必须自己处理的坑。
+ *
+ * @param ctx - 插件上下文。
+ * @param sender - 调用方 agent。
+ * @param q - 关键词（非空字符串）。
+ * @param callId - 本次工具调用的 id（来自 `exec.callId`）。
+ * @returns `Promise<{ ok: boolean, message: string, reason?: string }>`。
+ */
+async function queryOwnSessionLog(ctx, sender, q, callId) {
+  const sessionId = callerSessionIdsOf(sender)[0] ?? ''
+  if (sessionId === '') {
+    return { ok: false, reason: 'no-caller', message: 'This tool requires a calling Agent to search its own log (exec.agent was undefined).' }
+  }
+  // 同 `queryWorkerDetail()`：`sessionQuery` 是可选依赖，只能走不依赖 inject 的读法。
+  const sessionQuery = serviceNoInject(ctx, 'sessionQuery')
+  if (sessionQuery === undefined || sessionQuery === null || typeof sessionQuery.filterEvents !== 'function') {
+    return { ok: false, reason: 'session-store-unavailable', message: 'The session store is unavailable in this composition, so nothing can be searched.' }
+  }
+  // selfSeq：本次 tool/call 事件的 seq。
+  let selfSeq = null
+  if (typeof callId === 'string' && callId !== '') {
+    try {
+      // `agent.session.log` 是宿主的 append-only 事件数组（只读地扫，不改、不触发副作用）。
+      const log = sender?.session?.log
+      if (Array.isArray(log)) {
+        for (let i = log.length - 1; i >= 0; i--) {
+          const event = log[i]
+          if (event?.type !== 'tool/call' || event?.data?.callId !== callId) continue
+          if (typeof event.seq === 'number' && Number.isFinite(event.seq)) selfSeq = event.seq
+          break
+        }
+      }
+    } catch {
+      selfSeq = null
+    }
+  }
+  const filters = [{ kind: 'text', text: q }]
+  // ⚠️ 查不到 selfSeq 时**不加 seq 上界**（宁可多命中几条，也不要因为读不到 seq 而搜不到东西）；
+  // 这一情况会在回执里如实写出来，避免「结果里有自己上一次的回执」被当成证据。
+  if (selfSeq !== null) filters.push({ kind: 'seq', from: 0, to: selfSeq - 1 })
+  let docs
+  try {
+    docs = await sessionQuery.filterEvents(sessionId, filters)
+  } catch (error) {
+    return {
+      ok: false,
+      reason: 'search-failed',
+      message: 'Searching this session failed: ' + (error instanceof Error ? error.message : String(error)),
+    }
+  }
+  const list = Array.isArray(docs) ? docs : []
+  if (list.length === 0) {
+    return {
+      ok: true,
+      message:
+        `No hit for ${JSON.stringify(q)} in this conversation` +
+        (selfSeq === null ? ' (selfSeq unknown: could not prove this call is excluded)' : '') +
+        '. Nothing was found — that is a fact, not an error.',
+    }
+  }
+  const lines = [`${list.length} hit(s) for ${JSON.stringify(q)} in this conversation (oldest first):`]
+  for (const doc of list.slice(0, QUERY_SEARCH_MAX_HITS)) {
+    const text = typeof doc?.text === 'string' ? doc.text : ''
+    // 命中片段：关键词两侧各 40 字符（大小写不敏感定位；找不到就取开头）。
+    let at = text.toLowerCase().indexOf(String(q).toLowerCase())
+    if (at < 0) at = 0
+    const from = Math.max(0, at - QUERY_SEARCH_SNIPPET_RADIUS)
+    const to = Math.min(text.length, at + String(q).length + QUERY_SEARCH_SNIPPET_RADIUS)
+    const snippet = (from > 0 ? '…' : '') + text.slice(from, to).replace(/\s+/g, ' ').trim() + (to < text.length ? '…' : '')
+    const time = typeof doc?.time === 'number' ? new Date(doc.time).toISOString() : '?'
+    lines.push(`- seq=${doc?.seq ?? '?'} type=${doc?.type ?? '?'} at=${time}: ${snippet}`)
+  }
+  if (list.length > QUERY_SEARCH_MAX_HITS) lines.push(`+${list.length - QUERY_SEARCH_MAX_HITS} more (narrow the keyword)`)
+  if (selfSeq === null) lines.push('(note: selfSeq unknown — this result may include this very call)')
+  return { ok: true, message: lines.join('\n') }
+}
+
 
 /**
  * 取 worker 的实时状态（`idle` / `running`）；拿不到返回空串（**不编**）。
@@ -1813,180 +2116,22 @@ function workerStateOf(agent) {
 }
 
 /**
- * 生成 `Reuse candidate:` 行（固定一行，≤{@link REUSE_LINE_MAX} 字符）。
+ * 「复用候选」正向推荐已删除（批次 2，改动 13）：原来本函数生成回执里的
+ * `Reuse candidate: <id8> …` 行（外加批次 1 的 `Reuse? … ctx unknown` 三态）。
  *
- * 候选须**四条全中**：① 同 `callerSessionId`；② 仍存活（`agents.get(childId)` 非空）；
- * ③ 与新 brief 的 `INPUT` 路径**重叠**（精确相同或父子包含，无深度阈值、无泛化排除）；
- * ④ 上下文占用 **< 65%**（`pct === null` / 取不到 ⇒ 跳过该候选；`pct >= 65` ⇒ 明确不推荐）。
- * 选重叠路径最多的；并列取记录最新（`updatedAt`）的。**只推 1 个，不列清单。**
+ * 为什么删：「给候选」这条路在真实回执里 **0 次触发**，而且它把完整 childSessionId /
+ * 真实 mode 名直接塞回模型面前，跳过了「想一想哪个 worker 干过这件事」这一步。
+ * 想知道谁碰过某个路径 → `blackpig_query({near})`；想看某个 worker 最后说了什么 →
+ * `blackpig_query({detail})`。`reuseId` / `fresh` 的硬判据（reusable-worker-exists）不变。
  *
- * @param ctx - 插件上下文。
- * @param callerSessionId - 调用方会话 id。
- * @param prompt - 本次 brief 原文。
- * @param warn - 一次性 warn（超阈值的候选要留一行日志，供以后调阈值）。
- * @returns {string} 推荐文案；无候选为空串（回执一个字都不加）。
+ * ⚠️ `rememberReuseCandidate()` **保留**：它是派发台账 `DISPATCH_CALLERS_KEY` 的写入方
+ * （「谁派的 / 什么活」），台账在 `agent/disposed` 时还要释放，删了会变成只读死表。
+ * 它现在不返回任何文案（只记账）。
  */
-function reuseCandidateFor(ctx, callerSessionId, prompt, warn) {
-  if (callerSessionId === '') return ''
-  const newPaths = extractBriefPaths(prompt)
-  if (newPaths.length === 0) return ''
-  const callers = dispatchCallersState()
-  if (callers.size === 0) return ''
-  /** @type {Array<{ childId: string, overlap: number, sharedPath: string, at: number, percent?: number, state: string }>} */
-  const candidates = []
-  for (const [childId, entry] of callers) {
-    if (entry === null || typeof entry !== 'object') continue
-    if (entry.callerSessionId !== callerSessionId) continue
-    const agent = liveAgentOf(ctx, childId)
-    if (agent === undefined) continue
-    const record = readWorklogOf(childId)
-    const items = Array.isArray(record?.items) ? record.items : []
-    if (items.length === 0) continue
-    /** @type {Set<string>} */
-    const hits = new Set()
-    let sharedPath = ''
-    for (const item of items) {
-      const oldPath = typeof item?.path === 'string' ? item.path : ''
-      if (oldPath === '') continue
-      for (const newPath of newPaths) {
-        if (!reusePathsRelated(newPath, oldPath)) continue
-        hits.add(oldPath.toLowerCase())
-        if (sharedPath === '') sharedPath = oldPath
-      }
-    }
-    if (hits.size === 0) continue
-    const occupancy = contextOccupancyOf(ctx, childId)
-    // 不知道怎么算上下文 ⇒ 跳过该候选（不算通过也不算否决）。
-    if (occupancy.skip) continue
-    // 算出来了且 ≥ 阈值 ⇒ 明确不推荐，并留一行日志（**只进日志、不进回执**）。
-    if (typeof occupancy.percent === 'number' && occupancy.percent >= REUSE_CONTEXT_MAX_PCT) {
-      warn?.(
-        `reuse candidate ${childId.slice(0, 8)} excluded: context ${occupancy.percent}% >= ${REUSE_CONTEXT_MAX_PCT}% ` +
-          `(contextWindow=${String(occupancy.window ?? 'unknown')})`,
-      )
-      continue
-    }
-    candidates.push({
-      childId,
-      overlap: hits.size,
-      sharedPath,
-      at: typeof record?.updatedAt === 'number' ? record.updatedAt : 0,
-      percent: occupancy.percent,
-      state: workerStateOf(agent),
-    })
-  }
-  if (candidates.length === 0) return ''
-  candidates.sort((a, b) => (b.overlap - a.overlap) || (b.at - a.at))
-  const best = candidates[0]
-  const shortId = best.childId.slice(0, 8)
-  // 括号内：状态（拿不到就不写）+ `ctx <pct>%`（拿不到就不写）；两样都没有就整个括号不出现。
-  const inside = []
-  if (best.state !== '') inside.push(best.state)
-  if (typeof best.percent === 'number') inside.push(`ctx ${best.percent}%`)
-  const head = `Reuse candidate: ${shortId}` + (inside.length === 0 ? '' : ` (${inside.join(', ')})`)
-  const mid = ` — 读过 ${best.overlap} 处，如 `
-  const budget = REUSE_LINE_MAX - head.length - mid.length
-  const shown = budget > 8 ? abbreviatePathForReceipt(best.sharedPath, budget) : ''
-  const line = shown === '' ? head + ` — 读过 ${best.overlap} 处` : head + mid + shown
-  return line.slice(0, REUSE_LINE_MAX)
-}
-
-/**
- * 记下本次派发的台账条目（「谁派的 / 什么活 / 什么时候」），并返回复用推荐。
- *
- * 顺序：先写**本次**记录 → 再用**已有**记录判候选，所以新 worker 不会跟自己对上。
- * 本次派发若 `INPUT` 写了 `none` ⇒ 记台账（供以后别的派活参考它的路径？不 —— `none`
- * 的活没有可信范围，但仍要记台账，因为**这个新工人跑起来之后真的碰过什么**是有价值的），
- * 只是**本次不做**推荐。
- *
- * @param ctx - 插件上下文。
- * @param callerSessionId - 调用方会话 id。
- * @param childSessionId - 新派出的 worker id。
- * @param task - 归一化后的 task 标签。
- * @param ctx - 插件上下文。
- * @param callerSessionId - 调用方会话 id。
- * @param childSessionId - 新派出的 worker id。
- * @param task - 归一化后的 task 标签。
- * @param prompt - brief 原文。
- * @param warn - 一次性 warn（透给超阈值候选留痕）。
- * @returns {string} 推荐文案（可能为空串）。
- */
-function rememberReuseCandidate(ctx, callerSessionId, childSessionId, task, prompt, warn) {
-  if (callerSessionId === '') return ''
-  const suppressed = briefSaysNone(prompt)
-  const state = dispatchCallersState()
-  state.set(childSessionId, { callerSessionId, task, at: Date.now() })
-  if (suppressed) return ''
-  return reuseCandidateFor(ctx, callerSessionId, prompt, warn)
-}
-
-/**
- * 复用判定的**只读诊断**（离线验证 / 排障用，不参与任何判定）。
- *
- * 返回每个候选被拒在哪一步 —— 「没有 `Reuse candidate:` 行」有多种原因（台账里没有
- * 同 caller 的工人、工人已死、记账文件不存在、路径不重叠、上下文拿不到、上下文 ≥ 阈值、
- * brief 写了 `none`），只看回执分不清。这里把同一套判据跑一遍并把中间值带出来；
- * 它从不写状态、从不影响派发。
- *
- * @param ctx - 插件上下文。
- * @param callerSessionId - 调用方会话 id。
- * @param prompt - 本次 brief 原文。
- * @returns `{ callerSessionId, suppressed, paths, entries: [...], error }`
- */
-export function reuseCandidateDiagnose(ctx, callerSessionId, prompt) {
-  const out = { callerSessionId, suppressed: false, paths: [], entries: [], error: null }
-  try {
-    out.suppressed = briefSaysNone(prompt)
-    out.paths = extractBriefPaths(prompt)
-    const callers = dispatchCallersState()
-    for (const [childId, entry] of callers) {
-      const agent = liveAgentOf(ctx, childId)
-      const record = readWorklogOf(childId)
-      const items = Array.isArray(record?.items) ? record.items : []
-      const item = {
-        childId,
-        sameCaller: entry?.callerSessionId === callerSessionId,
-        alive: agent !== undefined,
-        state: agent === undefined ? '' : workerStateOf(agent),
-        worklogItems: items.length,
-        overlap: 0,
-        firstOverlap: '',
-        percent: undefined,
-        reason: '',
-      }
-      try {
-        const hits = new Set()
-        for (const old of items) {
-          const oldPath = typeof old?.path === 'string' ? old.path : ''
-          for (const newPath of out.paths) {
-            if (!reusePathsRelated(newPath, oldPath)) continue
-            hits.add(oldPath.toLowerCase())
-            if (item.firstOverlap === '') item.firstOverlap = oldPath
-          }
-        }
-        item.overlap = hits.size
-        const occupancy = childId === '' ? { skip: true, reason: 'no childId' } : contextOccupancyOf(ctx, childId)
-        item.occupancySkip = occupancy.skip
-        item.occupancyReason = occupancy.reason ?? null
-        item.percent = occupancy.percent
-        item.contextWindow = occupancy.window ?? null
-      } catch (error) {
-        item.reason = 'eval threw: ' + (error instanceof Error ? error.message : String(error))
-      }
-      if (out.suppressed) item.reason ||= 'INPUT says none'
-      else if (!item.sameCaller) item.reason ||= 'different caller'
-      else if (!item.alive) item.reason ||= 'not alive'
-      else if (item.worklogItems === 0) item.reason ||= 'no worklog record'
-      else if (item.overlap === 0) item.reason ||= 'no path overlap'
-      else if (item.occupancySkip === true) item.reason ||= 'context unknown, candidate skipped (' + String(item.occupancyReason) + ')'
-      else if (typeof item.percent === 'number' && item.percent >= REUSE_CONTEXT_MAX_PCT) item.reason ||= 'context at/over limit'
-      else item.reason ||= 'candidate'
-      out.entries.push(item)
-    }
-  } catch (error) {
-    out.error = error instanceof Error ? error.message : String(error)
-  }
-  return out
+function rememberReuseCandidate(_ctx, callerSessionId, childSessionId, task) {
+  // 批次 2（改动 13）：不再算推荐，只记台账。
+  if (callerSessionId === '') return
+  dispatchCallersState().set(childSessionId, { callerSessionId, task, at: Date.now() })
 }
 
 /**
@@ -2018,7 +2163,7 @@ function duplicateTaskMessage(claim, slug, now) {
   const seconds = Math.round(Math.max(0, now - at) / 100) / 10
   return (
     `\`task=${slug}\` 已由 worker ${id.slice(0, 8)} 在做（${seconds}s）。` +
-    `要补充要求就 \`send_to_subagent(agent_id=${id})\`；` +
+    `要补充要求就 \`blackpig_send_to_subagent(agent_id=${id})\`；` +
     '确实要另起一件不同的活，就换一个 task 标签。'
   )
 }
@@ -2137,17 +2282,18 @@ export function apply(ctx, config) {
     return picked
   })()
 
-  // ── 复用推荐：路径本身已由 `blackpig-worklog.mjs` 落盘，这里只要一张「谁派的」台账 ──
+  // ── 复用台账：路径本身已由 `blackpig-worklog.mjs` 落盘，这里只要一张「谁派的」台账 ──
   //
   // 不再订阅 `fs/observed`：那个事件只覆盖 `read` / `read_image`（约 1/3 调用），
-  // shell 读与 `grep` / `glob` 全不发 —— 于是「读过」只是下界，推荐经常点不中。
+  // shell 读与 `grep` / `glob` 全不发 —— 于是「读过」只是下界。
   // 现在路径来自记账员（profile 层监听子会话 `session/event` 的 `tool/call`），
-  // 本模块只在派活成功时记一条 `childId → { callerSessionId, task, at }`，判候选时
-  // 按 childId 去磁盘读那份记录。两个模块经 `Symbol.for('dsh-blackpig-mode:dispatch-tasks:v1')`
-  // 交换这一份只读元数据（不互相 import：一个在 preset 层、一个在 profile 层）。
+  // 本模块只在派活成功时记一条 `childId → { callerSessionId, task, at }`。两个模块经
+  // `Symbol.for('dsh-blackpig-mode:dispatch-tasks:v1')` 交换这一份只读元数据（不互相 import：
+  // 一个在 preset 层、一个在 profile 层）。
   //
-  // 总开关 `config.reuseHint: false` 只关**推荐**；记账员的落盘由它自己的 `worklog: false`
-  // 单独控制 —— 两者独立，关掉推荐不该顺手停掉记账（那是数据，以后还有用）。
+  // 批次 2（改动 13）：回执里的推荐行已删 —— 台账现在只服务 `agent/disposed` 的释放。
+  // `config.reuseHint: false` 仍只关这张台账的写入（台账只服务 `agent/disposed` 的释放）；
+  // 记账员的落盘由它自己的 `worklog: false` 单独控制 —— 两者独立。
   const reuseEnabled = config?.reuseHint !== false
 
   // ── 批二②：派活去重表的释放路径 ────────────────────────────────────────────
@@ -2161,8 +2307,23 @@ export function apply(ctx, config) {
       try {
         const id = sessionIdOfAgent(payload?.agent)
         if (id === undefined) return
+        // 改动 14：dispose 后注册表已摘掉这个 agent，但 payload.agent.session 在 detach 前仍可读。
+        // 此刻抓 contextPressure 并把最终 ctxPct 存进 worklog；读不到/percent undefined 就跳过，
+        // 绝不写 0（未知 ≠ 0），否则 query 会把已结束 worker 误报成「很空」。
+        try {
+          const occupancy = contextOccupancyOfSession(ctx, payload?.agent?.session)
+          if (occupancy?.skip !== true && typeof occupancy.percent === 'number') {
+            // 改动 14：百分比连同分母（contextWindow）与抓取时刻一起落盘 —— 只有百分比
+            // 无法复算 400/1000 还是 400/10000；窗口缺失时 recordCtxPct 只写百分比。
+            recordCtxPct(id, occupancy.percent, Date.now(), occupancy.window)
+          }
+        } catch (error) {
+          warn(
+            'capturing ctxPct at agent/disposed failed; the worklog keeps no ctx snapshot. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        }
         releaseDispatchClaimsOf(dispatchClaimsState(), id)
-        releaseDispatchPathsOf(dispatchPathsState(), id)
         releaseDispatchCallerOf(id)
       } catch (error) {
         warn(
@@ -2189,6 +2350,85 @@ export function apply(ctx, config) {
       // 取不到不是致命错误，调用方会给出可读的拒绝。
     }
     return undefined
+  }
+
+  /**
+   * 模式名册的**唯一**渲染入口（批次 2，改动 11）。
+   *
+   * `blackpig_subagent_preset({list: true})` 与 `blackpig_query({})` 都走这里 —— 两份名册
+   * 各写一遍渲染必然漂。`{list:true}` 保留为**转发**（兼容旧调用与 guard 的 `list` 粘滞
+   * 豁免判断 `exec.arguments.list === true`），实现只有这一份。
+   *
+   * @param exec - 工具执行上下文（取探针 parent / signal）。
+   * @returns `Promise<object>` 工具回执。
+   */
+  const renderRosterReceipt = async (exec) => {
+    // 1.1.0：允许当场实测（派探针、**等它跑完**再读请求头），不设超时。
+    const live = await collectLive(ctx, selfId, { capture: true, parent: exec?.agent ?? null, signal: exec?.signal, cachePath, config })
+    if (live === null) {
+      return {
+        ok: true,
+        message: 'live roster unavailable: agentPresets.acquireScope is missing',
+        degraded: ['live-roster-unavailable'],
+      }
+    }
+    const rendered = renderRows(live)
+    return {
+      ok: true,
+      message: rendered.text,
+      ...rendered.degraded.length === 0 ? {} : { degraded: rendered.degraded },
+    }
+  }
+
+  // ── 批次 2（改动 11）：`blackpig_query` 的四个模式都在同一条判定链上 ──────────
+  //
+  // 这里把「取哪一份名单 / 哪一份报告」的判定集中写一次：工具体（下面的 register）与
+  // 名册转发共用同一个函数，避免两条路径各自解释「什么算命中」。
+  //
+  // 判定顺序写死：`detail` → `search` → `near` → 空对象（模式名册）。
+  /**
+   * `blackpig_query` 的判定链（纯只读）。
+   *
+   * @param args - 工具参数。
+   * @param exec - 工具执行上下文。
+   * @returns `Promise<object>` 工具回执。
+   */
+  const queryAnswer = async (args, exec) => {
+    const sender = exec?.agent ?? null
+    const detail = typeof args?.detail === 'string' ? args.detail.trim() : ''
+    const search = typeof args?.search === 'string' ? args.search.trim() : ''
+    const nearRaw = args?.near
+    const ignored = []
+    if (detail !== '') {
+      if (search !== '') ignored.push('search')
+      if (nearRaw !== undefined) ignored.push('near')
+    } else if (search !== '') {
+      if (nearRaw !== undefined) ignored.push('near')
+    }
+    const note = ignored.length === 0 ? '' : `\n(ignored: ${ignored.join(', ')} — precedence is detail → search → near → roster)`
+    if (detail !== '') {
+      const out = await queryWorkerDetail(ctx, detail, sender, exec?.signal)
+      return { ...out, message: out.message + note }
+    }
+    if (search !== '') {
+      const out = await queryOwnSessionLog(ctx, sender, search, exec?.callId)
+      return { ...out, message: out.message + note }
+    }
+    // 判定顺序的最后两档（改动 11 写死）：`near` → 空对象（模式名册）。
+    //   · 已经完全没传 `near`（`undefined`；`null` 也算没传）⇒ 这就是「空对象」那一档，
+    //     回**模式名册**，与 `blackpig_subagent_preset({ list: true })` 同一份渲染；
+    //   · 传了但**不合法**（空串 / 相对路径 / 非字符串）⇒ 拒，回同一句拒错原文。
+    //     这两种调用（忘了给 vs 想指名册）必须分开对待，所以 `near === ''` 算「传了但不合法」。
+    if (nearRaw === undefined || nearRaw === null) {
+      const roster = await renderRosterReceipt(exec)
+      return { ...roster, message: String(roster.message ?? '') + note }
+    }
+    const near = typeof nearRaw === 'string' ? nearRaw.trim() : ''
+    if (near === '' || (near !== '*' && !/^[A-Za-z]:[\\/]|^\//.test(near))) {
+      return { ok: false, reason: 'near-required', stop: false, message: QUERY_NEAR_REQUIRED_MESSAGE }
+    }
+    const listed = await queryWorkerList(ctx, sender, near)
+    return { ok: true, message: listed.lines.join('\n') + note }
   }
 
   /** 统一失败回执：`stop:true` 表示别重试，`nextAction` 给可恢复的替代路径。 */
@@ -2264,19 +2504,8 @@ export function apply(ctx, config) {
     return catalog.rows.filter((row) => row?.mode === 'continuable')
   }
 
-  /**
-   * 把可续 worker 渲染成 ≤3 个候选（只在拒绝回执里出现，正常路径零 token）。
-   *
-   * 每行给 id / name / mode，模型可直接复制完整 id 作 reuseId。
-   *
-   * @param rows - 可续 worker 行。
-   * @returns {string[]}
-   */
-  const renderReuseCandidates = (rows) =>
-    rows.slice(0, 3).map((row) => {
-      const name = typeof row.name === 'string' && row.name !== '' ? `${row.name} = ` : ''
-      return `${name}${row.id} [${row.mode}]`
-    })
+  // 批次 2（改动 12/13）：`renderReuseCandidates()` 已删除 —— 拒绝回执不再给候选，只给数量
+  // 并指路 `blackpig_query({near})`。留着这个函数会让下一个人以为「候选还能给、只是当前关掉了」。
 
   /**
    * 派活给某个模式。
@@ -2286,7 +2515,10 @@ export function apply(ctx, config) {
    * @returns 回执对象。
    */
   const delegate = async (args, exec) => {
-    const presetId = typeof args?.preset === 'string' ? args.preset.trim() : ''
+    // 改动 9：presetIdRaw 是模型实际传入的串，专供面向模型的回执；
+    // presetId 在通过必填检查后会被解析成真实 id，之后所有内部逻辑只用真实 id。
+    const presetIdRaw = typeof args?.preset === 'string' ? args.preset.trim() : ''
+    let presetId = presetIdRaw
 
     // ── 批次三①：`task: <slug> CLOSE` —— 显式关账，**不派活** ─────────────────
     // 位置：`delegate()` 里**最早**的一步，在 preset / brief 三段 / duplicate-task 之前。
@@ -2322,7 +2554,7 @@ export function apply(ctx, config) {
           message:
             `已关闭 ${closeSlug}（closedBy=explicit）。` +
             ` 它不再出现在未闭合清单里。\`dispatched: false\` —— 没有派任何 worker。` +
-            (removed.childId === '' ? '' : ` 原 worker ${removed.childId} 不受影响：它若还在跑，你可以继续用 \`send_to_subagent\` 追问。`),
+            (removed.childId === '' ? '' : ` 原 worker ${removed.childId} 不受影响：它若还在跑，你可以继续用 \`blackpig_send_to_subagent\` 追问。`),
           evidence: { broken: null, presetId: null, childSessionId: null, level: null },
         }
       }
@@ -2331,17 +2563,34 @@ export function apply(ctx, config) {
     // ★ 必填：把「忘传」从静默降级变成可见失败。
     if (presetId === '') {
       const known = await knownIds()
-      return failure('preset-required', 'A `preset` id is required. Call with `list: true` to see the available ids.', {
+      // 2026-12-01：subagent_preset 的 list 入口已删，preset-required 改为指向 blackpig_query。
+      return failure('preset-required', 'A `preset` id is required. Call `blackpig_query` with no arguments to see the mode roster.', {
         stop: true,
         // 2026-11-07 修（R9，#5）：读失败必须与「真空名册」给出不同回执。
+        // 2026-12-01（改动 10）：错误回执不列预设名 —— 名册只能从 blackpig_query 读，
+        // 否则模型会拿错误回执里的列表去猜 id，绕过名册的能力区间。
         nextAction: known.ok
-          ? (known.ids.length === 0 ? 'no mode is available; report to the user' : `choose one of: ${known.ids.join(', ')}`)
+          ? (known.ids.length === 0 ? 'no mode is available; report to the user' : 'call blackpig_query with no arguments to see the mode roster')
           : `the agent-preset registry could not be read (${known.error}); this is a registry read failure, NOT "no mode is available" — report it to the user`,
         degraded: known.ok
           ? (known.ids.length === 0 ? ['no-usable-mode'] : undefined)
           : ['registry-unreadable'],
       })
     }
+
+    // 改动 9：短码 → 真实 id。必须在两道 self-preset 闸之前、且只解析一次。
+    // 解析失败时明确区分「这个 mode-xxxxxxxx 不存在」与笼统的 unknown-preset。
+    const presetResolution = await resolvePresetRef(presetIdRaw)
+    if (presetResolution.ok !== true) {
+      return failure(presetResolution.code, presetResolution.message, {
+        stop: false,
+        presetId: presetIdRaw,
+        nextAction: 'call blackpig_query with no arguments to get the current roster; pass its mode-xxxxxxxx label as `preset`',
+        degraded: [presetResolution.code],
+      })
+    }
+    const resolvedPresetId = presetResolution.id
+    presetId = resolvedPresetId
 
     const prompt = typeof args?.prompt === 'string' ? args.prompt : ''
     if (prompt.trim() === '') {
@@ -2396,14 +2645,13 @@ export function apply(ctx, config) {
       const hasReuse = reuseId !== ''
       const hasFresh = fresh
 
-      // 两者都不传 → 硬拒；只在此刻回 ≤3 个候选（正常路径零 token）。
+      // 两者都不传 → 硬拒。批次 2（改动 12）：**不再给候选 id / name / mode**，只给数量
+      // 并指路 `blackpig_query({near})` —— 回执里塞完整 id 会跳过「想一想哪个 worker 干过这件事」。
       if (!hasReuse && !hasFresh) {
         return failure(
           'reusable-worker-exists',
-          `${reusable.length} reusable worker(s) exist in this conversation. Choose explicitly: pass ` +
-            '`reuseId` (full childSessionId or unique prefix) to cold-resume one, or `fresh: true` to start a new worker. ' +
-            'Candidates (copy a full id into reuseId): ' + renderReuseCandidates(reusable).join(', ') + '. ' +
-            'No choice was made, so nothing was dispatched.',
+          `${reusable.length} reusable worker(s) exist. Think about which one, if any, did related work. ` +
+            'If you do not remember, call blackpig_query with near:"<path>". Pass reuseId or fresh.',
           { stop: true, degraded: ['reuse-choice-required'] },
         )
       }
@@ -2451,7 +2699,7 @@ export function apply(ctx, config) {
         }
 
         // ── 批二③：`reuseId` 的模式必须与本次 `preset` 一致 ──────────────────
-        // 复用**不能改模式**：`send_to_subagent` 只在既有 worker 里加一轮，它的 preset
+        // 复用**不能改模式**：`blackpig_send_to_subagent` 只在既有 worker 里加一轮，它的 preset
         // 是会话头里冻住的。模式不符时悄悄按旧模式跑，是「看起来派给了 B、其实还是 A」。
         // 取不到 worker 的模式 → **跳过校验并 warn**（宁可漏拦，不可误拒）。
         try {
@@ -2463,17 +2711,21 @@ export function apply(ctx, config) {
                 'skipping the reuse-mode check for this call',
             )
           } else if (workerMode !== presetId) {
+            // 改动 9：回执两侧都只暴露短码。workerMode 是读回来的真实 id；
+            // 调用方即使传真实 id（向后兼容），也映射成同一个短码，不把真名打回模型。
+            const requestedModeLabel = presetIdRaw.startsWith('mode-') ? presetIdRaw : shortCode(presetId)
+            const workerModeLabel = shortCode(workerMode)
             return failure(
               'reuse-mode-mismatch',
-              `worker ${resolved.id} 的模式是 ${workerMode}，你传的是 ${presetId}。` +
-                '`send_to_subagent` 不能改模式：要么 reuseId 指向 ' +
-                `${workerMode} 的 worker，要么 \`fresh:true\` 新开一个 ${presetId}。`,
+              `worker ${resolved.id} 的模式是 ${workerModeLabel}，你传的是 ${requestedModeLabel}。` +
+                '`blackpig_send_to_subagent` 不能改模式：要么 reuseId 指向 ' +
+                `${workerModeLabel} 的 worker，要么 \`fresh:true\` 新开一个 ${requestedModeLabel}。`,
               {
                 stop: false,
-                presetId,
+                presetId: presetIdRaw,
                 nextAction:
-                  `二选一：① 把 reuseId 指向 ${workerMode} 模式的 worker；` +
-                  `② 传 \`fresh: true\` 新开一个 ${presetId} 的 worker（不要同时传 reuseId）。`,
+                  `二选一：① 把 reuseId 指向 ${workerModeLabel} 模式的 worker；` +
+                  `② 传 \`fresh: true\` 新开一个 ${requestedModeLabel} 的 worker（不要同时传 reuseId）。`,
                 degraded: ['reuse-mode-mismatch'],
               },
             )
@@ -2511,7 +2763,7 @@ export function apply(ctx, config) {
             message:
               `Reused existing ${presetId} worker ${resolved.id} (cold resume; no new worker started). ` +
               `The brief was delivered to its next turn; messageId=${sent.messageId}. ` +
-              'Continue with `send_to_subagent` using this childSessionId.',
+              'Continue with `blackpig_send_to_subagent` using this childSessionId.',
             evidence: { broken: null, presetId, childSessionId: resolved.id, level: 'resumed' },
           }
         } catch (error) {
@@ -2556,11 +2808,12 @@ export function apply(ctx, config) {
     // 兜底：如果调用方确实是子会话，这里只**读一次**深度用于日志/回执（不拦），
     // 便于排查「为什么被拒」时能对上号。
 
-    if (presetId === selfId) {
+    // 改动 9：闸①比较的是已解析的真实 id（resolvedPresetId），不是模型传入的短码串。
+    if (resolvedPresetId === selfId) {
       return failure(
         'self-preset',
-        `"${presetId}" is this mode itself. Dispatching to it would create a sub-coordinator that cannot dispatch.`,
-        { stop: true, presetId },
+        `"${presetIdRaw}" is this mode itself. Dispatching to it would create a sub-coordinator that cannot dispatch.`,
+        { stop: true, presetId: presetIdRaw },
       )
     }
 
@@ -2598,7 +2851,7 @@ export function apply(ctx, config) {
             stop: false,
             presetId,
             nextAction:
-              `要给同一个工人补要求就用 \`send_to_subagent(agent_id=${existing.childSessionId})\`；` +
+              `要给同一个工人补要求就用 \`blackpig_send_to_subagent(agent_id=${existing.childSessionId})\`；` +
               '确实要另起一件不同的活，就换一个 `task` 标签。',
             degraded: ['dispatch-deduped'],
           })
@@ -2664,26 +2917,15 @@ export function apply(ctx, config) {
           )
         }
       }
-      // ── 派发路径重叠提醒 + 复用推荐（都只提醒/推荐、绝不拦截）──────────────
-      // 放在**成功之后**：先登记、再回执。异常一律 catch → 本次派发照常成功。
-      // 顺序固定：`Overlap:` 在前（「这块有人碰过」可能已死），`Reuse candidate:` 在后
-      // （「这个还活着、真的碰过」更具体、更 actionable）。
-      let overlapLine = ''
-      try {
-        overlapLine = rememberDispatchPaths(ctx, callerSessionId, childSessionId, taskSlug, prompt, resolveDispatchTtl(config))
-      } catch (error) {
-        warn(
-          'the dispatch-path overlap check threw; skipping the reminder for this dispatch. ' +
-            'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
-        )
-      }
-      let reuseLine = ''
+      // ── 派发台账（只记账，回执不再加任何推荐行）─────────────────────────────
+      // 批次 2（改动 13）：`Overlap:` 行与 `Reuse candidate:` 行已删除；这里只留台账写入
+      // （`DISPATCH_CALLERS_KEY`，`agent/disposed` 时要释放），异常一律 catch，不影响派发。
       if (reuseEnabled) {
         try {
-          reuseLine = rememberReuseCandidate(ctx, callerSessionId, childSessionId, taskSlug, prompt, warn)
+          rememberReuseCandidate(ctx, callerSessionId, childSessionId, taskSlug)
         } catch (error) {
           warn(
-            'the reuse-candidate check threw; skipping the hint for this dispatch. ' +
+            'recording the dispatch caller entry threw; the dispatch itself succeeded. ' +
               'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
           )
         }
@@ -2691,8 +2933,8 @@ export function apply(ctx, config) {
       // ── 批次三②③：落账（隐式关旧记录）+ 列未闭合清单 ────────────────────────
       // 顺序固定：**先落新记录，再算清单**，并且把刚派出的 slug 排除掉 —— 否则这一次
       // 的派活会以「自己也欠着账」的形式出现在自己的回执里（噪声，不是欠账）。
-      // 落账放在 Overlap / Reuse 之后：那两行可能抛错，而记账必须无论如何都执行到；
-      // 三者各自 try，互不影响，也都不影响这次派发成功这件事。
+      // 落账放在台账写入之后：台账可能抛错，而记账必须无论如何都执行到；
+      // 两段各自 try，互不影响，也都不影响这次派发成功这件事。
       let unclosed = ''
       if (callerSessionId !== '') {
         try {
@@ -2704,7 +2946,8 @@ export function apply(ctx, config) {
           )
         }
         try {
-          unclosed = unclosedBlock(callerSessionId, { ctx, now: Date.now(), excludeTask: taskSlug })
+          // 批次 1（改动 23 / A-1）：传 warn，否则台账读失败时连一行日志都不会有。
+          unclosed = unclosedBlock(callerSessionId, { ctx, now: Date.now(), excludeTask: taskSlug, warn })
         } catch (error) {
           warn(
             'rendering the unclosed-task list threw; the dispatch itself succeeded. ' +
@@ -2718,14 +2961,11 @@ export function apply(ctx, config) {
         childSessionId,
         message:
           `Started a "${presetId}" worker: ${childSessionId}. ` +
-          'Record that id now (into `todo_write`): `send_to_subagent` takes it as `agent_id`, and also accepts this worker\'s agent name or an unambiguous id prefix. ' +
-          'It is a continuable subagent in this tree, not a teammate: `list_agents` lists it as a row named by ' +
-          'its path from the root, and a `running` row means it is working now. Tell the user ' +
+          'Record that id now (into `todo_write`): `blackpig_send_to_subagent` takes it as `agent_id`, and also accepts this worker\'s agent name or an unambiguous id prefix. ' +
+          'It is a continuable subagent in this tree, not a member of a team: `blackpig_query` with no arguments shows this tree, and a `running` row means it is working now. Tell the user ' +
           'what you dispatched, ' +
           'then either end your turn (its completion notice will wake you) or do independent work ' +
           'that writes different files (a peer write to a file another worker holds is rejected).' +
-          (overlapLine === '' ? '' : ' ' + overlapLine) +
-          (reuseLine === '' ? '' : ' ' + reuseLine) +
           // 未闭合清单**只有真的有**才追加；正常态逐字节与改动前一致（零输出）。
           (unclosed === '' ? '' : '\n' + unclosed),
         evidence: {
@@ -2781,6 +3021,71 @@ export function apply(ctx, config) {
   }
 
   /**
+   * 改动 9：把模型传入的 `preset` 引用解析为真实 preset id。
+   *
+   * · `mode-xxxxxxxx` → 在**注册表全部已知 preset** 里按短码匹配（包含自己；
+   *   不能用 knownIds()，它排除自己，会让 self-preset 闸永远收不到自己的短码）。
+   * · 其他串 → 原样返回，向后兼容真实 id。
+   * · 短码不存在/格式不对/注册表读失败 → 返回带明确 code/message 的失败对象，
+   *   由 delegate 在 self 闸之前直接回执，不落到笼统的 unknown-preset。
+   *
+   * @param ref - 模型传入的 preset 串（已 trim）。
+   * @returns `Promise<{ok:true,id:string}|{ok:false,code:string,message:string}>`。
+   */
+  const resolvePresetRef = async (ref) => {
+    const raw = typeof ref === 'string' ? ref.trim() : ''
+    // 向后兼容：非 mode- 前缀一律当作真实 id，原样返回。
+    if (!raw.startsWith('mode-')) return { ok: true, id: raw }
+
+    const code = raw.slice('mode-'.length)
+    if (!/^[0-9a-f]{8}$/.test(code)) {
+      return {
+        ok: false,
+        code: 'unknown-mode-short-code',
+        message: `The mode identifier "${raw}" is not a valid mode-xxxxxxxx label (expected mode- plus 8 lowercase hex characters). Call blackpig_query with no arguments to get the current roster.`,
+      }
+    }
+
+    const registry = serviceOf('agentPresets')
+    if (registry === undefined || typeof registry.list !== 'function') {
+      return {
+        ok: false,
+        code: 'registry-unavailable',
+        message: `The agent-preset registry is unavailable, so the mode identifier "${raw}" cannot be resolved.`,
+      }
+    }
+    const listed = await safeList(registry)
+    if (!listed.ok) {
+      return {
+        ok: false,
+        code: 'registry-unreadable',
+        message: `The agent-preset registry could not be read, so the mode identifier "${raw}" cannot be checked. This is a registry read failure, not proof that the mode does not exist: ${listed.error}`,
+      }
+    }
+
+    const hits = listed.rows
+      .filter((row) => row !== null && typeof row === 'object')
+      .filter((row) => typeof row.id === 'string' && row.id !== '' && shortCodeOf(row.id) === code)
+      .map((row) => row.id)
+    if (hits.length === 0) {
+      return {
+        ok: false,
+        code: 'unknown-mode-short-code',
+        message: `The mode identifier "${raw}" does not exist in the current roster. Call blackpig_query with no arguments to get the current roster; the mode-xxxxxxxx label there is the value to pass as preset.`,
+      }
+    }
+    if (hits.length > 1) {
+      // 1/2^32 概率的碰撞：不静默合并，也不猜一个。
+      return {
+        ok: false,
+        code: 'ambiguous-mode-short-code',
+        message: `The mode identifier "${raw}" matches more than one installed preset. Pass the real preset id instead.`,
+      }
+    }
+    return { ok: true, id: hits[0] }
+  }
+
+  /**
    * 「这个 preset 能不能用」的统一前置 —— `delegate` 唯一的存在性/可用性闸。
    *
    * ⚠️ 2026-11-02 新增（第二轮复核抓到的 P2-2）：原来 `delegate()` 把 self → registry
@@ -2792,7 +3097,10 @@ export function apply(ctx, config) {
    * @returns `undefined`（可用）或一个结构化 failure（`{ ok:false, ... }`）。
    */
   const presetUnusable = async (presetId) => {
-    if (presetId === selfId) {
+    // 改动 9：进入本函数的 presetId 已由 resolvePresetRef() 解析成真实 id；
+    // 闸②再显式命名一次，确保比较的是真实 id 而不是 model-visible 短码串。
+    const resolvedPresetId = presetId
+    if (resolvedPresetId === selfId) {
       return failure(
         'self-preset',
         `"${presetId}" is this mode itself; delegate from a parent or use a different mode.`,
@@ -2839,14 +3147,15 @@ export function apply(ctx, config) {
       )
     }
     return failure(
-      'unknown-preset',
-      `Unknown agent preset "${presetId}".`,
-      {
-        stop: false,
-        nextAction: known.length === 0 ? 'no usable mode; report to the user' : `choose one of: ${known.join(', ')}`,
-        presetId,
-      },
-    )
+        'unknown-preset',
+        `Unknown agent preset "${presetId}".`,
+        {
+          stop: false,
+          // 2026-12-01（改动 10）：同 preset-required，不把全部可用名字塞进错误回执。
+          nextAction: known.length === 0 ? 'no usable mode; report to the user' : 'call blackpig_query with no arguments to see the mode roster',
+          presetId,
+        },
+      )
   }
 
   try {
@@ -2855,9 +3164,9 @@ export function apply(ctx, config) {
       description:
         'Delegate a task to a worker running under one specific installed agent mode (preset). ' +
         '`preset` is REQUIRED — there is no default, because the wrong default silently wastes a ' +
-        'whole run. Call `list: true` first; pick by capability ranges, not mode name. An installed mode missing from the roster can still be dispatched if you know its id. ' +
-        'When reusable workers already exist in this conversation you MUST choose explicitly: pass `reuseId` (a childSessionId from the roster or a prior receipt) to cold-resume one, or `fresh: true` to start a new worker; otherwise the call is refused with `reusable-worker-exists` and up to 3 candidates. When no reusable worker exists, neither is needed. ' +
-        'Briefs must be structured, because the worker sees nothing of this conversation: `TASK:` what to do, `INPUT:` which files to read (absolute paths), `OUT:` what to return (say `RESULT / EVIDENCE / FILES`, and that EVIDENCE needs `path:line` or byte counts). OUT must state the evidence form required back: path:line, byte counts, or exact counts. A brief missing any of the three is refused with `brief-not-structured`. ' +
+        'whole run. The mode roster belongs to `blackpig_query` (call it with no arguments): the numbered tool ranges are what tell you a mode\'s capability, and the `mode-xxxxxxxx` label is the value to pass as `preset`. ' +
+        'When reusable workers already exist in this conversation you MUST choose explicitly: pass `reuseId` (a childSessionId from the roster or a prior receipt) to cold-resume one, or `fresh: true` to start a new worker; otherwise the call is refused with `reusable-worker-exists`. That refusal only tells you how many reusable workers exist — it does NOT list them, so pass `reuseId` only when you actually know the id; if you do not, call `blackpig_query` with `near: "<path>"` yourself to see who worked there before choosing. When no reusable worker exists, neither is needed. ' +
+        'Briefs must be structured, because the worker sees nothing of this conversation: `TASK:` what to do, `INPUT:` which files to read (absolute paths), `OUT:` what to return (say `RESULT / EVIDENCE / FILES`, and that EVIDENCE needs `path:line` or byte counts). A brief missing any of the three is refused with `brief-not-structured`. ' +
         '`task` is a stable slug for this one job: reusing the same tag while a worker is still on it is refused with `duplicate-task` (send that worker a follow-up instead, or pick a different tag). ' +
         // 批次三：任务台账的两条关闭路径 —— 模型必须知道「结算 ≠ 确认完成」，否则清单只会越来越长。
         'Every successful dispatch is recorded in a task ledger, and the receipt ends with `UNCLOSED:` lines for jobs dispatched earlier that nobody has confirmed done — a worker settling is NOT confirmation (it can finish with zero output). Close one only two ways: dispatch the same `task` slug again (the old entry is replaced), or pass `task: <slug> CLOSE` (drop it on purpose). A CLOSE call dispatches nothing and needs neither `preset` nor a structured brief. Entries never expire on their own, so an uncleared `UNCLOSED:` line means the job is still owed. ' +
@@ -2870,17 +3179,17 @@ export function apply(ctx, config) {
         properties: {
           preset: {
             type: 'string',
-            description: 'Exact agent-preset id from the roster. Required. Call with `list: true` if you do not know the ids.',
+            description: 'A `mode-xxxxxxxx` entry copied verbatim from the roster (prefix included). Required. If you do not know it, call `blackpig_query({})` first — do not guess.',
           },
           prompt: {
             type: 'string',
             description:
               'The complete, self-contained task, labelled `TASK:` / `INPUT:` / `OUT:`. ' +
               'The worker runs under a DIFFERENT mode and cannot see this conversation. ' +
-              'Absolute paths, one per line. When two or more workers will touch the same code, dispatch one inventory worker first and pass its notes file (paths + line ranges) here instead of re-listing source dirs. ' +
-              'Absolute paths, one per line — only the directories or files you are CERTAIN this task will work in. ' +
-              'If the task is exploratory or its scope is a broad area, write `none` (reuse hints are suppressed for this dispatch — that is expected). ' +
-              'Do NOT write a generic parent directory (drive root, home dir, the whole workspace) to fill the field: that reads as "I don\'t know" and produces false reuse hints.',
+              'Absolute paths, one per line. When two or more workers will touch the same code, dispatch one inventory worker first and pass its notes file (paths + line ranges) here instead of re-listing source dirs.',
+              // 批次 1 改动 16：删掉了这里逐字重复的 3 行样板（原 461 B：路径样板 / `none` / 不要写泛化父目录）——
+              // `INPUT:` 的口径已在上一句与工具描述里说清，重复一遍只占字节。
+              // 保留此句 inventory worker 纪律：只有 prompt 侧有它。
           },
           description: {
             type: 'string',
@@ -2894,13 +3203,7 @@ export function apply(ctx, config) {
               '关掉一条未闭合记录：写成 `<slug> CLOSE`（例：`t-fix-parser CLOSE`）—— 该调用不派活，' +
               '也不需要 `preset` / 结构化 brief；或在 brief 里写一行 `task: <slug> CLOSE`。',
           },
-          list: {
-            // `list` 是纯 boolean：`{ all: true }` 分支已于 2026-11-14 移除（只服务旧基准流程，且绕过 hidden 过滤）。
-            type: 'boolean',
-            description:
-              '`true` returns the roster — a global numbered tool index plus per-mode tool-number ranges, ' +
-              'and the installed skills. This branch needs neither `preset` nor `task`.',
-          },
+          // 2026-12-01：删除 blackpig_subagent_preset 的 list 兼容参数；模式名册唯一入口是 blackpig_query({})。
           reuseId: {
             type: 'string',
             description:
@@ -2922,30 +3225,67 @@ export function apply(ctx, config) {
       },
       isConcurrencySafe: () => true,
       async execute(args, exec) {
-        if (args?.list === true) {
-          // 1.1.0：`list: true` 允许当场实测（派探针、**等它跑完**再读请求头），不设超时。
-          const live = await collectLive(ctx, selfId, { capture: true, parent: exec?.agent ?? null, signal: exec?.signal, cachePath, config })
-          if (live === null) {
-            return {
-              ok: true,
-              message: 'live roster unavailable: agentPresets.acquireScope is missing',
-              degraded: ['live-roster-unavailable'],
-            }
-          }
-          const rendered = renderRows(live)
-          return {
-            ok: true,
-            message: rendered.text,
-            ...rendered.degraded.length === 0 ? {} : { degraded: rendered.degraded },
-          }
-        }
-
-        // `list: { all: true }` 分支已整体移除；需要模式清单直接 `list: true`（Schema 只接受 boolean）。
-
+        // 2026-12-01：list 参数及其只读转发分支已删除，dispatch 直接交给 delegate。
         return delegate(args, exec)
       },
     })
   } catch (error) {
     warn(`registering "${TOOL_NAME}" failed: ${error instanceof Error ? error.message : String(error)} — cross-mode dispatching is unavailable`)
+  }
+
+  // ── 批次 2（改动 11）：注册纯只读的 `blackpig_query` ───────────────────────
+  try {
+    ctx.tools.register({
+      name: QUERY_TOOL_NAME,
+      description:
+        // 批三（改动 11 配套）：描述只写「什么时候用哪个模式」（选择判据），字段格式交给参数描述。
+        // 2026-12-01：原 never writes 不实——无参名册会 capture 探针并写 tools 缓存，据实描述该唯一副作用。
+        'Information look-up for this Black Pig session: it never dispatches tasks, messages, or interrupts, and it does not change agent or task state. ' +
+        'What you get depends only on which argument you pass → decide which question you are asking first: ' +
+        '`no arguments` → the MODE ROSTER (which installed mode holds which tools); use it before dispatching when you do not know which mode can do the job. ' +
+        '`near: <absolute path>` → the WORKERS whose recorded work touched that path; before a dispatch when someone may already have worked there, or after a `reusable-worker-exists` refusal when you cannot remember who did what. ' +
+        // 2026-12-01：near:* 实际过滤 ctx >= 65% 的 worker，不再声称 FULL worker list。
+        '`near: *` → the list of workers with ctx < 65% and no path detail; only when you genuinely do not know where to look. ' +
+        // 2026-12-01：detail 超过 64 KB 会截断为头 32 KB + 尾 4 KB，不再声称 full。
+        '`detail: <id>` → that worker\'s LAST report, truncated above 64 KB (keeps the first 32 KB and last 4 KB, with a `[truncated: ...]` marker in between), plus its context usage; when a worker settled but you did not see the report or do not trust it — never re-dispatch just to re-read one. ' +
+        '`search: <keyword>` → text hits in YOUR OWN past conversation; when you need what the user or a worker said earlier, not for reading files. ' +
+        'Precedence when several are given: detail → search → near → roster (the ignored ones are named in the receipt). ' +
+        // 2026-12-01：no-arg 名册是唯一会碰盘的模式（实测工具面 + 写缓存），收尾句据实修正。
+        'The no-argument roster is the only mode that touches disk: it probes the tool surface once (`capture: true`) and writes the tools cache; every other mode only reads and reports.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          near: {
+            type: 'string',
+            description:
+              // 2026-12-01：实际是双向前缀匹配；文件会命中记录其父目录的 worker，且 "*" 同样过滤 ctx >= 65%。
+              'An absolute path this job will touch; bidirectional prefix matching means a file path also matches workers that recorded its parent directory. "*" lists workers with ctx < 65% and no path detail. Required unless you pass `detail` or `search`.',
+          },
+          detail: {
+            type: 'string',
+            description:
+              // 2026-12-01：id8 前缀解析只查直接子会话目录；孙代理必须给完整 childSessionId。
+              'Address a worker by full childSessionId. Only for a DIRECT child, an id8 or unambiguous prefix also resolves; grandchildren require the full childSessionId — prefix/id8 resolution searches only the direct-child session directory. Returns its last assistant message plus ctx.',
+          },
+          search: {
+            type: 'string',
+            description:
+              'A keyword to full-text search in your own conversation history (seq / type / time / snippet, at most 10 hits).',
+          },
+        },
+        required: [],
+      },
+      output: {
+        schema: OUTPUT_SCHEMA,
+        render: (renderArgs, renderValue) => render(renderArgs, renderValue),
+      },
+      isConcurrencySafe: () => true,
+      async execute(args, exec) {
+        return queryAnswer(args, exec)
+      },
+    })
+  } catch (error) {
+    warn(`registering "${QUERY_TOOL_NAME}" failed: ${error instanceof Error ? error.message : String(error)} — the read-only look-up is unavailable`)
   }
 }

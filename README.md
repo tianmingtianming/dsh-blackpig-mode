@@ -1,5 +1,7 @@
 # 黑猪模式（Black Pig Mode）— DSH agent preset
 
+本卡最近全文复核：2026-12-01
+
 > **本插件只作用于 `blackpigmodel`。** 用其它模式（DSH 内置的 `minimal` / `standard`，或别的部署自己的 preset）派出的代理，**不受本插件任何约束** —— 本包不改别人模式的语义。
 
 一个 DeepSeek Harness（DSH）的 agent preset：**规划者不持有任何动手工具**。它读不到文件内容、跑不了命令、搜不了网页、抓不了网页，只能拆任务、派活、核对交付、汇总结论。所有实际的读写、命令、搜索都交给子代理去做。
@@ -20,7 +22,7 @@
 
 做完发现一个人生的真谛：**人生的上下文只有这么长，一定要用大部分时间去做自己愿意做的事。**
 
-技术上怎么落到这套代码上：读文件会吃掉上下文，所以把「读」这件事交给 helper——主对话的 `read` 与 `grep` 一起从工具面上摘掉（留 `grep` 等于留半个 `read`，纪律不成立），只保留只读验证工具：`file_info`（查类型 / 存在性 / 字节数；`list: true` 列目录条目名）与 `read_image`（看图）；后台任务三件套 `job_list` / `job_output` / `job_kill` 已于 v1.0.10（2026-11-22）一并从保留集摘除，大脑不再能查看后台任务原始输出。这个取舍是有意识的：**代价是规划者看不到文件内容**，想知道里面写了什么，只能靠 brief 再派一个人去看，并要求带回行号和原文；**换来的是上下文不被文件内容吃掉**，主对话只承载结论和判断。所以 brief 必须自包含，验证必须换人做，汇报必须带证据——这三条不是风格要求，是这个交换成立的前提。
+技术上怎么落到这套代码上：读文件会吃掉上下文，所以把「读」这件事交给 helper——主对话的 `read` 与 `grep` 一起从工具面上摘掉（留 `grep` 等于留半个 `read`，纪律不成立），只保留只读验证工具：`blackpig_file_info`（查类型 / 存在性 / 字节数；`list: true` 列目录条目名）与 `read_image`（看图）；后台任务三件套 `job_list` / `job_output` / `job_kill` 已于 v1.0.10（2026-11-22）一并从保留集摘除，大脑不再能查看后台任务原始输出。这个取舍是有意识的：**代价是规划者看不到文件内容**，想知道里面写了什么，只能靠 brief 再派一个人去看，并要求带回行号和原文；**换来的是上下文不被文件内容吃掉**，主对话只承载结论和判断。所以 brief 必须自包含，验证必须换人做，汇报必须带证据——这三条不是风格要求，是这个交换成立的前提。 〔2026-12-01 改·文字〕
 
 发出来只是为了让朋友们装起来方便——不是产品，没有客服，也没有维护承诺。代码里会有粗糙的地方，取舍也带着明显的个人偏好。**能用，但别当作品看。**
 
@@ -36,16 +38,16 @@
 
 | 设计 | 做法 | 约束住的是什么 |
 | --- | --- | --- |
-| 规划者无读取工具 | `guard-v10.mjs` 在大脑自己的 agent scope 上装 `tools.restrict()` + `tools.guard()`，`DEFAULT_KEEP` 共 **21** 个名字，其中 `subagent` / `subagent_fork` 被 `extraDeny` 一票否决（它们留在默认表里只是「撤销 extraDeny 即可恢复」的配置回滚位，**不参与可用计数**），经 `extraDeny` 后**实际可用 19 个**，分七类：核实 1 个（`file_info`：类型/存在性/字节数；`list: true` 列目录条目名）；看图 1 个（`read_image`）；派活 3 个（`subagent_preset`、`send_to_subagent`、`stop_subagent`）；团队协作 7 个（`send_message`、`list_agents`、`interrupt_agent`、`team_task_create` / `list` / `get` / `update`；`spawn_teammate` / `wait_agent` 已于 2026-11-24 从保留集删除——后者只等自己收件箱的输入、无 target、不能替代完成通知）；长期目标 3 个（`create_goal` / `get_goal` / `update_goal`）；交互与自我管理 3 个（`todo_write`、`present`、`ask_user_question`）；计划模式条件注册 1 个（`exit_plan_mode`）；**1+1+3+7+3+3+1 = 19** | 强制出信息压缩边界：过程数据进不了主对话 |
+| 规划者无读取工具 | `guard-v10.mjs` 在大脑自己的 agent scope 上装 `tools.restrict()` + `tools.guard()`，`DEFAULT_KEEP` **实测 22 个名字**（2026-12-01，`guard-v10.mjs:215-377`）：`read_image`、`blackpig_file_info`、`blackpig_send_to_subagent`、`blackpig_stop_subagent`、`subagent`、`subagent_fork`、`blackpig_subagent_preset`、`blackpig_query`、`send_message`、`list_agents`、`interrupt_agent`、`team_task_create`、`team_task_list`、`team_task_get`、`team_task_update`、`ask_user_question`、`todo_write`、`present`、`exit_plan_mode`、`create_goal`、`get_goal`、`update_goal`。其中 `subagent` / `subagent_fork` 被 `extraDeny` 一票否决，**扣后 20 个**；常规团队开、未进入计划模式时 `exit_plan_mode` 未注册，**实际可见 19 个**；团队关再少 `send_message` / `list_agents` / `interrupt_agent` 3 个及 `team_task_*` 4 个，**实际可见 12 个**。`spawn_teammate` / `wait_agent` 均不在表内。这个取舍强制出信息压缩边界：过程数据进不了主对话 〔2026-12-01 改·事实〕 |
 | brief 必须自包含 | 队友看不到主对话，只看得到 brief。人格与工具描述都要求「点名文件路径、行号、具体改什么」，禁止「按你刚才的发现去修」 | 派活必须先把信息压成一份可执行的说明书 |
-| 验证必须独立 | 主对话只剩 `file_info` / `read_image`：`file_info` 列有哪些名字（`list: true`）并验大小与存在性、`read_image` 看图；`job_output` 自 v1.0.10（2026-11-22）起已不在保留集；三者全都证明不了「文件里写了什么」。要问内容，只能再派一个人去看 | 自己验自己会互相印证错误；独立验证要求换人 |
+| 验证必须独立 | 主对话只剩 `blackpig_file_info` / `read_image`：`blackpig_file_info` 列有哪些名字（`list: true`）并验大小与存在性、`read_image` 看图；`job_output` 自 v1.0.10（2026-11-22）起已不在保留集；三者全都证明不了「文件里写了什么」。要问内容，只能再派一个人去看 | 自己验自己会互相印证错误；独立验证要求换人 |
 | 汇报必须带证据 | 大脑在派活的 brief 里要求回报四段：结论 / 依据（路径+行号、命令+输出、SHA256 或计数）/ 范围与限制 / 不确定。缺依据的结论，主对话不得转述为事实 | 防止把推测升级成事实汇报给用户 |
 
-派活只有一个入口：`subagent_preset`（由 `blackpig-roster.mjs` 注册），`preset` 参数必填，无默认值。当本会话已有可续（`continuable`）worker 时，还必须显式二选一：`reuseId`（冷恢复既有 worker，不新建）或 `fresh: true`（明确新开）；都不传会被拒并回 ≤3 个候选（候选只在被拒时出现，正常路径零新增 token）。没有可续 worker 时无需传这两个参数。`subagent` / `subagent_fork` 在主对话上被 `extraDeny` 摘掉——因为前者会固定回落到 `agentPreset: "standard"`，后者压根不支持选模式，两条旧路径都会让活派错人且**不报错**。
+派活只有一个入口：`blackpig_subagent_preset`（由 `blackpig-roster.mjs` 注册），`preset` 参数必填，无默认值。当本会话已有可续（`continuable`）worker 时，还必须显式二选一：`reuseId`（冷恢复既有 worker，不新建）或 `fresh: true`（明确新开）；都不传会被拒并提示用 `blackpig_query({near:"<path>"})` 自己查名单（回执里不再给候选、也不再列 id —— 2026-11-30 起）。没有可续 worker 时无需传这两个参数。`subagent` / `subagent_fork` 在主对话上被 `extraDeny` 摘掉——因为前者会固定回落到 `agentPreset: "standard"`，后者压根不支持选模式，两条旧路径都会让活派错人且**不报错**。
 
 锚点提醒模块的 L2/L3/L3+ 每轮/周期机器注入已于 2026-11-24 下架（`blackpig-anchor.mjs` 删除），复用纪律改由上面的工具侧硬判据强制；L1 静态人格句 `**Reuse by default.**` 保留。
 
-另一条路是 Agent Teams 的 `spawn_teammate`（只有你的工具表里真有它，才说明团队插件开着）。它和 `subagent_preset` 的区别要说清：**`spawn_teammate` 没有 `preset` 参数**，队友永远继承父会话自己的模式，你没法把它指到别的模式；**但它拿得到该 preset 的完整工具面，确实能干活**（结构性例外：guard 摘掉 `spawn_teammate`、subtalk 摘掉 `stop_subagent`，见下），不是二传手。所以分工是：活需要「某个特定模式」→ `subagent_preset`；活需要「多轮协作、中途纠偏、两个帮手要对表」→ 队友。
+`spawn_teammate` 已于 2026-11-24 从 guard 的三张表与队友摘除分支一起删除（rc.2 上游也不再提供），现行**没有第二条派活路**；所有派活统一走 `blackpig_subagent_preset`。Agent Teams 只保留团队协作/任务板类工具（`send_message`、`list_agents`、`interrupt_agent`、`team_task_*`，且前三个随 Team 开关显隐），它们不能替代跨模式派活。 〔2026-12-01 改·事实〕
 
 ---
 
@@ -195,18 +197,18 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 
 ## 文件说明
 
-14 个文件（无子目录；r5 删 `lib/client.js`、r6 删 `defaults/` 与 `docs/` 两个文件，2026-11-24 删 `blackpig-anchor.mjs`，2026-11-29 增 `blackpig-retention.mjs` 与 `blackpig-missions.mjs`），一句话一个（其中三个不参与字节校验，见下）：
+18 个文件（无子目录；r5 删 `lib/client.js`、r6 删 `defaults/` 与 `docs/` 两个文件，2026-11-24 删 `blackpig-anchor.mjs`，2026-11-29 增 `blackpig-retention.mjs` 与 `blackpig-missions.mjs`），一句话一个（其中三个不参与字节校验，见下；2026-12-01 用 `npm pack --dry-run --json` 实测 `entryCount = 18`）： 〔2026-12-01 改·事实〕
 
 | 文件 | 作用 |
 | --- | --- |
-| `cordis.patch.yml` | 整套 preset 声明：1 个 `insert`，26 个顶层插件行（其中 2 个是 `cordis:group`，组内还有 4 行），人格前缀整段内联在这里 |
-| `guard-v10.mjs` | 大脑的工具面收窄与硬拦：`deny = 可见集 − 保留集`，只在大脑自己的 agent scope 上装；另有**一处结构性摘除**作用于队友（subtalk 摘 `stop_subagent`），那不是收窄 |
+| `cordis.patch.yml` | 整套 preset 声明：2 个 `insert`，28 个顶层插件行（其中 2 个是 `cordis:group`，组内还有 4 行），人格前缀整段内联在这里 〔2026-12-01 改·事实〕 |
+| `guard-v10.mjs` | 大脑的工具面收窄与硬拦：`deny = 可见集 − 保留集`，只在大脑自己的 agent scope 上装；另有**一处结构性摘除**作用于队友（subtalk 摘 `blackpig_stop_subagent`），那不是收窄 |
 | `compat.mjs` | **委派控制接口兼容层**：`detectControlApi` / `callSendMessage` / `resolveTargetId` / `applyToTools`。旧宿主的 `agent_id` 与新宿主的 `agent`（名字）在这里归一化，调用点不再各判一遍版本 |
-| `blackpig-roster.mjs` | `subagent_preset` 工具 + 代理名册：`list: true` **优先从活注册表派生**（`agentPresets.acquireScope` + `tools.view` + `skills.list`）；接口缺失时报 `live roster unavailable`；派活走活的注册表校验 |
+| `blackpig-roster.mjs` | `blackpig_subagent_preset` 与查询工具 `blackpig_query` 两个工具 + 代理名册：名册渲染 **优先从活注册表派生**（`agentPresets.acquireScope` + `tools.view` + `skills.list`；无参名册缓存未命中会派探针并写工具表缓存）；接口缺失时报 `live roster unavailable`；派活走活的注册表校验 〔2026-12-01 改·事实〕 |
 | `blackpig-retention.mjs` | 三处旁路记录的留存参数**唯一出处**（`RETAIN`）+ `bootSweep()` 启动时清理；纯叶子模块，无 `apply()`、无事件 |
 | `blackpig-missions.mjs` | **任务台账**：记「派出去但没确认完成」的活，每次派活的回执末尾列 ≤3 条 `UNCLOSED:`；两条关闭路径（重派同 slug / `task: <slug> CLOSE`）；**不自动过期**。纯叶子模块，无 `apply()`、无事件、不加新工具 |
-| `subtalk.mjs` | `send_to_subagent` / `stop_subagent`：与已派出的代理继续对话或叫停，冷恢复它自己的上下文 |
-| `file-info.mjs` | `file_info`：只 stat 不读内容，给类型 / 存在性 / 字节数；`list: true` + `path` 时列目录直接子条目（200 条 / 8 KB 硬顶、不递归），已取代原 `ls` |
+| `subtalk.mjs` | `blackpig_send_to_subagent` / `blackpig_stop_subagent`：与已派出的代理继续对话或叫停，冷恢复它自己的上下文 |
+| `file-info.mjs` | `blackpig_file_info`：只 stat 不读内容，给类型 / 存在性 / 字节数；`list: true` + `path` 时列目录直接子条目（200 条 / 8 KB 硬顶、不递归），已取代原 `ls` |
 | `section-mute.mjs` | 在 preset scope 注册**空文本段**，遮蔽全局 `harness:source` / `app:web-surface` 两个 prompt 段（空文本段被宿主渲染丢弃）；任何异常只记日志、不影响启动 |
 | `package.json` | `dsh.bundle.patch` 声明 + `"exports": { "./*": "./*" }` 子路径映射 |
 | `README.md` | 本文件（不参与字节校验） |
@@ -216,9 +218,9 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 
 逐文件字节数不写在这张表里：包内的 `verify.ps1` 有一份内置参考值表，本表抄一份只会过期。要核对就运行 `verify.ps1`，第 1 项会逐个打印实际字节与参考值的差值——**它只是参考，不会让退出码变红**（要严格判就加 `-StrictSizes`）。
 
-### 目录列名能力（已并入 `file_info`，2026-11-24）
+### 目录列名能力（已并入 `blackpig_file_info`；原工具名 `file_info`，2026-11-30 改名）
 
-原 `ls` 工具已删除，列名改由 `file_info` 的 `list: true` 完成，能力边界不变：
+原 `ls` 工具已删除，列名改由 `blackpig_file_info` 的 `list: true` 完成，能力边界不变：
 
 - **只列目录下直接条目的名字**：文件 + 子目录，每条标 `dir`/`file` + 文件字节数（目录记 0）。
 - **绝不返回任何文件内容**：只走 `ctx.fs.resolve/stat/listDir`，没有任何读取正文的调用。
@@ -227,7 +229,7 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 - **参数**：`list: true` + `path`（默认会话 cwd）、`recursive?`；`list` 缺省时按 `paths` 报元数据。
 - **排序**：目录在前，其余按名字字母序；路径不存在 / 不是目录 → 明确抛错。
 
-配套流程：**`file_info(list:true)` 列有哪些名字 → `file_info(paths)` 验大小/存在性 → 真需要内容才派代理去读**（要求带行号与原文，不要整篇回灌）。
+配套流程：**`blackpig_file_info(list:true)` 列有哪些名字 → `blackpig_file_info(paths)` 验大小/存在性 → 真需要内容才派代理去读**（要求带行号与原文，不要整篇回灌）。
 
 三个 `[SKIP]` 的理由：`README.md` 随文档改动而变；`check.ps1` / `verify.ps1` 本身会随编辑变化（当前 `.gitattributes` 为 `*.ps1 text eol=lf`，入库与打包的换行符口径都是 LF，不会因换行符变形；但已安装副本可能落后于源码，版本不同也不是字节比对能兜住的）。它们的字节数即使写对也很快过期，所以干脆不参与。
 
@@ -240,18 +242,18 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 
 ## 名册：实时派生（v1.0.10 起）
 
-**`list: true` 优先从活注册表派生**：对每个已安装 preset 调 `agentPresets.acquireScope(id)` 取 scope key，
+**名册优先从活注册表派生**（仅 `blackpig_query` 无参调用触发；`blackpig_subagent_preset` 的 `list` 兼容参数已于 2026-12-01 删除）：对每个已安装 preset 调 `agentPresets.acquireScope(id)` 取 scope key， 〔2026-12-01 改·事实〕
 再用 `tools.view(key).visible` 取该模式的可见工具名、用 `skills.list({ cwd, scope: key })` 取技能名；
 接口缺失（老宿主）时明确报 `live roster unavailable: agentPresets.acquireScope is missing`，**不读任何文件**。
 
 现在的名册结构（示例，编号与工具名随部署而变）：
 
 ```text
-Tool roster (A numbering: first-seen order across presets; installed modes missing here can still be dispatched if you know their id)
+Tool roster (A numbering: first-seen order across presets; a mode missing here is not dispatchable until it shows up)
 
 Global tool index (N tools):
-[001] ask_user_question, [002] create_goal, …
-
+[001] ask_user_question, [002] create_goal, [003] read_image,
+[004] pwsh — builds anything, so it always looks sufficient — if a mode already lists the tools for this job, use that mode instead,
 Skill index (12):
 [s01] blackpig-search, [s02] office, …
 
@@ -266,6 +268,7 @@ Skill index (12):
 - 技能单独编号（`s01`…）= 模式顺序 × 每模式 `skills.list()` 顺序；模式行按模式给技能区间（`| s[…]`）。
 - 每模式只列编号区间：**不再有 `(N tools)` 计数、`suitable:` 两行、`skills:` 行及其 `only in` 子句**。
 - 单模式取不到（`broken` 或 `acquireScope` 抛错）时**仍保留该行**，写 `- <id>: — [unknown]`（不许吞行）。
+- 索引注记（2026-11-30）：`pwsh` / `run_code` / `web_fetch` 三个工具**不在黑猪工具面上**（guard 摘掉 / PTC 硬拒），所以它们的说明只能写在索引里 —— `[NNN] <名> — <一句说明>,`。只加注、不改编号、不动模式行；索引里没有这个工具就什么都不加（不伪造）。
 
 ### 工具面三级取数（v1.1.0 起）
 
@@ -321,9 +324,9 @@ Skill index (12):
 | --- | --- | --- | --- | --- |
 | 1 | 文件写冲突守卫 + 写前版本比对 | `blackpig-file-guard.mjs`（`fs/write-intent` / `fs/edit-intent`） | ① 同一文件已被另一个在跑的 worker 持有 ② 本会话的基线指纹与当前文件不一致 / 尚未建立 | ① 拒写，`FS_CLAIMED_BY_PEER` ② 拒写，`FS_STALE_WRITE_BASELINE` / `FS_STALE_NO_BASELINE` |
 | 2 | 父侧看门狗 | `blackpig-watchdog.mjs`（父会话侧） | 四证全空且静默超阈值 | 发 `[WATCHDOG-STALLED]` 唤醒协调者，**绝不 interrupt** |
-| 3 | brief 三段校验 | `subagent_preset` / `send_to_subagent` | brief 缺 `TASK` / `INPUT` / `OUT` 任一 | 拒 `brief-not-structured` |
-| 4 | 必填 `task` + 派发去重 | `subagent_preset` | 同一调用方下同一 `task` 已有存活 worker | 拒 `duplicate-task` |
-| 5 | `reuseId` 模式一致性 | `subagent_preset` 的复用路径 | 被复用 worker 的模式 ≠ 传入 `preset` | 拒 `reuse-mode-mismatch` |
+| 3 | brief 三段校验 | `blackpig_subagent_preset` / `blackpig_send_to_subagent` | brief 缺 `TASK` / `INPUT` / `OUT` 任一 | 拒 `brief-not-structured` |
+| 4 | 必填 `task` + 派发去重 | `blackpig_subagent_preset` | 同一调用方下同一 `task` 已有存活 worker | 拒 `duplicate-task` |
+| 5 | `reuseId` 模式一致性 | `blackpig_subagent_preset` 的复用路径 | 被复用 worker 的模式 ≠ 传入 `preset` | 拒 `reuse-mode-mismatch` |
 | 6 | 失败必改派闸 | `guard-v10.mjs`（`tools/pre-execute` + `post-execute`） | 协调者刚失败过，下一次派活的 brief 没把这段错误派给能处理的 worker | 拒 `failure-not-delegated` |
 
 ### 1. 文件写冲突守卫：后写者被拒，不是静默覆盖
@@ -338,7 +341,7 @@ Skill index (12):
 | 自己就是持有者 | 刷新持有时间后放行（同一个 worker 反复改同一文件不受影响，不会自锁） |
 | 被别的 worker 持有 | 拒绝写入，抛 `FsError`，错误码 **`FS_CLAIMED_BY_PEER`** |
 
-拒绝文案四要素缺一不可：哪个文件（`displayPath`）、持有者（label，或**完整** `childSessionId`，可直接粘进 `send_to_subagent`）、已持有秒数、下一步（交给同一个 worker，或等它结束后重试）。
+拒绝文案四要素缺一不可：哪个文件（`displayPath`）、持有者（label，或**完整** `childSessionId`，可直接粘进 `blackpig_send_to_subagent`）、已持有秒数、下一步（交给同一个 worker，或等它结束后重试）。
 
 **占用怎么释放**：① `agent/disposed` —— 会话结束立刻释放（主路径）；② `agents.get()` 判活 —— 持有者已不在就清（取不到服务 ≠ 已死，三态处理，不会误清）；③ TTL 兜底 —— 默认 10 分钟，环境变量 **`DSH_BLACKPIG_FILE_CLAIM_TTL_MS`**（毫秒）可覆盖，验证时用它调短。
 
@@ -372,13 +375,13 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 ### 3. brief 三段格式校验
 
-`subagent_preset` 与 `send_to_subagent` 的 brief 必须同时含三段：`TASK:`（干什么）/ `INPUT:`（读哪些文件，绝对路径）/ `OUT:`（要什么回来，写明 `RESULT / EVIDENCE / FILES`）。缺任一 → 拒 **`brief-not-structured`**，不派、不发；文案直接给可套用的三段模板。
+`blackpig_subagent_preset` 与 `blackpig_send_to_subagent` 的 brief 必须同时含三段：`TASK:`（干什么）/ `INPUT:`（读哪些文件，绝对路径）/ `OUT:`（要什么回来，写明 `RESULT / EVIDENCE / FILES`）。缺任一 → 拒 **`brief-not-structured`**，不派、不发；文案直接给可套用的三段模板。
 
 **2026-11-27 追加（只改描述、不改校验）**：两个派活工具的描述现在都**要求 `OUT` 写明证据形式**（`path:line` / 字节数 / 计数）。依据 **228 个工人实测**：brief 给了标签骨架时 **71.4%** 照做、L4 从 **10.4% → 0.9%**；`OUT` 没要求证据形式时，报告大量只靠零散数字擦边。同一轮把人格里重复的那句收敛了（132 → 95 字符，人格总 **7,285 → 7,248**）：证据形式的细节留在工具参数说明，人格不重复收费。
 
 ### 4. 必填 `task` 标签 + 派发去重
 
-每次派活都要带稳定标签 `task`（小写，空格转 `-`，只留 `[a-z0-9._-]`，≤64 字符）。同一调用方下，同一 `task` 已有存活 worker → 拒 **`duplicate-task`**，文案给**完整 `childSessionId`**，可直接粘进 `send_to_subagent` 补要求。`reuseId` 复用同一个工人不判重。
+每次派活都要带稳定标签 `task`（小写，空格转 `-`，只留 `[a-z0-9._-]`，≤64 字符）。同一调用方下，同一 `task` 已有存活 worker → 拒 **`duplicate-task`**，文案给**完整 `childSessionId`**，可直接粘进 `blackpig_send_to_subagent` 补要求。`reuseId` 复用同一个工人不判重。
 
 ### 5. `reuseId` 模式一致性
 
@@ -392,13 +395,13 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 豁免四类：`ask_user_question`、派活工具自身的失败、黑猪自己的策略拒绝、`ABORTED` 系（`ABORTED` / `ABORTED_BEFORE_DISPATCH`）。闸门自身任何异常一律放行，绝不因它崩了堵死派活。
 
-### 派发路径重叠提醒（只提醒，不拦截）
+### 派发路径重叠提醒（`Overlap:` —— **2026-11-30 已移除**）
 
-`subagent_preset` 成功派活后，从 brief 的 `INPUT` 抓绝对路径、取**文件所在目录的完整路径**（去掉文件名；段数 <5 的浅层根如 `C:\Users\X\Documents` 一律不参与），记进进程内台账 `globalThis[Symbol.for('dsh-blackpig-mode:dispatch-paths:v1')]`（每会话上限 50 条，先进先出；TTL 与派发去重表一致，`agent/disposed` 释放）。下一次派活若前缀与本会话此前派出的 worker 重叠（必须在**目录边界**上：`a === b` 或 `a + '\'` 是 `b` 的前缀，或反向；裸 `startsWith` 会让 `...\doc` 命中 `...\docs`），成功回执末尾追加一行：
+> **已移除**：`blackpig_subagent_preset` 成功回执末尾那行 `Overlap: worker …`、以及维护它的进程内台账（`dispatch-paths:v1`）已随批次 2/3 整段删除。依据是实测：120 次派活里它出现 16 次（13.3%）、**改变模型行为 0 次**，却每次都要花字节和注意力。
 
-`Overlap: worker <对手 id 前 8 位> already covered <前缀>(<n> paths). If 2+ workers share this area, reuse it via send_to_subagent or pass an inventory notes file as INPUT.`
+> **现在的做法**：要问「谁碰过这条路径」就调只读工具 `blackpig_query({near:"<绝对路径>"})` —— 名单更全（带 `ctx` / `label` / `status`），也不占派活回执的字节。
 
-阈值：重叠对手 ≥1 且重叠前缀 ≥1；brief 里抓不到路径则不记也不提醒。**它绝不拦截派发**：路径解析、台账读写的任何异常都只 `warn` 并跳过提醒，`ok` / 拒绝语义不变；文案固定，不含时间戳或随机量。
+> 以下只作历史留痕，**不要再按它实现**：旧文案 `Overlap: worker <对手 id 前 8 位> already covered <前缀>(<n> paths). If 2+ workers share this area, reuse it via `blackpig_send_to_subagent` or pass an inventory notes file as INPUT.`；旧口径「重叠对手 ≥1 且重叠前缀 ≥1，从不拦截派发」。
 
 ### 留存与清理：三处一处定义 + 启动时清理（1.1.0）
 
@@ -456,21 +459,21 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 **失败安全**：任何异常 catch + `warn` 后忽略，**绝不影响宿主运行**，也不影响被记录的那次工具调用；`worklog: false` 可整体关闭（连监听器都不挂）。取不到可选服务时相关分支静默降级。
 
-### 复用推荐（`Reuse candidate:`，只推荐、绝不拦截）
+### 复用推荐（`Reuse candidate:` —— **2026-11-30 已移除**）
 
-`Overlap:` 只说「这块地方有人碰过」——那个人可能已经死了。判完重叠之后，`subagent_preset` 再判一次：若本会话还有**仍存活**、且**真的碰过**你要碰的路径的老工人，成功回执末尾追加一行（≤200 字符）：
+> **已移除**：回执末尾那行 `Reuse candidate: <id8> …` 已删（真实回执里 **0 次触发**），连带 `reuseCandidateFor()` 一并删除。理由不只是「没用」：它把完整 `childSessionId` 与真实 mode 名直接塞回模型面前，跳过了「想一想哪个 worker 干过这件事」这一步。
 
-`Reuse candidate: <id 前 8 位> (<idle|running>, ctx <pct>%) — 读过 <N> 处，如 <第 1 条重叠路径>`
+> **现在的做法**：想不起来就去 `blackpig_query({near:"<path>"})` 查名单、`blackpig_query({detail:"<id>"})` 看某个 worker 的最后一份报告。`reuseId` / `fresh` 的硬判据（`reusable-worker-exists`）不变，**但拒绝回执不再给候选、也不再列 id**。
 
-候选须**四条全中**：① 同一个 `callerSessionId` 派出的；② **仍存活**（`ctx.reflect.get('agents', false)?.get(childId)` 非空）；③ 与新 brief 的 `INPUT` 路径**重叠**（**精确相同**或**父子包含**：`a === b` / `a + '\'` 是 `b` 前缀 / 反向；兄弟不算。**不做深度阈值、不做泛化排除** —— 用户明确否掉了，因为会误伤 `E:\Documents` 这类真实目标）；④ 上下文占用 **< 65%**。
+> 下面四段是历史文案（含旧行格式 `Reuse candidate: <id 前 8 位> (<idle|running>, ctx <pct>%) …`），保留只为追溯；阈值口径 `QUERY_CTX_MAX_PCT = 65` 仍被 `blackpig_query` 的名单过滤与诊断函数使用： 〔2026-12-01 改·事实〕
 
-阈值口径：`pct < 65` 才推荐；`pct === null`（`contextWindow` 缺失 / 投影读不到）⇒ **跳过该候选**，既不算通过也不算否决；`pct >= 65` ⇒ **明确不推荐**。取 `sessionProjections.snapshot(session, ['contextPressure'])`（该单元标了 `summary: false`，**必须显式传 keys**），`projectedTokens ?? pressureTokens` ÷ `contextWindow`。阈值是**具名常量** `REUSE_CONTEXT_MAX_PCT = 65`，不许硬编码进判定里。
+阈值口径：`pct < 65` 才推荐；`pct === null`（`contextWindow` 缺失 / 投影读不到）⇒ **跳过该候选**，既不算通过也不算否决；`pct >= 65` ⇒ **明确不推荐**。取 `sessionProjections.snapshot(session, ['contextPressure'])`（该单元标了 `summary: false`，**必须显式传 keys**），`projectedTokens ?? pressureTokens` ÷ `contextWindow`。阈值是**具名常量** `QUERY_CTX_MAX_PCT = 65`，不许硬编码进判定里。 〔2026-12-01 改·事实〕
 
 **每次因上下文超阈值排除某个候选时，留一行 `warn` 日志**（候选 `childId` 前 8 位 + 实测 `pct` + `contextWindow` 值）—— 以后要靠这类日志判断阈值定得松还是紧。**只进日志、不进回执**：回执是给协调者看的一行，不拿运维信息占它的上下文。
 
 **选择**：重叠路径数最多的；并列取 `updatedAt` 最近的。**只推 1 个，不列清单。** 状态 `idle` / `running` 从 `agent.status`（兜 `fiber.state`）取，**拿不到就省略括号里那项、不编**；`ctx <pct>%` 同理。**文案不说「省 X 秒」**（那是估算）。**无候选 ⇒ 回执一个字都不加。**
 
-顺序有意义：两条同时出现时 `Reuse candidate:` 在 `Overlap:` **后面**（更具体、更 actionable）。`config.reuseHint: false` 可关掉推荐（与记账员的 `worklog: false` 独立）。
+（历史，**两条推荐行均已移除**）顺序有意义：两条同时出现时 `Reuse candidate:` 在 `Overlap:` **后面**（更具体、更 actionable）。`config.reuseHint: false` 曾可关掉推荐。
 
 ### 任务台账：派出去但没确认完成的活一直挂着（1.1.0）
 
@@ -509,11 +512,11 @@ UNCLOSED: t-audit-2 (no settlement, 12m ago) — 重派或 `task: t-audit-2 CLOS
 
 **失败安全**：落账与列示各自 `try`，任何异常只 `warn`，**绝不影响那次派活本身**的成败。
 
-`subagent_preset` 与 `send_to_subagent` 的参数说明都加了一段（约 380 字符）：
+`blackpig_subagent_preset` 与 `blackpig_send_to_subagent` 的参数说明都加了一段（约 380 字符；2026-11-27 的历史记录）：
 
 > Absolute paths, one per line — only the directories or files you are CERTAIN this task will work in. If the task is exploratory or its scope is a broad area, write `none` (reuse hints are suppressed for this dispatch — that is expected). Do NOT write a generic parent directory (drive root, home dir, the whole workspace) to fill the field: that reads as "I don't know" and produces false reuse hints.
 
-实现：读 brief 的 `INPUT:` 段（到下一个 `OUT:` / `RESULT:` 段头为止），出现**独立词** `none`（大小写不敏感）⇒ 本次派活**不做** reuse candidate（仍正常派发、仍派、仍记账）；不靠它做任何拦截。**为什么要有它**：探索性活儿没有可信范围，硬填一个泛化父目录会产出假推荐，而空着又像没写 —— `none` 是「我知道我不知道」的显式写法。
+实现：读 brief 的 `INPUT:` 段（到下一个 `OUT:` / `RESULT:` 段头为止），出现**独立词** `none`（大小写不敏感）⇒ 本次派活**不做**复用推荐（仍正常派发、仍派、仍记账）；不靠它做任何拦截。**为什么要有它**：探索性活儿没有可信范围，硬填一个泛化父目录会产出假推荐，而空着又像没写 —— `none` 是「我知道我不知道」的显式写法。
 
 
 ### 附：人格压缩（同版落地，不属「机制」）
@@ -798,7 +801,7 @@ DSH 下一版（master，未发版）把委派控制接口改了两件事，任�
 
 ## English summary
 
-`dsh-blackpig-mode` is an agent preset for DeepSeek Harness (DSH). The coordinator agent holds **no hands-on tools**: no file reads, no shell, no web search or fetch. Its read-only verification surface is `file_info` (file kind, existence, byte count; `list: true` lists directory entry names only, never contents) and `read_image`; the job trio (`job_list` / `job_output` / `job_kill`) was removed from the retain set in v1.0.10 (2026-11-22). None of them can read a source file. All actual work is delegated to subagents through a single required-argument tool, `subagent_preset`.
+`dsh-blackpig-mode` is an agent preset for DeepSeek Harness (DSH). The coordinator agent holds **no hands-on tools**: no file reads, no shell, no web search or fetch. Its read-only verification surface is `blackpig_file_info` (file kind, existence, byte count; `list: true` lists directory entry names only, never contents) and `read_image`; the job trio (`job_list` / `job_output` / `job_kill`) was removed from the retain set in v1.0.10 (2026-11-22). None of them can read a source file. All actual work is delegated to subagents through a single required-argument tool, `blackpig_subagent_preset`.
 
 ### Origin
 

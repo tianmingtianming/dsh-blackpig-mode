@@ -149,10 +149,15 @@ function normalizeItem(raw) {
  * 任何异常（目录不存在 / 半截 JSON / 读盘失败）都返回空 items —— 台账读不到时
  * 只表现为「这次回执没有未闭合清单」，绝不编一条出来。
  *
+ * 批次 1（改动 23 / A-1）：`readable: false` 就是“读不到”的三态标记，但原来只有读而不说：
+ *   ① 这里加 `warn`；② `recordDispatch()` 在 `!readable` 时**放弃写盘**（不能拿一份看不到的历史去覆盖）；
+ *   ③ `unclosedBlock()` 在不可读时写 `UNCLOSED: (ledger unreadable — see log)` 而不是空串。
+ *
  * @param callerSessionId - 协调者会话 id。
+ * @param [warn] - 可选的一行 warn（不传就不记；读取者不应因为没给日志器而改结论）。
  * @returns {{ callerSessionId: string, items: Array<object>, readable: boolean }}
  */
-export function readMissions(callerSessionId) {
+export function readMissions(callerSessionId, warn) {
   const empty = { callerSessionId, items: [], readable: false }
   const file = missionFile(callerSessionId)
   if (file === '') return empty
@@ -169,7 +174,18 @@ export function readMissions(callerSessionId) {
       items: items.map(normalizeItem).filter((item) => item !== null),
       readable: true,
     }
-  } catch {
+  } catch (error) {
+    // 批次 1（改动 23 / A-1）：**首次派活就是要路路都不存在**（还没写过台账）。它不是「读不到」，
+    // 是「空」—— 必须报 `readable: true`，否则下面 `recordDispatch()` 的「不可读就不写盘」会把**所有首次派活**都吞掉。
+    if (error !== null && typeof error === 'object' && error.code === 'ENOENT') return { ...empty, readable: true }
+    // 真正读不到（不记一行日志就不知道「台账存在但读不到」—— 现场看起来与「没打开的事」一样）。
+    if (typeof warn === 'function') {
+      warn(
+        `reading the task ledger of caller=${String(callerSessionId).slice(0, 8)} failed; ` +
+          'the unclosed list is unknown this turn (and nothing will be written over it): ' +
+          (error instanceof Error ? error.message : String(error)),
+      )
+    }
     return empty
   }
 }
@@ -257,12 +273,23 @@ export function briefSnippet(text) {
  * @param {string} input.brief - 本次 brief 原文（只留前 80 字）。
  * @param {number} [input.now] - 派发时刻。
  * @param {Function} [input.warn] - warn。
- * @returns {{ replaced: boolean, evicted: number }}
+ * @returns {{ replaced: boolean, evicted: number, persisted?: boolean }} `persisted: false` = 台账读不到，这次放弃写盘。
  */
 export function recordDispatch({ callerSessionId, task, childId, brief, now, warn }) {
   const slug = typeof task === 'string' ? task.trim() : ''
   if (callerSessionId === '' || slug === '') return { replaced: false, evicted: 0 }
-  const current = readMissions(callerSessionId)
+  const current = readMissions(callerSessionId, warn)
+  // 批次 1（改动 23 / A-1）：读不到旧台账时**绝不写盘**——否则用一份只含本条的新表覆盖掉看不到的历史，
+  // 那些欠账会永远消失（比少记一条更坏：它们本来就是“该让人看见”的东西）。
+  if (current.readable !== true) {
+    if (typeof warn === 'function') {
+      warn(
+        `task ledger is unreadable, so the dispatch of task=${slug} was NOT recorded ` +
+          '(不覆盖历史欠账；readable=false)',
+      )
+    }
+    return { replaced: false, evicted: 0, persisted: false }
+  }
   const kept = current.items.filter((item) => item.task !== slug)
   const replaced = kept.length !== current.items.length
   kept.push({
@@ -273,7 +300,7 @@ export function recordDispatch({ callerSessionId, task, childId, brief, now, war
     state: STATE_OPEN,
   })
   const result = writeMissions(callerSessionId, kept, warn)
-  return { replaced, evicted: result.evicted }
+  return { replaced, evicted: result.evicted, persisted: result.written > 0 || kept.length === 0 }
 }
 
 /**
@@ -287,7 +314,12 @@ export function recordDispatch({ callerSessionId, task, childId, brief, now, war
 export function closeMission(callerSessionId, task, warn) {
   const slug = typeof task === 'string' ? task.trim() : ''
   if (callerSessionId === '' || slug === '') return undefined
-  const current = readMissions(callerSessionId)
+  // 批次 1（改动 23 / A-1）：同样传 warn；且下面只在读得到时才改写。
+  const current = readMissions(callerSessionId, warn)
+  if (current.readable !== true) {
+    if (typeof warn === 'function') warn(`task ledger is unreadable, so CLOSE of task=${slug} was NOT recorded (不覆盖历史)`)
+    return undefined
+  }
   const removed = current.items.find((item) => item.task === slug)
   if (removed === undefined) return undefined
   const kept = current.items.filter((item) => item.task !== slug)
@@ -365,16 +397,17 @@ function settleDir() {
 }
 
 /**
- * 读协调者结算台账里**已经结束**的子会话 id 集合。
+ * 读协调者结算台账里**已经结束**的子会话明细（stopReason / at，可选 reportAt / reportBytes）。
  *
  * 只服务「这个工人到底结束没有」这一个判断：`blackpig-watchdog` 在 `subagent/end`
  * 时写台账，所以台账里有它 = 宿主已结算（人已结束）；没有 = 我们**没看到**它结束，
  * 可能是还在跑、可能是记录被清理策略清掉、也可能进程重启过。
  *
  * @param callerSessionId - 协调者会话 id。
- * @returns {Set<string>|null} 集合；读不到 / 目录不存在时 `null`（= 没有信息）。
+ * @returns {Map<string,{stopReason:string,at:number,reportAt?:number,reportBytes?:number}>|null}
+ *   明细；读不到 / 目录不存在时 `null`（= 没有信息）。
  */
-export function settledChildIds(callerSessionId) {
+export function settledChildRecords(callerSessionId) {
   const dir = settleDir()
   if (dir === '' || typeof callerSessionId !== 'string' || callerSessionId === '') return null
   let token
@@ -392,31 +425,67 @@ export function settledChildIds(callerSessionId) {
   if (parsed === null || typeof parsed !== 'object') return null
   if (typeof parsed.parentId === 'string' && parsed.parentId !== callerSessionId) return null
   const items = Array.isArray(parsed.items) ? parsed.items : []
-  const ids = new Set()
+  const records = new Map()
   for (const item of items) {
-    if (item !== null && typeof item === 'object' && typeof item.childId === 'string' && item.childId !== '') {
-      ids.add(item.childId)
-    }
+    if (item === null || typeof item !== 'object' || typeof item.childId !== 'string' || item.childId === '') continue
+    const at = Number.isFinite(item.at) ? item.at : 0
+    const found = records.get(item.childId)
+    if (found !== undefined && found.at > at) continue
+    const reportAt = Number.isFinite(item.reportAt) ? item.reportAt
+      : Number.isFinite(item.lastReportAt) ? item.lastReportAt : undefined
+    const reportBytes = Number.isFinite(item.reportBytes) && item.reportBytes >= 0 ? item.reportBytes
+      : Number.isFinite(item.lastAssistantMessageBytes) && item.lastAssistantMessageBytes >= 0
+        ? item.lastAssistantMessageBytes : undefined
+    records.set(item.childId, {
+      stopReason: typeof item.stopReason === 'string' ? item.stopReason : '',
+      at,
+      ...reportAt === undefined ? {} : { reportAt },
+      ...reportBytes === undefined ? {} : { reportBytes },
+    })
   }
-  return ids
+  return records
+}
+
+export function settledChildIds(callerSessionId) {
+  const records = settledChildRecords(callerSessionId)
+  return records === null ? null : new Set(records.keys())
+}
+
+/** 兼容旧 Set 与新 Map；record 缺失时只敢说 worker died。 */
+function settlementOf(settled, childId) {
+  if (settled === null || settled === undefined) return { known: false, found: false }
+  if (typeof settled.get === 'function') {
+    const record = settled.get(childId)
+    return { known: true, found: record !== undefined, record }
+  }
+  return { known: true, found: typeof settled.has === 'function' && settled.has(childId) }
+}
+
+/** 报告字节数 → KB；拿不到就空串，绝不写 0 KB。 */
+function kbOf(bytes) {
+  return Number.isFinite(bytes) && bytes >= 0 ? `${Math.round(bytes / 102.4) / 10} KB` : ''
 }
 
 /**
- * 一条未闭合记录的状态描述。
+ * 一条未闭合记录的状态描述（2026-12-01 改动 15）。
  *
- * **宁可少说，不许编**（三条分支，自上而下）：
- *   ① `agents.get(childId)` 还在 ⇒ `worker alive, still running`（还列出来，但标 running：
- *      「刚派出去还没回」不是欠账，`+N more` 也不会因此变短）；
- *   ② 不在活注册表、但结算台账里有它 ⇒ `worker died`（宿主已结算 = 这个人结束了）；
- *   ③ 不在活注册表、也读不到结算台账 ⇒ `no settlement`（**没看到**它结束 —— 不写成 died）；
- *   ④ 结算台账都读不到 ⇒ 什么都不写，只留时间（拿不准就只写 `Nh ago`）。
+ * 口径优先级：活着 → `worker alive, still running`；已结算且有报告元数据 →
+ * `reported <N> ago (<state>, <X> KB), unconfirmed`；已结算但拿不到报告元数据 →
+ * `settled <N> ago (<state>), no report metadata, unconfirmed`；没看到结算 →
+ * `no settlement`；只有旧 Set、没有结算明细 → `worker died`。
+ *
+ * ⚠️ 数据缺口：结算台账只有 stopReason/at，没有最后报告正文或字节数；worklog 也只有
+ * 工具足迹，不能冒充报告。故只有记录本身带 reportAt/reportBytes（当前无写入方）时才写
+ * `reported ... KB`；绝不把 worklog.updatedAt 当报告时间，也不写 0 KB。
  *
  * @param item - 台账记录。
  * @param ctx - 插件上下文（可为 null）。
- * @param settled - {@link settledChildIds} 的结果（`null` = 没信息）。
+ * @param settled - Map 明细或旧 Set（`null` = 没信息）。
+ * @param now - 当前毫秒（可选；缺省 Date.now()）。
  * @returns {string} 状态短语；空串 = 不写状态。
  */
-export function missionStatusOf(item, ctx, settled) {
+export function missionStatusOf(item, ctx, settled, now) {
+  const at = Number.isFinite(now) ? now : Date.now()
   const childId = typeof item?.childId === 'string' ? item.childId : ''
   if (childId !== '') {
     const agents = agentsOf(ctx)
@@ -430,7 +499,18 @@ export function missionStatusOf(item, ctx, settled) {
       }
       if (known) {
         if (live !== undefined && live !== null) return 'worker alive, still running'
-        return settled === null ? '' : settled.has(childId) ? 'worker died' : 'no settlement'
+        const hit = settlementOf(settled, childId)
+        if (!hit.known) return ''
+        if (!hit.found) return 'no settlement'
+        const record = hit.record
+        if (record === undefined) return 'worker died'
+        const reason = typeof record.stopReason === 'string' && record.stopReason !== '' ? record.stopReason : 'unknown'
+        const age = formatAgo(Number.isFinite(record.at) && record.at > 0 ? at - record.at : NaN)
+        const reportAgo = formatAgo(Number.isFinite(record.reportAt) && record.reportAt > 0 ? at - record.reportAt : NaN)
+        const kb = kbOf(record.reportBytes)
+        if (reportAgo !== '') return `reported ${reportAgo} (${reason}${kb === '' ? '' : ', ' + kb}), unconfirmed`
+        if (reason === 'completed') return `settled${age === '' ? '' : ' ' + age} (completed), no report metadata, unconfirmed`
+        return `worker died (${reason}${age === '' ? '' : ', settled ' + age})`
       }
     }
   }
@@ -453,22 +533,29 @@ export function missionStatusOf(item, ctx, settled) {
  * @param {number} [options.now] - 当前时刻。
  * @param {string} [options.excludeTask] - 本次刚派出的 slug（不列）。
  * @param {number} [options.max] - 最多几行。
- * @returns {string} 空串，或多行文本（不含首尾空行）。
+ * @param {Function} [options.warn] - 读台账失败时的一行 warn（批次 1 / A-1）。
+ * @returns {string} 空串、多行文本（不含首尾空行），或 `UNCLOSED: (ledger unreadable — see log)`。
  */
 export function unclosedBlock(callerSessionId, options = {}) {
-  const { ctx, now, excludeTask = '', max = UNCLOSED_LINES_MAX } = options
+  const { ctx, now, excludeTask = '', max = UNCLOSED_LINES_MAX, warn } = options
   const at = Number.isFinite(now) ? now : Date.now()
-  const current = readMissions(callerSessionId)
+  const current = readMissions(callerSessionId, warn)
+  // 批次 1（改动 23 / A-1）：读不到 ≠ “没有欠账”。原来这种情形与「没打开的事」在回执上完全一样（都是空串）。
+  if (current.readable !== true) return 'UNCLOSED: (ledger unreadable — see log)'
   const open = current.items
     .filter((item) => item.task !== excludeTask)
     // 最老的排最前：挂得最久的债最该先看。
     .sort((a, b) => a.dispatchedAt - b.dispatchedAt)
   if (open.length === 0) return ''
-  const settled = settledChildIds(callerSessionId)
+  // 2026-12-01（改动 15）：取结算明细（stopReason/at），而不是只取 id 集合。
+  const settled = settledChildRecords(callerSessionId)
   const lines = []
   for (const item of open.slice(0, max)) {
-    const status = missionStatusOf(item, ctx, settled)
-    const ago = formatAgo(Number.isFinite(item.dispatchedAt) && item.dispatchedAt > 0 ? at - item.dispatchedAt : NaN)
+    const status = missionStatusOf(item, ctx, settled, at)
+    // 改动 15：新状态自带 "reported/settled N ago"，不能再追加派发时刻的 ago。
+    const ago = status.includes(' ago')
+      ? ''
+      : formatAgo(Number.isFinite(item.dispatchedAt) && item.dispatchedAt > 0 ? at - item.dispatchedAt : NaN)
     // 括号里只有「确定知道的那几样」，逗号拼接；两样都没有就写 `?`（不好看，但诚实）。
     const detail = [status, ago].filter((part) => part !== '').join(', ')
     lines.push(`UNCLOSED: ${item.task} (${detail === '' ? '?' : detail}) — 重派或 \`task: ${item.task} CLOSE\``)

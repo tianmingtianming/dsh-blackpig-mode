@@ -121,21 +121,21 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    'cordis.patch.yml'    = 0   # 不参与严格字节校验（人格随编辑变化；5/5 用段数+needle 断言）
-    'guard-v10.mjs'       = 210842   # 2026-11-29：失败闸文案改「派活解决」后实测（原 210793）
-    'blackpig-roster.mjs' = 138775   # 2026-11-29：批次三任务台账（CLOSE 解析 / 隐式关 / UNCLOSED 列示）后实测（原 133672）
+    'cordis.patch.yml'    = 42790  # 2026-12-01 收尾实测（不参与严格字节校验；5/5 用段数+needle 断言）：撤掉 1,702 B / 514 B 旧口径注释
+    'guard-v10.mjs'       = 221931  # 2026-12-01 收尾实测：团队工具「7 个名字、实际可见 6（interrupt_agent 因 interrupt:false 不注册）」口径注释；原 220935
+    'blackpig-roster.mjs' = 166566  # 2026-12-01 收尾实测：名册首行两处改「缺模式问用户、别猜 id」（原 154694）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
-    'blackpig-missions.mjs' = 22018  # 2026-11-29 新增（批次三）：任务台账叶子模块——纯 import，无 apply()、无事件、不自动过期
-    'blackpig-worklog.mjs' = 25783   # 2026-11-29：留存参数改引用 RETAIN + 启动时清理后实测（原 24402）
-    'blackpig-file-guard.mjs' = 58312   # 2026-11-29：留存参数改引用 RETAIN + 启动清理（原 57365；[STALE-GUARD-OFF] 改动见 6c473da）
-    'blackpig-watchdog.mjs'   = 117369  # 2026-11-29：留存参数改引用 RETAIN + 启动清理 + 剔除 gave-up + [SETTLE-STUCK]（原 107902）
-    'subtalk.mjs'         = 60067   # 2026-11-29：message 参数补 INPUT 口径（绝对路径 / none / 别写泛化父目录）；原 59603
-    'file-info.mjs'       = 39726   # 2026-11-24：描述保守精简（list:true/8192B 保留）
+    'blackpig-missions.mjs' = 27776  # 2026-12-01 收尾实测：台账降级文案 settled … no report metadata, unconfirmed（原 24790）
+    'blackpig-worklog.mjs' = 29110  # 2026-12-01 收尾实测：ctxPct 连同 ctxPctWindow / ctxPctAt 一起落盘（原 25783）
+    'blackpig-file-guard.mjs' = 58366   # 2026-11-30 批次 2：仅注释里的工具名（原 58312；2026-11-29：留存参数改引用 RETAIN + 启动清理（原 57365；[STALE-GUARD-OFF] 改动见 6c473da）
+    'blackpig-watchdog.mjs'   = 123418  # 2026-11-30 批次 2：提示文案里的工具名（原 117369；2026-11-29：留存参数改引用 RETAIN + 启动清理 + 剔除 gave-up + [SETTLE-STUCK]（原 107902）
+    'subtalk.mjs'         = 60934  # 2026-12-01 收尾实测：messageId 入箱≠读到 + interrupt 默认关闭（原 60825）
+    'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface
-    'compat.mjs'          = 57537   # 2026-11-24：applyToTools 的 agent 描述压缩
+    'compat.mjs'          = 57627   # 2026-11-30 批次 2：错误文案里的工具名（原 57537 / 2026-11-24：applyToTools 的 agent 描述压缩）
     'package.json'        =  855    # 2026-11-29：files[] 16 项（加 blackpig-missions.mjs）；无 BOM
-    'README.md'           = 87257   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
-    'CHANGELOG.md'        = 63496   # 记录值（2026-11-29 实测）；仍在 skipSizeCheck（随文档编辑变化）
+    'README.md'           = 92107  # 记录值（2026-12-01 收尾实测）；仍在 skipSizeCheck（随文档编辑变化）
+    'CHANGELOG.md'        = 75283  # 记录值（2026-12-01 收尾实测）；仍在 skipSizeCheck（随文档编辑变化）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 0       # 在 $skipSizeCheck 里，不参与比对
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -703,7 +703,7 @@ if (keys.length === 0) {
 # ── 5/5 人格与遮蔽静态断言（只读；不启动会话、不量运行时字节）──────────────
 # >>> PERSONA_ASSERTIONS（单一真相：tools/assert-persona.mjs 解析本块，勿另抄一份）
 $personaNeedles = @(
-    'subagent_preset` is the only way out'
+    'blackpig_subagent_preset` is the only way out'
     'DELEGATED_CALLER'
     'childSessionId'
     'a second send runs the brief twice'
@@ -860,34 +860,258 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         if ($changelogText.Contains('Affinity: worker')) { [void]$worklogProblems.Add('CHANGELOG.md 仍含旧回执格式 Affinity: worker（应删净）') }
     }
 
-    # (d) Reuse candidate 的四条判据必须在代码里可验
+    # (d) 复用判据必须在代码里可验（批次 2 改动 13：正向推荐整条删除，
+    #     `Reuse candidate: ` 与 `reuseCandidateFor` 不再存在；批次 9 诊断函数也一并删除）
     if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
         $rosterText = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
-        foreach ($needle in @('REUSE_CONTEXT_MAX_PCT = 65', 'REUSE_LINE_MAX = 200', 'Reuse candidate: ', 'reuseCandidateFor', 'briefSaysNone', 'extractBriefPaths')) {
-            if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 $needle") }
+        # 批次 9：正向推荐（`reuseCandidateFor`）与诊断函数（`reuseCandidateDiagnose` / `extractBriefPaths` /
+        # `briefSaysNone`）连同 `REUSE_CONTEXT_MAX_PCT` / `REUSE_LINE_MAX` 已整条删除，此处不再有需存在性断言的 needle。
+        # 2026-12-01 修：两个旧名都已不存在，现行常量是 QUERY_CTX_MAX_PCT；这里反向断言旧名不得回潮。
+        foreach ($legacyName in @('REUSE_CONTEXT_MAX_PERCENT', 'REUSE_CONTEXT_MAX_PCT')) {
+            if ($rosterText.Contains($legacyName)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含旧常量名 $legacyName（现行应为 QUERY_CTX_MAX_PCT）") }
         }
-        # 阈值必须是 65，而且是**具名常量**（不许把数字硬编码进判定里）
-        if ($rosterText -match 'REUSE_CONTEXT_MAX_PCT = (\d+)') {
-            if ([int]$Matches[1] -ne 65) { [void]$worklogProblems.Add("REUSE_CONTEXT_MAX_PCT=$($Matches[1])（应为 65）") }
-        }
-        if ($rosterText.Contains('REUSE_CONTEXT_MAX_PERCENT')) { [void]$worklogProblems.Add('blackpig-roster.mjs 仍含旧常量名 REUSE_CONTEXT_MAX_PERCENT（应改名 REUSE_CONTEXT_MAX_PCT）') }
-        # 超阈值排除必须 warn 一行（含 childId 前 8 位 / pct / contextWindow），且**不进回执**
+        if (-not $rosterText.Contains('QUERY_CTX_MAX_PCT')) { [void]$worklogProblems.Add('blackpig-roster.mjs 缺现行常量 QUERY_CTX_MAX_PCT') }
+        # 批次 2（改动 12/13）：`Reuse candidate:` 推荐行整段删除，随之删掉的还有「超阈值排除 warn 一行」
+        # （`reuse candidate … excluded: context … contextWindow=…`）—— 它是那行推荐的副产物。如今裁定只记在诊断函数的
+        # `reason` 里（`context at/over limit` / `context unknown, candidate skipped (…)`），**不进回执、不另发 warn**。
+        # 故断言反过来：这三个字段出现才是回退（有人把推荐行加回来了）。
         foreach ($needle in @('reuse candidate ', 'excluded: context', 'contextWindow=')) {
-            if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺超阈值 warn 字段 $needle") }
+            if ($rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含已删除的超阈值 warn 字段 $needle") }
         }
-        # Overlap 必须保留（本次不动它）
-        if (-not $rosterText.Contains('Overlap: worker ')) { [void]$worklogProblems.Add('blackpig-roster.mjs 丢了 Overlap: 提醒') }
+        # 批次 2（改动 13 / 12）：Overlap: 与 Reuse candidate: 两行已删 —— 断言反过来，
+        # 删不干净（有人把正向推荐加回来）就红。
+        # 窗口判定：`Overlap: worker ` 在法定位置出现就是回退。批次 2 的删除墓志铭（注释里写着「原来产出过 `Overlap: worker …`」）
+        # 是**允许**的——否则下一个人写不了「为什么删」。故除掉行注释后再判。
+        $rosterCode = ($rosterText -split "\r?\n" | Where-Object { -not $_.TrimStart().StartsWith('//') }) -join "`n"
+        if ($rosterCode.Contains('Overlap: worker ')) { [void]$worklogProblems.Add('blackpig-roster.mjs 仍含已删除的 Overlap: worker 提醒') }
     }
 
-    # (e) INPUT 参数说明（两个工具都要有那 380 字符）
-    $inputNeedle = 'If the task is exploratory or its scope is a broad area, write `none`'
+    # (d2) 批次 2 改动 11：只读查询工具 `blackpig_query` 必须真的注册、进保留集、四个模式齐全
     if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
         $rosterText = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
-        if (-not $rosterText.Contains($inputNeedle)) { [void]$worklogProblems.Add('subagent_preset 的 prompt 参数缺 INPUT none 说明') }
+        foreach ($needle in @(
+            "export const QUERY_TOOL_NAME = 'blackpig_query'",
+            'QUERY_NEAR_REQUIRED_MESSAGE',
+            "'near-required'",
+            'queryWorkerList',
+            'queryWorkerDetail',
+            'queryOwnSessionLog',
+            'sessionQuery.filterEvents',
+            "filterEvents(sessionId, filters)",
+            'kind: ''seq''',
+            'inputTokens',
+            'cacheReadTokens',
+            'cacheWriteTokens',
+            'precedence is detail → search → near → roster',
+            '(ignored:'
+        )) {
+            if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 blackpig_query 面 $needle") }
+        }
+        # near 必填的拒错原文（逐字，改动 11 写死）
+        if (-not $rosterText.Contains('near is required: pass the absolute path this job will touch, or near:"*" for the full roster')) {
+            [void]$worklogProblems.Add('blackpig_query 缺 near 必填的拒错原文')
+        }
+    }
+    # 注：本文件的 `$guardPath` 指的是 blackpig-file-guard.mjs，所以这里另取一个局部变量。
+    $guardV10Path = Join-Path $pkgDir 'guard-v10.mjs'
+    if (Test-Path -LiteralPath $guardV10Path -PathType Leaf) {
+        $guardV10Text = Get-Content -LiteralPath $guardV10Path -Raw -Encoding UTF8
+        if (-not $guardV10Text.Contains("'blackpig_query'")) { [void]$worklogProblems.Add('guard-v10.mjs 的 DEFAULT_KEEP 缺 blackpig_query') }
+    }
+    # (d3) 批次 11：blackpig_subagent_preset 的复用 / CLOSE / 降级回执。
+    # CLOSE（parseCloseDirective）与「CLOSE 先于 duplicate-task」已由 (g) 的任务台账断言覆盖，不重复。
+    if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
+        $rosterReuseText = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
+        foreach ($needle in @('reusable-worker-exists', 'stop: do not retry', "degraded: ['reuse-choice-required']")) {
+            if (-not $rosterReuseText.Contains($needle)) { [void]$worklogProblems.Add("blackpig_subagent_preset 契约缺 $needle") }
+        }
+    }
+
+    # (d4) 批次 11：send_to_subagent 的 interrupt 默认值与 messageId 语义。
+    if (Test-Path -LiteralPath $cordisIdlePath -PathType Leaf) {
+        $sendPatchText = Get-Content -LiteralPath $cordisIdlePath -Raw -Encoding UTF8
+        if (-not $sendPatchText.Contains('interruptBeforeSend: false')) {
+            [void]$worklogProblems.Add('包内 cordis.patch.yml 缺 interruptBeforeSend: false（send 默认不应先打断）')
+        }
+    }
+    if (Test-Path -LiteralPath $subtalkPath -PathType Leaf) {
+        $subtalkSendText = Get-Content -LiteralPath $subtalkPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            'WHAT THE RETURN PROVES: `messageId` = host admission only → the message is in the inbox, ',
+            'NOT that the child stopped or read it.'
+        )) {
+            if (-not $subtalkSendText.Contains($needle)) { [void]$worklogProblems.Add("blackpig_send_to_subagent 缺 messageId/入箱语义: $needle") }
+        }
+    }
+
+    # (d5) 批次 11：file_info 三个硬上限。
+    $fileInfoPath = Join-Path $pkgDir 'file-info.mjs'
+    if (-not (Test-Path -LiteralPath $fileInfoPath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 file-info.mjs')
+    } else {
+        $fileInfoText = Get-Content -LiteralPath $fileInfoPath -Raw -Encoding UTF8
+        foreach ($needle in @('const MAX_ENTRIES = 200', 'const MAX_BYTES = 8192', 'const MAX_PATHS = 256')) {
+            if (-not $fileInfoText.Contains($needle)) { [void]$worklogProblems.Add("file-info.mjs 缺 $needle") }
+        }
+    }
+
+    # (d6) 批次 11：团队三工具显隐（权威判据 agentTeams.isEnabled）。
+    if (Test-Path -LiteralPath $guardV10Path -PathType Leaf) {
+        $guardTeamText = Get-Content -LiteralPath $guardV10Path -Raw -Encoding UTF8
+        foreach ($needle in @('const TEAM_CONTROL_TOOLS', 'const teamOn = new WeakMap()', 'agentTeams.isEnabled(agent)')) {
+            if (-not $guardTeamText.Contains($needle)) { [void]$worklogProblems.Add("guard-v10.mjs 缺团队三工具显隐契约 $needle") }
+        }
+    }
+
+    # (d7) 批次 11：tools/pre-execute 是 waterfall。纯字符串检查抓不到「漏 return next()」，
+    # 所以这里真的加载 guard、抓出全部 pre-execute 监听器、逐个调用并检查返回值可读。
+    # 探针随 verify.ps1 内联生成到 %TEMP%，发行时不依赖工作区里的任何辅助文件。
+    $waterfallProbeFile = Join-Path $env:TEMP ('bp-preexecute-probe-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.mjs')
+    $waterfallProbe = @'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const target = process.argv[2]
+if (!target) { console.error('usage: node probe.mjs <guard-v10.mjs>'); process.exit(2) }
+const handlers = []
+const quiet = () => {}
+const ctx = {
+  on(event, fn) { handlers.push({ event, fn }); return () => {} },
+  get() { return undefined },
+  logger: { warn: quiet, info: quiet, error: quiet, debug: quiet },
+  effect(fn) { try { const r = typeof fn === 'function' ? fn() : undefined; return typeof r === 'function' ? r : () => {} } catch { return () => {} } },
+  inject() { return [] },
+  set() {},
+  emit() {},
+}
+const mod = await import(pathToFileURL(path.resolve(target)).href)
+mod.apply(ctx, { enabled: true, presetId: 'blackpigmodel', keep: [], extraDeny: [], hardDeny: true })
+const pre = handlers.filter((h) => h.event === 'tools/pre-execute')
+if (pre.length === 0) {
+  console.log('RESULT: FAIL (no tools/pre-execute listener registered)')
+  process.exit(1)
+}
+const SENTINEL = Object.freeze({ kind: 'allow', marker: 'from-host-downstream' })
+const exec = {
+  name: 'list_agents', arguments: {}, callId: 'preexecute-probe',
+  agent: undefined, parent: undefined, signal: new AbortController().signal, session: {},
+}
+let failures = 0
+for (let i = 0; i < pre.length; i++) {
+  const fn = pre[i].fn
+  if (typeof fn !== 'function') {
+    console.log(`  listener[${i}] FAIL: not a function`)
+    failures++
+    continue
+  }
+  if (fn.length < 2) {
+    console.log(`  listener[${i}] FAIL: fn.length=${fn.length} < 2 (missing next parameter)`)
+    failures++
+  }
+  let out
+  let threw = null
+  try {
+    out = await fn(exec, async () => SENTINEL)
+  } catch (error) {
+    threw = error
+  }
+  if (threw) {
+    console.log(`  listener[${i}] FAIL: threw ${threw.message}`)
+    failures++
+    continue
+  }
+  if (out === undefined || out === null) {
+    console.log(`  listener[${i}] FAIL: returned ${String(out)} (host would crash reading decision.kind)`)
+    failures++
+    continue
+  }
+  let kind
+  try { kind = out && out.kind } catch (error) { kind = 'READ_THREW:' + error.message }
+  if (kind === undefined) {
+    console.log(`  listener[${i}] FAIL: returned value has no readable kind`)
+    failures++
+    continue
+  }
+  console.log(`  listener[${i}] OK: fn.length=${fn.length}, returned kind=${String(kind)}`)
+}
+console.log(failures === 0 ? `RESULT: PASS (${pre.length} pre-execute listener(s) preserve the waterfall)` : `RESULT: FAIL (${failures} broken listener check(s))`)
+process.exit(failures === 0 ? 0 : 1)
+'@
+    $waterfallOut = New-Object System.Collections.ArrayList
+    $waterfallExit = -1
+    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $nodeCmd) {
+        [void]$worklogProblems.Add('瀑布契约无法执行：找不到 node')
+    } else {
+        try {
+            $encProbe = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($waterfallProbeFile, $waterfallProbe, $encProbe)
+            $oldEap = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & $nodeCmd.Source $waterfallProbeFile $guardV10Path 2>&1 | ForEach-Object {
+                    if ($null -eq $_) { return }
+                    if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$waterfallOut.Add([string]$_.Exception.Message) }
+                    else { [void]$waterfallOut.Add([string]$_) }
+                }
+                $waterfallExit = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $oldEap
+            }
+        } catch {
+            [void]$worklogProblems.Add('瀑布契约探针执行异常: ' + $_.Exception.Message)
+        } finally {
+            if (Test-Path -LiteralPath $waterfallProbeFile) { Remove-Item -LiteralPath $waterfallProbeFile -Force -ErrorAction SilentlyContinue }
+        }
+        $waterfallLines = @($waterfallOut | ForEach-Object { [string]$_ })
+        $waterfallPass = @($waterfallLines | Where-Object { $_ -match '^RESULT: PASS' })
+        if ($waterfallExit -ne 0 -or $waterfallPass.Count -eq 0) {
+            $waterfallTail = (@($waterfallLines | Select-Object -Last 4) -join ' | ')
+            [void]$worklogProblems.Add(("tools/pre-execute 瀑布契约失败（node exit {0}）: {1}" -f $waterfallExit, $waterfallTail))
+        }
+    }
+
+    # 2026-12-01 修正判据位置：keep 列表写在**包内** cordis.patch.yml 的 blackpig-guard 段
+    # （本部署 profile 侧 cordis.patch.yml 根本没有 blackpig-guard，那是「用户要额外
+    #  放行第三方工具」时才写的覆盖层）。原判据只读 $patchPath(=profile 侧) ⇒ 必误报
+    #  「keep 缺 blackpig_query」。与 2026-11-23 plugin-check 把 preset 判据从
+    #  「只读 profile patch」扩成「profile + 包内 patch 合并」是同一类错误。
+    # 判据：包内 patch 必须有；profile 侧若存在 keep 覆盖，也必须含（覆盖是整体替换不是合并）。
+    $pkgPatchPath = Join-Path $pkgDir 'cordis.patch.yml'
+    if (Test-Path -LiteralPath $pkgPatchPath -PathType Leaf) {
+        $pkgPatchText = Get-Content -LiteralPath $pkgPatchPath -Raw -Encoding UTF8
+        if (-not $pkgPatchText.Contains('- blackpig_query')) { [void]$worklogProblems.Add('包内 cordis.patch.yml 的 keep 缺 blackpig_query') }
+    } else {
+        [void]$worklogProblems.Add('包内 cordis.patch.yml 不存在')
+    }
+    if (Test-Path -LiteralPath $patchPath -PathType Leaf) {
+        $patchText = Get-Content -LiteralPath $patchPath -Raw -Encoding UTF8
+        if ($patchText -match '(?m)^\s*keep\s*:' -and -not $patchText.Contains('- blackpig_query')) {
+            [void]$worklogProblems.Add('profile cordis.patch.yml 覆盖了 keep 但缺 blackpig_query')
+        }
+    }
+
+    # (e) INPUT 参数说明。批次 1 改动 16 之后两个工具又不同了：
+    #   · blackpig_subagent_preset（prompt）仍静态断言 `INPUT none` 口径（那句只在 prompt 侧保留）；
+    #   · blackpig_send_to_subagent（message）的本义是 brief 正文、不是路径，改断言三段契约 + `briefGaps` 拒绝句。
+    $inputNeedle = 'If the task is exploratory or its scope is a broad area, write `none`'
+    $messageBriefNeedles = @('`TASK:` what to do', '`INPUT:` the absolute paths it should read', '`OUT:` what must come back', 'briefGaps', 'brief-not-structured')
+    # 批次 1（改动 16）：prompt 侧那行 `none` 样板**已故意删除**（去重、约 461 B）。
+    # 故这里反过来断言「不许回退」：再出现就是有人把它加回去了。
+    if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
+        $rosterText = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
+        if ($rosterText.Contains($inputNeedle)) { [void]$worklogProblems.Add('blackpig_subagent_preset 的 prompt 参数又写回了已删除的 INPUT none 样板（批次 1 改动 16 已删）') }
+        # brief 三段契约仍必须在 prompt 参数上可见
+        foreach ($needle in @('`TASK:` what to do', '`INPUT:` which files to read', '`OUT:` what to return')) {
+            if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig_subagent_preset 的 prompt 参数缺 brief 契约说明 $needle") }
+        }
     }
     if (Test-Path -LiteralPath $subtalkPath -PathType Leaf) {
         $subtalkText = Get-Content -LiteralPath $subtalkPath -Raw -Encoding UTF8
-        if (-not $subtalkText.Contains($inputNeedle)) { [void]$worklogProblems.Add('send_to_subagent 的 message 参数缺 INPUT none 说明') }
+        foreach ($needle in $messageBriefNeedles) {
+            if (-not $subtalkText.Contains($needle)) { [void]$worklogProblems.Add("blackpig_send_to_subagent 的 message 参数缺 brief 契约说明段 $needle") }
+        }
+        if ($subtalkText.Contains($inputNeedle)) { [void]$worklogProblems.Add('blackpig_send_to_subagent 的 message 参数仍写着路径口径（应改写为 brief 正文口径）') }
     }
 
     # (f) 统一清理策略（批次二）：共享常量 + 三处启动清理 + 剔除 gave-up + [SETTLE-STUCK]
@@ -1009,10 +1233,10 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
     }
 
     if ($worklogProblems.Count -gt 0) {
-        Report 'FAIL' '6/6' '记账员/Reuse candidate/INPUT none/统一清理/任务台账 静态断言' ($worklogProblems -join '; ')
-        [void]$script:verdicts.Add('记账员/Reuse candidate/INPUT none/统一清理/任务台账 静态断言未过')
+        Report 'FAIL' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' ($worklogProblems -join '; ')
+        [void]$script:verdicts.Add('记账员/契约/瀑布/统一清理/任务台账断言未过')
     } else {
-        Report 'OK' '6/6' '记账员/Reuse candidate/INPUT none/统一清理/任务台账 静态断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 阈值 65%（具名常量，超限排除记 warn）、行宽 200；Overlap 保留；两个工具的 INPUT none 说明都在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件'
+        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑'
     }
 }
 
@@ -1028,7 +1252,7 @@ if ($script:verdicts.Count -eq 0) {
 } else {
     $verdict = ('有 ' + $script:verdicts.Count + ' 处待处理: ' + ($script:verdicts -join '; '))
 }
-Write-Output (" 结论（非检查项；检查项 0/5 – 5/5）: {0}" -f $verdict)
+Write-Output (" 结论（非检查项；检查项 0/5 – 6/6）: {0}" -f $verdict)
 Write-Output (" (FAIL {0} / WARN {1})" -f $script:failCount, $script:warnCount)
 if ($codeOut -eq 0) {
     Write-Output (' 下一步: 重启 DSH 后新建会话，preset 里应能看到「黑猪模式」。')

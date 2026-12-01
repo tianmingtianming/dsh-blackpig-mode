@@ -3,7 +3,7 @@
  *
  * ── 它解决什么 ────────────────────────────────────────────────────────────────
  *
- * 黑猪模式里，大脑把活拆开派给多个 worker（`subagent_preset` / `send_to_subagent`）。
+ * 黑猪模式里，大脑把活拆开派给多个 worker（`blackpig_subagent_preset` / `blackpig_send_to_subagent`）。
  * 两个 worker 被派到**同一个文件**时，宿主默认行为是「后写者无条件覆盖」：
  * `dsh-tool-fs` 的 write 调 `ctx.waterfall('fs/write-intent', target, exec, () => void 0)`，
  * 没有策略时返回 `undefined`，`dsh-fs` 的注释写明 "omission allows unconditional
@@ -759,7 +759,7 @@ function sessionIdOf(actor) {
 /**
  * 读一个 agent 的显示名（派活时的 `description`）。
  *
- * `dsh-subagent` 把 `subagent_preset` 的 `description` 作为 `label` 冻进子会话的
+ * `dsh-subagent` 把 `blackpig_subagent_preset` 的 `description` 作为 `label` 冻进子会话的
  * `subagent/descriptor`（`dsh-tool-subagent/lib/index.js:470`），宿主自己的
  * `describe()` 也是从这个投影取 label 的。这里按同样路径读、全程兜错：
  * label 只是**给人看的补充信息**，读不到就退到 id 前缀，绝不因此影响判定。
@@ -781,7 +781,7 @@ function labelOf(agent) {
  * 四要素里的「持有者身份」。
  *
  * 有 label 给 label（人一眼认得）；没有就给完整 childSessionId —— 文案里的
- * `childSessionId=<全文>` 可原样粘进 `send_to_subagent` 的 `agent_id`，
+ * `childSessionId=<全文>` 可原样粘进 `blackpig_send_to_subagent` 的 `agent_id`，
  * 绝不是被截断的半个 id（截断的 id 不可复原、不可执行，等于没给）。
  */
 function ownerIdentity(claim) {
@@ -804,7 +804,7 @@ function heldSeconds(claim, now) {
  *   (a) displayPath        —— 到底是哪个文件
  *   (b) 持有者身份          —— label 或可复原的 childSessionId
  *   (c) 持有起始时间（相对秒）
- *   (d) 具体可执行的下一步    —— 用 send_to_subagent 交给同一个 worker；或等它结束
+ *   (d) 具体可执行的下一步    —— 用 blackpig_send_to_subagent 交给同一个 worker；或等它结束
  */
 function refusalMessage(target, claim, now) {
   const displayPath = target?.displayPath ?? target?.targetKey ?? '<unknown>'
@@ -813,7 +813,7 @@ function refusalMessage(target, claim, now) {
     `cannot write "${displayPath}": file is claimed by another worker ` +
     `(${ownerIdentity(claim)}, holding for ${seconds}s). ` +
     `这个文件已被另一个 worker 占用：不要另派工人写同一文件，也不要覆盖它。` +
-    `下一步二选一：① 用 send_to_subagent 把这次修改交给同一个 worker` +
+    `下一步二选一：① 用 blackpig_send_to_subagent 把这次修改交给同一个 worker` +
     `（agent_id=${claim.ownerSessionId}）；② 等它结束后重试本次写入。`
   )
 }

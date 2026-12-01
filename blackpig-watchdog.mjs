@@ -8,7 +8,7 @@
  *
  * ── 它解决什么 ────────────────────────────────────────────────────────────────
  *
- * 黑猪模式里，大脑把活派给 worker（`subagent_preset`）后结束回合，等 worker 的
+ * 黑猪模式里，大脑把活派给 worker（`blackpig_subagent_preset`）后结束回合，等 worker 的
  * 完成通知。宿主没有任何子代理步数上限、空闲超时或看门狗：worker **静默卡死**
  * （反复改同一段、陷在构造里、工具永远不返回、模型调用永不结束）时，父会话什么
  * 都收不到，整个任务停在半空，界面上看不出异常。父侧必须自己计时，并在**确认
@@ -174,6 +174,10 @@ import { bootSweep, RETAIN } from './blackpig-retention.mjs'
 
 /** 全局状态键。`Symbol.for` 让同进程多份副本/多次 apply 共享同一份事实。 */
 const STATE_KEY = Symbol.for('dsh-blackpig-mode:watchdog:v1')
+
+// 批次 1（改动 23 / A-3）：`state()` 读不到时 tick 直接 return，完全无痕迹（看门狗“在跑”但什么都没检）。
+// 模块级计数不进 `state()`（它本身就是读不到状态的情形）；`watchdogSnapshot()` 把它披露为 `stateUnavailable`。
+const STATE_UNAVAILABLE = { count: 0, lastReason: '' }
 
 /** 默认静默阈值 N1：10 分钟。长到不会误杀长工具/长生成/长命令，短到卡死不会拖整晚。 */
 export const DEFAULT_SILENCE_MS = 600000
@@ -436,6 +440,31 @@ function state() {
   return current
 }
 
+/**
+ * 代表一次运行期 warn（给拿不到 `instance.warn` 的模块级函数用）。
+ *
+ * 批次 1（改动 23 / B 级）：`probeJobs` / `readSettleRecords` / `parentFactsOf` 的 harvest
+ * 都是模块级纯函数，原来只能“静默吞掉”。这里按「当前挂载实例的 logger」写，
+ * 实例不存在就写 `console.warn`（不能因为没有 logger 而丢掉这条事实）；两条通道都抛错也不能反过来炸掉看门狗。
+ * @param message - 要记的一行。
+ */
+function runtimeWarn(message) {
+  try {
+    const instance = state().active
+    if (typeof instance?.warn === 'function') {
+      instance.warn(message)
+      return
+    }
+  } catch {
+    // 状态都读不到 ⇒ 走 console。
+  }
+  try {
+    console.warn('blackpig-watchdog: ' + message)
+  } catch {
+    // 连控制台都不能用 ⇒ 只能丢弃。
+  }
+}
+
 /** 任意抛出值 → 一行文本（不让 `String()` 自己再炸）。 */
 function messageOf(error) {
   try {
@@ -594,8 +623,10 @@ function probeJobs(ctx, childId) {
       if (ownerIdOf(view) !== childId) continue
       total++
       if (view?.status === 'running' || view?.status === 'stopping') running++
-    } catch {
+    } catch (error) {
       // 单条投影读炸不影响其余条目；读不到的那条按「不是这个孩子的」处理。
+      // 批次 1（改动 23 / B）：但不能“完全没声”—— 判活证据被吃掉一条就可能多发一条误报。留一行日志。
+      runtimeWarn('jobs.list() item of child=' + childId + ' was unreadable and was skipped: ' + messageOf(error))
     }
   }
   return { ok: true, running, total }
@@ -834,7 +865,7 @@ function probe(ctx, childId, entry) {
  * 发给父会话的 notice 正文。
  *
  * 四要素（缺一不可）：`[WATCHDOG-STALLED]` 标记、childSessionId（完整、可原样粘进
- * `send_to_subagent` 的 `agent_id`）、静默秒数、四证全空的状态；再给协调者三个
+ * `blackpig_send_to_subagent` 的 `agent_id`）、静默秒数、四证全空的状态；再给协调者三个
  * **可执行**选项（继续等 / 追问 / 放弃）。
  *
  * 长度是硬约束：notice 是 user 角色消息，会占父会话的上下文 —— 正文封顶
@@ -849,10 +880,10 @@ function noticeText(childId, silentMs) {
   const secs = Math.round(silentMs / 1000)
   const head = `${NOTICE_MARKER} 工人 ${childId} 静默 ${secs}s`
   // 一级：四证明细 + 三个完整选项（常规 id 都能进这一档）。
-  const full = `${head}，四证全空(无生成/无在飞工具/无job/无审批)。可继续等/send_to_subagent 追问/stop_subagent 放弃。`
+  const full = `${head}，四证全空(无生成/无在飞工具/无job/无审批)。可继续等/blackpig_send_to_subagent 追问/blackpig_stop_subagent 放弃。`
   if (full.length <= NOTICE_MAX_CHARS) return full
   // 二级：砍掉四证明细，保留结论与三个完整选项（id 很长时用这一档）。
-  const compact = `${head}，四证全空。可继续等/send_to_subagent 追问/stop_subagent 放弃。`
+  const compact = `${head}，四证全空。可继续等/blackpig_send_to_subagent 追问/blackpig_stop_subagent 放弃。`
   if (compact.length <= NOTICE_MAX_CHARS) return compact
   // 三级：只剩标记 + id + 秒数 + 三个动作（仍然可执行，只是没了工具名）。
   // 到这一档说明 childSessionId 本身已经几十个字符，任何写法都塞不进 120 字。
@@ -1038,7 +1069,10 @@ function readSettleRecords(parentId) {
         stuckNotified: item.stuckNotified === true,
       }))
       .filter((item) => item.childId !== '')
-  } catch {
+  } catch (error) {
+    // 批次 1（改动 23 / B）：台账读不到 ⇒ 空集是安全方向（不误认账），但必须可见，
+    // 否则「一直不补发」在现场看起来与「没欠账」完全一样。
+    runtimeWarn('reading the settlement ledger of parent=' + parentId + ' failed; treated as no records: ' + messageOf(error))
     return []
   }
 }
@@ -1246,7 +1280,9 @@ function recordReceivable(warn, parentId, childId, stopReason, at) {
  *
  * @returns `{ settled: Set<childId>, receipts: Set<string> }`（receipts 是正文文本集合）。
  */
-function parentFactsOf(ctx, agent, parentId) {
+// 批次 1（改动 17）：`ctx.sessionQuery.readSession()` 在宿主里是 **async**（下面 `:1348` 原来没 await，
+// 拿到的是 Promise），所以这个函数必须是 async，上游五个函数一起改。
+async function parentFactsOf(ctx, agent, parentId) {
   const settled = new Set()
   const receipts = new Set()
   // 每条凭据带上它的事件 `seq`。**这是为了不依赖 tick 边界的核心**：
@@ -1327,8 +1363,10 @@ function parentFactsOf(ctx, agent, parentId) {
             if (id !== undefined && seq !== undefined && !receiptIds.has(id)) receiptIds.set(id, seq)
           }
         }
-      } catch {
+      } catch (error) {
         // 单条事件形状不对只跳过它。
+        // 批次 1（改动 23 / B）：但「形状不对」与「不是凭据」不同，跳过的事件会让认账宁可不认。
+        runtimeWarn('one event of parent=' + parentId + ' could not be harvested: ' + messageOf(error))
       }
     }
     return maxSeq
@@ -1345,10 +1383,11 @@ function parentFactsOf(ctx, agent, parentId) {
     // 活对象读不到就走冷读。
   }
   try {
-    const read = ctx.sessionQuery?.readSession?.(parentId)
-    // `readSession` 在宿主里是同步返回（`cold-read.ts`）；若将来变异步，这里按
-    // 「拿不到」处理 —— 宁可这一轮不补，也不要把 Promise 当事件数组遍历。
-    if (read !== null && typeof read === 'object' && typeof read.then !== 'function') {
+    // 批次 1（改动 17）：必须 `await`。原来没 await，`read` 是个 Promise，下面的「不是 thenable」
+    // 判断恰恰把**成功返回的冷读**当成「拿不到」丢掉 ⇒ 冷读路径从未真正生效。
+    const read = await ctx.sessionQuery?.readSession?.(parentId)
+    // 正确写法：拿到一个非空对象就读 `events`；不再反过来要求「不是 thenable」。
+    if (read !== null && read !== undefined && typeof read === 'object') {
       const maxSeq = harvest(read.events)
       return { settled, receipts, receiptSeqs, receiptIds, upperSeq: maxSeq, source: 'cold' }
     }
@@ -1527,7 +1566,7 @@ function settleNoticeText(childId, stopReason) {
   const reason = stopReason === '' ? 'unknown' : stopReason
   const full =
     `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（stopReason=${reason}），` +
-    '该工人已结束但结算通知缺失。可选：重派 / send_to_subagent 追问 / 放弃。'
+    '该工人已结束但结算通知缺失。可选：重派 / blackpig_send_to_subagent 追问 / 放弃。'
   if (full.length <= SETTLE_NOTICE_MAX_CHARS) return full
   return `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（${reason}），该工人已结束但结算通知缺失。重派/追问/放弃。`
 }
@@ -1612,7 +1651,7 @@ function parentWakeability(ctx, parentId) {
  * @param parentId - 父会话 id。
  * @param agent - 父 agent（活对象）；取不到时用 `agents.get` 再取一次。
  */
-function reconcileParent(ctx, warn, parentId, agent, now) {
+async function reconcileParent(ctx, warn, parentId, agent, now) {
   let bag
   try {
     bag = state()
@@ -1630,7 +1669,7 @@ function reconcileParent(ctx, warn, parentId, agent, now) {
   }
   if (candidates.size === 0) return
 
-  const facts = parentFactsOf(ctx, agent, parentId)
+  const facts = await parentFactsOf(ctx, agent, parentId)   // 批次 1（改动 17）：冷读已变异步
   const wake = parentWakeability(ctx, parentId)
 
   const remaining = []
@@ -1932,7 +1971,7 @@ function harvestSpawnedFromAgents(ctx, bag, now) {
  * {@link CTX_RESET_PCT} 以下才移除，从而允许压缩后再涨上去时重新提醒。
  * 取不到 `sessionProjections` ⇒ 整个机制静默停用并 warn **一次**。
  */
-function sweepContext(ctx, warn, now) {
+async function sweepContext(ctx, warn, now) {
   let bag
   try {
     bag = state()
@@ -1981,7 +2020,13 @@ function sweepContext(ctx, warn, now) {
     let usage
     try {
       usage = contextUsageOf(ctx, resolved.agent)
-    } catch {
+    } catch (error) {
+      // 批次 1（改动 19）：这里 `continue` 是对的（不能拿猜的数去提醒），但**必须留痕** ——
+      // 两个真实事例上就是这里“一个字都不写”地把 `[CTX-HIGH]` 吞掉了。并计入 `bag.ctxUnread`。
+      bag.ctxUnread = (Number.isFinite(bag.ctxUnread) ? bag.ctxUnread : 0) + 1
+      warn(
+        `[CTX-HIGH] child=${childId} context usage could not be read (reminder skipped this tick; ctxUnread=${bag.ctxUnread}): ${messageOf(error)}`,
+      )
       continue
     }
     if (usage === undefined) continue
@@ -2016,7 +2061,7 @@ function sweepContext(ctx, warn, now) {
       const parentAgent = known.parentId === undefined ? undefined : agentById(ctx, known.parentId).agent
       const parentFacts = known.parentId === undefined
         ? { receipts: new Set(), receiptSeqs: new Map() }
-        : parentFactsOf(ctx, parentAgent, known.parentId)
+        : await parentFactsOf(ctx, parentAgent, known.parentId)   // 批次 1（改动 17）
       // 与结算对账同一条判据：**按消息 id 精确认账**（没有 id 才退回正文 + seq）。
       const confirmed = receiptProvesDelivery(parentFacts, CTX_NOTICE_MARKER, childId, known.sentMessageId, known.sentAboveSeq)
       if (confirmed) {
@@ -2079,12 +2124,17 @@ function sweepContext(ctx, warn, now) {
  *   ② 结算对账 A+B（{@link reconcileAll}）
  *   ③ 上下文阈值提醒（{@link sweepContext}）
  */
-function tick(instance, now) {
+async function tick(instance, now) {   // 批次 1（改动 17）：冷读变异步。导出的 `watchdogTick` 随之变成 Promise（破坏性变更）
   const { ctx, warn, silenceMs } = instance
   let bag
   try {
     bag = state()
-  } catch {
+  } catch (error) {
+    // 批次 1（改动 23 / A-3）：原来这里 `return` 完全无痕迹——看门狗看上去在跑、实际一轮什么都没检。
+    // 计数 + warn，并由 `watchdogSnapshot().stateUnavailable` 披露。
+    STATE_UNAVAILABLE.count += 1
+    STATE_UNAVAILABLE.lastReason = messageOf(error)
+    warn(`watchdog state is unavailable, so this tick did nothing (stateUnavailable=${STATE_UNAVAILABLE.count}): ${STATE_UNAVAILABLE.lastReason}`)
     return
   }
   for (const [childId, entry] of [...bag.watched]) {
@@ -2151,14 +2201,14 @@ function tick(instance, now) {
 
   // ② 结算对账（各自 try：对账炸了不能连带影响 ③，更不能影响上面已跑完的 ①）。
   try {
-    reconcileAll(ctx, warn, now)
+    await reconcileAll(ctx, warn, now)   // 批次 1（改动 17）：冷读已变异步，不 await 就会丢异常成 unhandled rejection
   } catch (error) {
     warn(`settlement reconciliation threw and was contained: ${messageOf(error)}`)
   }
 
   // ③ 上下文阈值提醒。
   try {
-    sweepContext(ctx, warn, now)
+    await sweepContext(ctx, warn, now)   // 批次 1（改动 17）
   } catch (error) {
     warn(`context-usage sweep threw and was contained: ${messageOf(error)}`)
   }
@@ -2170,7 +2220,7 @@ function tick(instance, now) {
  * 父的来源三处合并：内存「应收」表、本进程 `agents` 注册表、磁盘台账目录。
  * B 部分（重启）靠第三处：内存和注册表都没了，只有目录还在。
  */
-function reconcileAll(ctx, warn, now) {
+async function reconcileAll(ctx, warn, now) {
   let bag
   try {
     bag = state()
@@ -2198,7 +2248,7 @@ function reconcileAll(ctx, warn, now) {
     try {
       const resolved = agentById(ctx, parentId)
       const agent = resolved.ok === true ? resolved.agent : undefined
-      reconcileParent(ctx, warn, parentId, agent, now)
+      await reconcileParent(ctx, warn, parentId, agent, now)   // 批次 1（改动 17）
     } catch (error) {
       warn(`reconciling parent=${parentId} threw; skipped this tick. Underlying error: ${messageOf(error)}`)
     }
@@ -2253,7 +2303,7 @@ export function apply(ctx, config) {
   const tickMs = resolveMs(config?.tickMs, TICK_ENV, DEFAULT_TICK_MS)
   // 时钟：唯一允许注入的非业务依赖（离线单测靠它把「15 分钟」压成一瞬间）。生产恒为 Date.now。
   const clock = typeof config?.now === 'function' ? config.now : Date.now
-  const instance = { ctx, warn, silenceMs, tickMs, clock }
+  const instance = { ctx, warn, silenceMs, tickMs, clock, tickInFlight: false }   // `tickInFlight` = 防重入标记（批次 1）
 
   // 供 `watchdogTick()` / `watchdogSnapshot()` 使用（测试与人工排障的入口）。
   try {
@@ -2450,11 +2500,21 @@ export function apply(ctx, config) {
   let timer
   try {
     timer = setInterval(() => {
-      try {
-        tick(instance, clock())
-      } catch (error) {
-        warn(`a watchdog tick threw and was contained: ${messageOf(error)}`)
+      // 批次 1（改动 17）：`tick` 已是 async，必须 `void ... .catch(...)`，否则抛出的错变成 unhandled rejection
+      // （既不 warn，也可能把进程带走）。另外 **防重入**：上一轮还在跑就跳过本轮，
+      // 否则慢对账（盘台账多时每个父都要 await 一次冷读）会堆出并行轮次。
+      if (instance.tickInFlight === true) {
+        warn('the previous watchdog tick is still running; this interval firing was skipped (no overlap)')
+        return
       }
+      instance.tickInFlight = true
+      void tick(instance, clock())
+        .catch((error) => {
+          warn(`a watchdog tick threw and was contained: ${messageOf(error)}`)
+        })
+        .finally(() => {
+          instance.tickInFlight = false
+        })
     }, tickMs)
     timer?.unref?.()
   } catch (error) {
@@ -2513,19 +2573,31 @@ export function apply(ctx, config) {
  * @param now - 巡检时刻（默认 `Date.now()`；测试用假时间推进静默阈值）。
  * @returns 是否真的跑了一轮（没有已挂载实例时为 `false`）。
  */
-export function watchdogTick(now) {
+// ⚠️ 批次 1（改动 17）**破坏性变更**：导出的这个 API 从「同步返回 boolean」变成「返回 `Promise<boolean>`」
+// （冷读必须 await）。同步断言 `watchdogTick() === true` 的离线单测与调用方必须改成 `await`。
+// 调用方审计：仓内除本文件外无导入（拓展点是 `watchdogSnapshot()` 与 `blackpig-watchdog.mjs` 导出表）。
+// 防重入与定时器共用同一个标记：重入时不并行跑，直接返回 false。
+export async function watchdogTick(now) {
   const bag = state()
   const instance = bag.active
   if (instance === undefined) return false
+  if (instance.tickInFlight === true) return false
   const at = now === undefined ? instance.clock() : now
-  tick(instance, at)
+  instance.tickInFlight = true
+  try {
+    await tick(instance, at)
+  } finally {
+    instance.tickInFlight = false
+  }
   return true
 }
 
 /**
  * 只读快照（诊断用）。返回深拷贝，调用方改不坏内部状态。
  *
- * @returns `{ watched, skipped, active, settle, ctxHigh, ctxUnavailable }`
+ * @returns `{ watched, skipped, active, settle, ctxHigh, ctxUnavailable, ctxUnread, stateUnavailable }`
+ *   · `ctxUnread`（批次 1 改动 19）：`[CTX-HIGH]` 判用量时读失败的次数（历史累计）；
+ *   · `stateUnavailable`（改动 23 / A-3）：`state()` 读不到、整轮 tick 什么都没检的次数与最近原因。
  */
 export function watchdogSnapshot() {
   try {
@@ -2569,9 +2641,13 @@ export function watchdogSnapshot() {
       settle,
       ctxHigh,
       ctxUnavailable: bag.ctxUnavailable?.noted === true,
+      // 批次 1（改动 19）：`[CTX-HIGH]` 读失败次数。为 0 且回执上没有提醒 ⇒ 不是「读失败」而是「没超阈值」。
+      ctxUnread: Number.isFinite(bag.ctxUnread) ? bag.ctxUnread : 0,
+      // 批次 1（改动 23 / A-3）：看门狗本身“看不见”的次数（原来这种情形在快照里完全不存在）。
+      stateUnavailable: { count: STATE_UNAVAILABLE.count, lastReason: STATE_UNAVAILABLE.lastReason },
       active: bag.active === undefined ? undefined : { silenceMs: bag.active.silenceMs, tickMs: bag.active.tickMs },
     }
   } catch {
-    return { watched: {}, skipped: {}, settle: { receivable: {}, sent: [] }, ctxHigh: {}, ctxUnavailable: false, active: undefined }
+    return { watched: {}, skipped: {}, settle: { receivable: {}, sent: [] }, ctxHigh: {}, ctxUnavailable: false, ctxUnread: 0, stateUnavailable: { count: STATE_UNAVAILABLE.count, lastReason: STATE_UNAVAILABLE.lastReason }, active: undefined }
   }
 }

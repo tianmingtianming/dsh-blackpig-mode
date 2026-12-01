@@ -38,8 +38,11 @@
  * 于是名单里每个名字都必然存在，`restrict()` 不会抛错；以后任何新插件注册的工具
  * 也默认对大脑关闭，无需改这个文件。
  *
- * ⚠️ 本层注册的工具（Agent Teams 的 9 个由 `tool-agent-team` 注册在 agent 自己的
- * scope 上）**restrict 摘不掉、也不能出现在 deny 里**，所以必须在保留集里。
+ * ⚠️ 团队工具相关共 7 个名字 = 4 个 `team_task_*`（由 `tool-agent-team` 注册在 agent
+ * 自己的 scope 上，**restrict 摘不掉、也不能出现在 deny 里**，所以必须在保留集里）
+ * + 3 个控制工具名（`send_message` / `list_agents` / `interrupt_agent`，全局层、能摘）。
+ * 但本部署 `tool-subagent-control.config.interrupt: false` 使 `interrupt_agent` 不注册
+ * （功能由 `blackpig_stop_subagent` 覆盖）⇒ **实际可见增量为 6**（4 个任务板 + 2 个控制）。
  *
  * ── 顺序：卸 → 读 → 装 ──────────────────────────────────────────────────────
  *
@@ -217,7 +220,7 @@ const DEFAULT_KEEP = [
   //
   // 为什么砍（用户决定，情况 A）：
   //   · 大脑不需要**看内容**，它需要**核实交付**——而核实要的是字节数/存在性，
-  //     不是正文。`file_info` 正是为此移植进来的（一次调用给一组路径 + 总字节数）。
+  //     不是正文。`blackpig_file_info` 正是为此移植进来的（一次调用给一组路径 + 总字节数）。
   //   · 留 `read` 就必须留它那 10 处配套规则（limit≤60、每轮 3 次、累计 20 次软上限、
   //     重复查询闸门），**规则比功能还多**，而且模型总会忍不住自己上手。
   //   · 要看内容的正路是「派代理去看，要求带行号和原文」——这与 Claude Code
@@ -230,20 +233,20 @@ const DEFAULT_KEEP = [
   // 只读元数据：字节数 / 类型 / 存在性 / 一次多路径的总和。
   // 它是砍掉 read 之后查「存在性 / 字节数」的手段之一（另有 read_image、job_output），
   // 但只有它能一次查多个路径并给出总字节数，必须在这个保留集里。
-  'file_info',
+  'blackpig_file_info',
 
-  // ── 列目录条目名（2026-11-24 阶段 3：已并入 file_info）──
+  // ── 列目录条目名（2026-11-24 阶段 3：已并入 blackpig_file_info）──
   //
-  // 原 `ls` 工具已删除：列名改由 `file_info` 传 `list: true` + `path` 完成
+  // 原 `ls` 工具已删除：列名改由 `blackpig_file_info` 传 `list: true` + `path` 完成
   // （直接子条目、名字 / dir|file / 字节数；硬顶 200 条 / 8192 B；不递归、不读正文）。
-  // `file_info` 已在本保留集内，这里不再需要单独的名字。
+  // `blackpig_file_info` 已在本保留集内，这里不再需要单独的名字。
 
   // ── 与一次性代理继续对话（本层注册，restrict 摘不掉、必须进保留集）──
   // blackpig-subtalk 模块自己注册的工具。本层注册的工具:**restrict 摘不掉、
   // 也不进 deny**，所以必须写进保留集；否则 guard 的 keep 白名单兜底会把它自己拦掉
   // （run_code 那次踩过同样的坑）。
-  'send_to_subagent',
-  'stop_subagent',
+  'blackpig_send_to_subagent',
+  'blackpig_stop_subagent',
 
   // ── 一次性代理（临时活派小弟干，干完即散）──
   // 与常驻队友并存：一个任务用谁，由大脑判断。
@@ -273,11 +276,21 @@ const DEFAULT_KEEP = [
   //
   // 插件行顺序不影响工具面：旧版曾有「排后面会被静默剔掉」的机制，已随
   // pruneAbsentTeamTools() 改为只观察、不改 keep 而作废（见 cordis.patch.yml 更正段）。
-  'subagent_preset',
+  'blackpig_subagent_preset',
+  // 批次 2（改动 11）：纯只读查询工具（模式名册 / worker 名单 / worker 详情 / 会话内搜索）。
+  // 与上面那行同理：本层注册、必须进保留集，否则 guard 的 keep 白名单兜底会把它自己拦掉。
+  'blackpig_query',
 
   // ── 团队协作（Agent Teams）──
-  // ⚠️ 这 9 个由 tool-agent-team 注册在 agent 自己的 scope 上：
-  //    restrict 既摘不掉、也不能写进 deny（会抛 unknown），必须在保留集里。
+  // 下面 7 行分两类（2026-12-01 定死口径，别再写「9 个」「6 个」）：
+  //   ① team_task_*（4 个）由 tool-agent-team 注册在 agent 自己的 scope 上：
+  //      restrict 既摘不掉、也不能写进 deny（会抛 unknown），必须在保留集里。
+  //   ② send_message / list_agents / interrupt_agent（3 个）由 dsh-tool-subagent-control
+  //      注册在全局层，restrict 能摘；若注册就随团队开关显隐（guard 的 TEAM_CONTROL_TOOLS）。
+  //   合计 4 个 + 3 个名字 = 7 行（保留集口径）；但本部署
+  //   tool-subagent-control.config.interrupt: false 使 interrupt_agent 不注册
+  //   （功能由 blackpig_stop_subagent 覆盖）⇒ **实际可见增量 = 4 + 2 = 6**
+  //   （2026-12-01 真实启动：团队关 12 → 开 18 → 关回 12）。
   'send_message',
   'list_agents',
   'interrupt_agent',
@@ -333,7 +346,7 @@ const DEFAULT_KEEP = [
   // 协议教模型用 recall/remember，工具却不在面上，模型照协议调必撞墙。
   //
   // ⚠️⚠️ 通用化现状：本文件**不写死任何第三方工具名**。`config.keep`（profile 的
-  //      guard 配置行）里现在只留 `subagent_preset`；第三方插件（如记忆插件）的工具
+  //      guard 配置行）里现在只留 `blackpig_subagent_preset`；第三方插件（如记忆插件）的工具
   //      **不再写进 keep**，需要时由该部署的用户自行把精确工具名加进 `keep`。
   //
   //   原因（通用性审计 R1 的 S1/S2）：`dsh-mnemon` **不是 DSH 内置包**（实测：asar
@@ -349,7 +362,7 @@ const DEFAULT_KEEP = [
   //
   //   注意这与「保留集是白名单」不冲突：`config.keep` 本来就是给"某个部署要额外
   //   放行的工具"用的口子（`apply` 里 `for (const entry of config?.keep ?? [])`）。
-  //   本项目的 guard `keep` 段现在只有 `subagent_preset` 一行，第三方工具一个都没有。
+  //   本项目的 guard `keep` 段现在只有 `blackpig_subagent_preset` 一行，第三方工具一个都没有。
   //
   // ⚠️ 工具面不是固定的「几个」：实测真实 standard 子会话的工具面包含整套记忆工具，
   //   远不止 4 个 —— 记忆插件在 host 层无条件注入协议与能力清单，所以工具面会随
@@ -391,7 +404,7 @@ const DEFAULT_KEEP = [
 // 就把它们挡了，这些参数级规则**永远不会执行**。留着是死代码，而且会让后来者
 // 以为「大脑还能查，只是有限制」。
 //
-// 核实手段换成 `file_info`（只读元数据：字节数/类型/存在性/一次多路径总和）。
+// 核实手段换成 `blackpig_file_info`（只读元数据：字节数/类型/存在性/一次多路径总和）。
 // 要看内容就派代理，要求它带行号和原文回来。
 
 /**
@@ -1218,7 +1231,7 @@ function isDelegatedChild(agent) {
  * 它会拿到 `role: 'lead'`。宿主自己在 `spawnAdmitted` 里判 `role !== 'lead'` 时
  * 也会被这个误判坑到（那是宿主的问题），但**我们不能跟着错**。
  *
- * 实测后果（复现过）：一个**黑猪 preset 的子代理**（队友用 `subagent_preset` 派出的）
+ * 实测后果（复现过）：一个**黑猪 preset 的子代理**（队友用 `blackpig_subagent_preset` 派出的）
  * 若被误判成 lead，`guard` 的投递层会把它当大脑收窄 —— pwsh / write / subagent
  * 全被摘掉，代理直接干不了活，而且**它不能再派代理**（少了 subagent）。
  * 从 24 个工具掉到 16 个。
@@ -1466,7 +1479,7 @@ function fallbackToolNames(ctx) {
 
 // `isRepoWidePath()` 与 `warnIsRepoWideLookupFailure()` 已随 `grep` 一起删除
 // （2026-10-31）。它们只服务于「大脑自己 grep」这一条路，工具砍掉后是死代码。
-// 想看文件在哪、有多大，用 `file_info`；想搜内容，派代理。
+// 想看文件在哪、有多大，用 `blackpig_file_info`；想搜内容，派代理。
 
 // `containsRealGlob()` 已随 `grep` 删除（2026-11-02）——
 // 它唯一的调用点在 grep 的 path 判据里，而 grep 已于 2026-10-31 移出保留集。
@@ -1531,7 +1544,7 @@ function ownerPresetId(ctx, agent, warn) {
 // 要解决的问题：大脑把一个步骤做失败了（工具报错），下一句却换个话题继续派活，
 // 失败证据就此蒸发，用户只看到「已完成」。机制化：
 //   · 记录 —— `tools/post-execute` 里把**协调者会话**的失败工具调用记进一本进程内账本；
-//   · 闸门 —— `tools/pre-execute` 里在派活入口（`subagent_preset` / `send_to_subagent`）
+//   · 闸门 —— `tools/pre-execute` 里在派活入口（`blackpig_subagent_preset` / `blackpig_send_to_subagent`）
 //     校验这次 brief 是否带上了那段失败：带上了 → 视为已处理，清除并放行；
 //     没带上 → 拒绝（code `failure-not-delegated`），并给出两条可执行修法。
 //
@@ -1550,7 +1563,7 @@ function ownerPresetId(ctx, agent, warn) {
 // 豁免（不记，理由逐条）：
 //   · `ask_user_question` —— 用户没答 / 取消了不是「动作失败」；把它当失败会让
 //     「问用户」变成需要先派活的错误，机制自相矛盾。
-//   · `subagent_preset` / `send_to_subagent` —— 它们的失败**由它们自己的拒绝文案**处理
+//   · `blackpig_subagent_preset` / `blackpig_send_to_subagent` —— 它们的失败**由它们自己的拒绝文案**处理
 //     （本闸的拒绝、brief 三段校验、派发去重都走那条）。再记一笔会让闸门拦闸门，
 //     形成「派不出去 → 记失败 → 更派不出去」的自我循环。
 //   · 本守卫自己的策略拒绝（`blackpig mode: …` 开头的错误，见 `failureFrom`）——
@@ -1580,10 +1593,10 @@ const FAILED_STEPS_TTL_DEFAULT_MS = 30 * 60 * 1000
 const FAILED_STEPS_TTL_ENV = 'DSH_BLACKPIG_FAILEDSTEP_TTL_MS'
 
 /** 触发闸门的派活入口：跨模式派活（roster 注册）+ 继续对话（subtalk 注册）。 */
-const DELEGATION_TOOLS = new Set(['subagent_preset', 'send_to_subagent'])
+const DELEGATION_TOOLS = new Set(['blackpig_subagent_preset', 'blackpig_send_to_subagent'])
 
 /** 不记失败的三个工具，理由见本段标题注释。 */
-const FAILED_STEPS_EXEMPT = new Set(['ask_user_question', 'subagent_preset', 'send_to_subagent'])
+const FAILED_STEPS_EXEMPT = new Set(['ask_user_question', 'blackpig_subagent_preset', 'blackpig_send_to_subagent'])
 
 /** 取进程内账本；不是 Map（被别的代码写过 / 旧版本残留）就重建，绝不让畸形值带崩机制。 */
 function failedStepsStore() {
@@ -1688,7 +1701,7 @@ function failureFrom(result) {
   }
 }
 
-/** 本次调用能当 brief 用的文本（`subagent_preset` 的 prompt / `send_to_subagent` 的 message）。 */
+/** 本次调用能当 brief 用的文本（`blackpig_subagent_preset` 的 prompt / `blackpig_send_to_subagent` 的 message）。 */
 function delegationBriefText(exec) {
   const args = exec?.arguments
   if (args === null || typeof args !== 'object') return ''
@@ -1787,6 +1800,7 @@ function installFailedStepsGate(options) {
   const inspect = (exec) => {
     const toolName = exec?.name
     if (typeof toolName !== 'string' || !DELEGATION_TOOLS.has(toolName)) return undefined
+    // 2026-12-01：subagent_preset 的 list 参数已删，旧的 list:true 只读豁免一并移除。
     const agent = exec?.agent
     const sessionId = sessionIdOf(agent)
     if (sessionId === undefined) return undefined
@@ -1927,7 +1941,7 @@ export function apply(ctx, config) {
    * `restrictableNames` 是未过滤的完整继承集，才是权威。
    *
    * ⚠️ 求交只对「团队工具」生效，不能对全表生效 —— 否则本层注册的工具
-   * （`send_to_subagent` / `stop_subagent` / `file_info`）不在 `restrictableNames` 里
+   * （`blackpig_send_to_subagent` / `blackpig_stop_subagent` / `blackpig_file_info`）不在 `restrictableNames` 里
    * （那个集合不含本层），会被误删。
    */
   const TEAM_ONLY_TOOLS = new Set([
@@ -1968,6 +1982,14 @@ export function apply(ctx, config) {
    * 换部署/换版本仍成立，不需要维护名字清单。
    */
   const TEAM_CAPABILITY_MARKER = 'team_task_create'
+  /**
+   * 团队**控制**工具（批次 2，改动 1）：全局层注册、restrict 摘得掉 ⇒ 随团队开关显隐。
+   *
+   * 与 `TEAM_CAPABILITY_MARKER` 的区别：标志物回答「这个会话有没有团队」，本集合回答
+   * 「哪几个名字需要跟着开关收起来」。两者都不能混进 `team_task_*`（那 4 个在 agent
+   * 自己的 scope 层，写进 deny 会抛 unknown）。
+   */
+  const TEAM_CONTROL_TOOLS = new Set(['send_message', 'list_agents', 'interrupt_agent'])
   const teamAvailable = (visibleNow) => {
     if (visibleNow === undefined || visibleNow === null) return false
     return visibleNow.has?.(TEAM_CAPABILITY_MARKER) ||
@@ -1995,9 +2017,22 @@ export function apply(ctx, config) {
    * （独立代码审计 2026-10-30 指出，已核实三处确实不一致。）
    *
    * @param name - 工具名。
+   * @param agent - 发起这次询问的 agent（**团队三件套**随它的团队开关显隐，必须传；
+   *   不传时按「团队关」处理 —— 那是安全的那一侧，见 {@link TEAM_CONTROL_TOOLS}）。
    * @returns 是否允许大脑看到并执行。
    */
-  const isCoordinatorTool = (name) => name !== 'run_code' && keep.has(name) && !extraDeny.has(name)
+  const isCoordinatorTool = (name, agent) => {
+    if (name === 'run_code') return false
+    if (!keep.has(name)) return false
+    if (extraDeny.has(name)) return false
+    // 批次 2（改动 1）：`send_message` / `list_agents` / `interrupt_agent` 是**全局层**注册的
+    // 团队控制工具（`dsh-tool-subagent-control` 的 apply() 无条件注册、且不看团队开关），
+    // 所以 restrict 摘得掉 ⇒ 这里再加一道「团队关就判 false」：它们会进 deny、进 withheld、
+    // 被执行层拒、并投递层摘掉。`team_task_*` **不在**这个集合里 —— 它们注册在 agent
+    // 自己的 scope 层，restrict 摘不掉、也不能写进 deny（会抛 unknown）。
+    if (TEAM_CONTROL_TOOLS.has(name) && teamOn.get(agent) !== true) return false
+    return true
+  }
 
   const warn = warnOnceFactory(ctx)
 
@@ -2118,6 +2153,49 @@ export function apply(ctx, config) {
    * 「派代理」，那在两种模式下都成立，是安全的那一侧。
    */
   const teamOn = new WeakMap()
+
+  /**
+   * 团队开关的**权威判据**（批次 2，改动 1）：宿主 `agentTeams.isEnabled(agent)`。
+   *
+   * - 同步返回 boolean（宿主 `isEnabled()` 读根会话的 `team/mode` 投影）；
+   * - 服务不存在 / 方法缺失 / 抛错（UNAUTHORIZED、宿主升级改名）⇒ **兜底**走
+   *   `teamAvailable(visible)`（「可见面里有没有 `team_task_create`」）；
+   * - 连可见面都没有 ⇒ 按 **solo（团队关）** 处理 —— 那是安全的那一侧（少给工具，
+   *   而不是骗模型去调不存在的工具）。
+   *
+   * ⚠️ `UNAUTHORIZED` 在本 scope 其实不可达：`sync()` 在 `isDelegatedChild(agent)` 就早退了，
+   * 走到这里的必然是 root / 非委派会话。try/catch 仍必须写 —— 它是**防御性**的
+   * （服务未注入、方法被改名、宿主升级后意外抛错），不是为那条不可达路径准备的。
+   *
+   * @param agent - 目标 agent。
+   * @param visibleNow - 当前可见工具名（数组或 Set）；读得到才用它兜底。
+   * @returns {boolean} 团队是否开着。
+   */
+  const teamEnabledOf = (agent, visibleNow) => {
+    let teams
+    try {
+      const reflect = ctx.reflect
+      teams = reflect !== undefined && reflect !== null && typeof reflect.get === 'function'
+        ? reflect.get('agentTeams', false)
+        : undefined
+    } catch {
+      teams = undefined
+    }
+    if (teams !== undefined && teams !== null && typeof teams.isEnabled === 'function') {
+      try {
+        return teams.isEnabled(agent) === true
+      } catch (error) {
+        // 防御性兜底：读不到权威判据就退到「可见面里有没有 team_task_create」。
+        logInfo(
+          'blackpig-guard: agentTeams.isEnabled() threw (' +
+            (error instanceof Error ? error.message : String(error)) +
+            '); falling back to the visible-surface marker',
+        )
+      }
+    }
+    if (visibleNow === undefined || visibleNow === null) return false
+    return teamAvailable(visibleNow)
+  }
 
   // ⚠️ 2026-11-01 删除两处死代码（两个独立审计都指出）：
   //
@@ -2394,14 +2472,30 @@ export function apply(ctx, config) {
         }
         const leaked = restrictableNow === undefined
           ? null
-          : nowVisible.filter((name) => restrictableNow.has(name) && !isCoordinatorTool(name))
+          : nowVisible.filter((name) => restrictableNow.has(name) && !isCoordinatorTool(name, agent))
         if (leaked !== null && leaked.length === 0) {
-          // ⚠️ 2026-11-01：提前返回前必须刷新 teamOn。团队工具都在 keep 里，
-          // 晚注册时 leaked 仍为 0 → 若在这里 return，teamOn 会冻结成 solo，
-          // 文案说「没有队友」而工具其实都在（逆向误导，无任何报错）。
-          teamOn.set(agent, teamAvailable(new Set(nowVisible)))
-          // 可见面恰好等于保留集 → 限制仍然正确，无需重装（避免装/卸振荡）。
-          return
+          // ⚠️⚠️ 批次 2（改动 1）：这里**不再**无条件 `teamOn.set(...)` 后 return。
+          //
+          // 旧行为是「写 teamOn → return」：团队开关一变，`leaked` 仍然为空（团队三件套
+          // 的名字还在 set 里，只是判据该变了）→ 直接 return ⇒ **deny 不重算、restriction
+          // 不重装**，于是停在「旧工具面 + 新 teamOn」的半死状态：文案说团队已开，工具却
+          // 不在，且没有任何报错（`when` 谓词变化宿主**不发** `tools/change`，这条快路径
+          // 就是唯一的自我发现点）。
+          //
+          // 现在：写 teamOn **只允许**发生在重算路径（下面主路径的 `teamOn.set`）。快路径
+          // 只**比较**团队判据 —— 没变才跳过；变了就继续往下走，把 deny / guard / 投递层
+          // 一起重装。接受口径：**切开关后，下一次工具调用之前工具面必须是新的**。
+          const nextTeamOn = teamEnabledOf(agent, new Set(nowVisible))
+          const prevTeamOn = teamOn.get(agent) === true
+          if (nextTeamOn === prevTeamOn) {
+            // 可见面恰好等于保留集、团队判据也没变 → 限制仍然正确，无需重装（避免装/卸振荡）。
+            return
+          }
+          logInfo(
+            'blackpig-guard: team capability changed (teamOn ' + String(prevTeamOn) + ' -> ' + String(nextTeamOn) +
+              '); recomputing the restriction so the team control tools appear/disappear with the switch',
+          )
+          // 落到下面重算；`teamOn` 由主路径的 `teamOn.set(agent, ...)` 统一刷新。
         }
         if (leaked !== null) {
           logInfo(
@@ -2425,11 +2519,13 @@ export function apply(ctx, config) {
     // ⚠️⚠️ 判据必须用 **agent 可见集**（`visibleToolNames`），**不能用**
     // `fullToolNames()` / `restrictableNames`。原因（2026-10-31 实测踩到）：
     //
-    //   团队那 9 个工具由 `tool-agent-team` 注册在 **agent 自己的 scope 层**上，
-    //   而 `restrictableNames` 的定义是「全局层 + 祖先层，**不含本层**」。
-    //   所以 `团队派活工具` **永远不在** `restrictableNames` 里 ——
+    //   团队工具相关共 7 个名字：4 个 `team_task_*` 由 `tool-agent-team` 注册在 **agent
+    //   自己的 scope 层**上，3 个控制工具名（`send_message` / `list_agents` /
+    //   `interrupt_agent`）在全局层（本部署 `interrupt_agent` 因
+    //   `tool-subagent-control.config.interrupt: false` 不注册，实际可见增量 6）。`restrictableNames` 的定义是「全局层 + 祖先层，
+    //   **不含本层**」，所以 4 个 `team_task_*` **永远不在** `restrictableNames` 里 ——
     //   用它做判据会把团队工具**永远误判成"不存在"**，团队在线时也照样剔掉，
-    //   结果大脑连 团队派活工具 都用不了。
+    //   结果大脑连 4 个 `team_task_*` 都用不了。
     //
     //   可见集（`schemas(agent)` → `view(agent).visible`）**包含本层**，
     //   所以团队在不在它都能如实反映。
@@ -2437,7 +2533,8 @@ export function apply(ctx, config) {
     // 那为什么不能一直用可见集算 deny？因为可见集**已被上次的 restriction 过滤**，
     // 用它算 deny 会得到「上次保留了啥」而非「现在有啥」（这是本模块另一处注释
     // 反复强调的振荡来源）。所以这里分工：
-    //   · 判断「团队工具在不在」→ 用可见集（它含本层，且我们只关心这 6 个名字）
+    //   · 判断「团队工具在不在」→ 用可见集（它含本层；团队工具共 7 个名字，能力判据看
+    //     4 个 team_task_*，3 个控制工具名另随 teamOn 显隐；本部署 interrupt_agent 不注册）
     //   · 计算 deny 的补集       → 仍用 restrictableNames（未过滤的权威集合）
     //
     // 幂等窗口已经保证「可见面变了才重算」，所以可见集被过滤这件事不会让判断
@@ -2448,9 +2545,10 @@ export function apply(ctx, config) {
     // `tool-agent-team` 都挂在 `agent/created` 上，守卫先跑就看不见团队工具，
     // 一剪就再也回不来，而团队工具随后照常注册好（系统提示里仍有
     // `Agent Teams is available in this session`）。实测同一进程里两个黑猪会话
-    // 一个 29 工具、一个 23 工具，差集恰好是这 6 个 —— 就是这个竞态。
+    // 工具面不一致，差集集中在团队工具相关的 7 个名字（4 个 team_task_* + 3 个控制工具名；
+    // 本部署 interrupt_agent 不注册，实际差集为 6）—— 就是这个竞态。
     //
-    // 现在：keep 里留着这 6 个名字，缺席只记日志。缺席时它们在可见面上不存在，
+    // 现在：keep 里留着这 7 个名字（实际注册 6 个），缺席只记日志。缺席时它们在可见面上不存在，
     // 谁也调不到；等团队装好后下一次 sync 自动可用。
     let seenForFaultCheck = null
     {
@@ -2462,14 +2560,16 @@ export function apply(ctx, config) {
       // team_task_get —— 该工具不存在，文案会指引模型去调它。
       // 写成 agent → boolean 的 WeakMap，而不是捕获局部变量：guard 是本轮 sync
       // 装的，但可能在之后任一轮执行时被调用，必须读**当前**那份判断。
-      teamOn.set(agent, teamAvailable(available))
+      // 批次 2（改动 1）：`teamOn` 是 `isCoordinatorTool()` 判团队三件套的唯一依据，
+      // 所以这里必须写**权威判据**（agentTeams.isEnabled），`teamAvailable()` 只作兜底。
+      teamOn.set(agent, teamEnabledOf(agent, available))
       const dropped = pruneAbsentTeamTools(available)
       if (dropped.length > 0) {
         logInfo(
           `blackpig-guard: ${dropped.length} team-only tool(s) are not on the visible surface yet ` +
             `(${dropped.join(', ')}); they stay in the keep-list, so they become usable as soon as ` +
-            'the Agent Teams plugin registers them (the coordinator always keeps send_message / ' +
-            'interrupt_agent / list_agents, which the host also provides).',
+            'the Agent Teams plugin registers them (the host also provides send_message / ' +
+            'interrupt_agent / list_agents, which this mode simply hides until the switch is on).',
         )
       }
     }
@@ -2615,7 +2715,7 @@ export function apply(ctx, config) {
     // （这是 fail-open 的一种形态：退化时静默地什么都没装）。
     // 参数类规则与「是否还有工具可摘」无关，必须独立生效。
     // （第 1 轮审计 B 条，已核实。）
-    const deny = visible.filter((toolName) => !isCoordinatorTool(toolName))
+    const deny = visible.filter((toolName) => !isCoordinatorTool(toolName, agent))
 
     const tools = agent?.ctx?.tools
     if (tools === undefined || typeof tools.restrict !== 'function') {
@@ -2781,8 +2881,10 @@ export function apply(ctx, config) {
       try {
         // restrict 只隐藏；guard 才是真正拒绝执行的那一层。
         // 注册在 agent.ctx 上 → 只作用于该 agent，不波及队友。
-        // 判据用**实际下发的那份 deny 集**（而不是「不在保留集」）：本层注册的工具
-        // （Agent Teams 的 9 个）永远不会进 deny，因此永远可以被放行执行。
+        // 判据用**实际下发的那份 deny 集**（而不是「不在保留集」）：团队工具相关共 7 个名字，
+        // 其中 4 个本层注册的 team_task_* 永远不会进 deny；3 个控制工具名只在团队关闭时进 deny，
+        // 团队开启时同样可以放行执行。本部署 interrupt_agent 因
+        // tool-subagent-control.config.interrupt: false 不注册，实际注册的控制工具只有 2 个。
         liftGuard = tools.guard((execution) => {
           const toolName = execution?.name
           if (typeof toolName !== 'string' || toolName === '') return undefined
@@ -2805,7 +2907,7 @@ export function apply(ctx, config) {
               'blackpig mode: "run_code" 是 PTC 保留传输名，大脑模式下**永久禁止**。' +
               (teamMode
                 ? '要执行代码请写成任务书交给队友（代理有完整工具面）。'
-                : '要执行代码请写成任务书派给代理（subagent_preset，代理有完整工具面）。')
+                : '要执行代码请写成任务书派给代理（blackpig_subagent_preset，代理有完整工具面）。')
             )
           }
           // ① 不在保留集 → 拒。
@@ -2831,7 +2933,7 @@ export function apply(ctx, config) {
           // ⚠️ 判据走 `isCoordinatorTool`，与 `deny` 计算、投递层裁剪**同源**。
           // 原来这里只查 keep、不查 extraDeny，于是 `extraDeny: ['read']` 时
           // guard 会放行 read（restrict 隐藏了它，但 guard 不认），三处判据漂移。
-          if (!isCoordinatorTool(toolName)) {
+          if (!isCoordinatorTool(toolName, agent)) {
             return (
               `blackpig mode: "${toolName}" is not on the coordinator's tool surface ` +
               '(blocked by the keep-list guard, which stays effective even when restrict() fails)'
@@ -2852,7 +2954,7 @@ export function apply(ctx, config) {
           //
           // 为什么该删而不是留着当保险：这套规则的存在本身就是「大脑会自己查」这个
           // 假设的产物。砍掉工具之后假设不成立，规则留着只会让后来者以为「它还能查」。
-          // 要看内容的正路是派代理，核实元数据的正路是 `file_info`。
+          // 要看内容的正路是派代理，核实元数据的正路是 `blackpig_file_info`。
 
           // ⑤ 重复查询闸门：同一工具 + 同一组参数，短时间内再查一次 → 拒。
           //    实测 session-00000000 里 list_agents 调了 29 次、team_task_list 27 次，
@@ -2892,8 +2994,8 @@ export function apply(ctx, config) {
                     )
                   : (
                       `blackpig mode: ${Math.round(sinceMs / 100) / 10} 秒前你刚用完全相同的参数查过 ${toolName}，` +
-                      '这中间没有任何变化，重查不会得到新信息。本会话没有任务板也没有队友：' +
-                      '要等代理就用它的结算通知（会自动到），要更多信息就 send_message 追问它。'
+                      '这中间没有任何变化，重查不会得到新信息。本会话没有任务板、也没有团队工具（team_task_* 与 send_message 都不在工具面上）：' +
+                      '要等代理就用它的结算通知（会自动到），要更多信息就用 blackpig_send_to_subagent 追问它。'
                     )
               }
             }
@@ -2966,7 +3068,7 @@ export function apply(ctx, config) {
     // 「没东西要隐藏」不能只看 deny 为空：本层注册的工具不在 restrictableNames 里、
     // 因而进不了 deny。所以再用**实测可见面**复核一次 —— 只要可见面上真有 keep 外的
     // 工具，就仍然按真保护丢失处理，绝不放行。
-    const visibleOutsiders = agentVisible.filter((name) => !isCoordinatorTool(name))
+    const visibleOutsiders = agentVisible.filter((name) => !isCoordinatorTool(name, agent))
     const nothingToHide = attempt.nothingToHide === true && deny.length === 0 && visibleOutsiders.length === 0
     const protectionExpected = deny.length > 0 || hardDeny
     if (!restrictProtectionEngaged && !guardProtectionEngaged && protectionExpected && !nothingToHide) {
@@ -3390,6 +3492,60 @@ export function apply(ctx, config) {
     }
   })
 
+  // ── 批次 2（改动 1）：团队开关切完后，**下一次工具调用之前**工具面必须是新的 ──
+  //
+  // 为什么光靠 post-execute 自愈不够：宿主在 `when` 谓词（`team_task_*` 那四个）求值结果
+  // 变化时**不发** `tools/change`（`dsh-tools/src/events.ts` 的 `tools/change` 只覆盖
+  // 注册 / 反注册 / 作用域限制变化），于是「用户把团队开关关掉」这一动作在本模块看来
+  // 与「什么都没发生」完全一样 —— 直到下一次工具调用结束后才重算。而那时模型已经
+  // 拿着旧的工具面**发出过一次请求**了。
+  //
+  // 所以补两条触发（改动 1 (d)）：
+  //   ① `agent/status`（主触发）：只在 `status === 'running'` 时 sync 该 agent
+  //     （idle 时 sync 没有意义，且会白做一次 schema 深拷贝）。整体 try/catch：这是
+  //     `@mode emit` 事件，抛错会波及别的监听者，绝不许从这里逃出去。
+  //     为什么这条不够：它只在「状态切换」时来，用户切完开关不再发消息就没有下一条；
+  //   ② `tools/pre-execute`（兜底，语义最贴「下一次工具调用之前」）：每次调用**执行前**
+  //     先 sync 一次 —— 快路径会比较团队判据，变了就重装 deny / guard；没变则直接跳过
+  //     （只是几次纯读 + 一次 `agentTeams.isEnabled()`，不做 schema 深拷贝）。
+  //     这条让验收口径在没有新一轮请求时也成立：切换后的**下一次**工具调用一定看到新局面。
+  //     ⚠️⚠️ 瀑布契约（2026-12-01 实测踩崩）：`tools/pre-execute` 是 **waterfall**，
+  //     本监听**不拥有决策**，所以必须把下游 decision 原样交回 —— `return next()`。
+  //     批次 2 初版写成 `(exec) => { ... }`（没有 next() 参数、也没有 return），返回
+  //     undefined 会把整条链的 decision 变成 undefined，宿主随后读 `decision.kind`
+  //     抛 `Cannot read properties of undefined (reading 'kind')`，
+  //     **表现为「所有工具调用全炸」**（连只读工具都不例外）。宿主文档同一句：
+  //     "a waterfall listener that does not own the decision must return next()"。
+  //     下面的 try/catch 只管 sync 失败，函数末尾无条件 `return next()`。
+  ctx.on('tools/pre-execute', (exec, next) => {
+    try {
+      const agent = exec?.agent
+      if (agent !== undefined && agent !== null) sync(agent)
+    } catch (error) {
+      // 绝不让 pre-execute 抛错：它会打断这次工具调用（下游还有宿主的审批 / 预算中间件）。
+      logError(
+        'blackpig-guard: resync on tools/pre-execute threw — this call may see the pre-toggle tool surface. ' +
+          'Underlying error: ' + (error instanceof Error ? (error.stack ?? error.message) : String(error)),
+      )
+    }
+    // waterfall：不拥有决策就必须把下游原样交回（漏了这句 = 全部工具报 kind 为 undefined）。
+    return next()
+  })
+
+  ctx.on('agent/status', (payload) => {
+    try {
+      if (payload?.status !== 'running') return
+      const agent = payload?.agent
+      if (agent === undefined || agent === null) return
+      sync(agent)
+    } catch (error) {
+      logError(
+        'blackpig-guard: resync on agent/status threw — the team toggle may take effect one call later. ' +
+          'Underlying error: ' + (error instanceof Error ? (error.stack ?? error.message) : String(error)),
+      )
+    }
+  })
+
   // ── 自愈：每次工具调用结束后重算 ──
   // 同时做**结果裁剪**：read 的字节数由文件内容决定、grep 由命中数决定，
   // 光限行数/限 path 都拦不住体量（实测一次 grep 回数十 KB）。
@@ -3550,7 +3706,8 @@ export function apply(ctx, config) {
   //   ① **首次装配**：`assemble()` 先收集工具、渲染 section，**然后**才跑本瀑布，
   //      所以 `agent/created` 里装的 restriction 对**第一次**请求无效。
   //   ② **本层注册的工具**：`view()` 里 `own.tools` 无条件进 `visible`，restriction
-  //      收不动它们（Agent Teams 那 9 个），而大脑必然是 `role: 'lead'` → 必装。
+  //      收不动它们（团队工具相关 7 个名字中的 4 个 team_task_*；另 3 个控制工具名中
+  //      interrupt_agent 本部署不注册），而大脑必然是 `role: 'lead'` → 必装。
   //
   // （来源：dsh-agent-studio 的 apply.ts 也是「视图层 + 投递层 + 执行层」三层落实。）
   // 判据与 guard 的 keep 白名单**同源**，避免两处清单漂移。
@@ -3610,7 +3767,7 @@ export function apply(ctx, config) {
         // 所以 `isCoordinatorTool` 已经把它特判为 false —— 这里必须再放行一次。
         if (name === 'run_code') return true
         // ⚠️ 与 `deny` 计算、执行层 guard **同源**：三处都走 `isCoordinatorTool`。
-        return isCoordinatorTool(name)
+        return isCoordinatorTool(name, agent)
       })
 
       // **下限保护**：绝不允许把工具数组裁成空。

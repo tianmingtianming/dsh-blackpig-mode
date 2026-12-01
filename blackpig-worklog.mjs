@@ -47,6 +47,8 @@
  *     每小时最多扫一次）；**另外进程启动后立刻扫一次**（{@link bootSweep}）——
  *     惰性清理只在写入路径上，没有工具调用就永远不清理。
  *   · 三个数字与守卫 / 台账的同名参数收敛在 `blackpig-retention.mjs` 的 `RETAIN`。
+ *   · 可选 `ctxPct`：worker 在 `agent/disposed` 那一刻由 `contextPressure` 算出的**最终**
+ *     上下文占用百分比（0–100）。字段缺失 = 当时读不到投影 = **未知**，绝不当 0。
  *
  * ── 失败安全 ─────────────────────────────────────────────────────────────
  * 任何异常 catch + `warn` 后忽略 —— 这是给推荐用的旁路数据，**绝不影响宿主运行**，
@@ -443,6 +445,11 @@ export function readWorklogFile(file) {
  *
  * 给 `blackpig-roster.mjs` 的复用推荐用；任何异常都返回 `null`（当没有记录）。
  *
+ * 记录形状：`{ childId, task, items, updatedAt, ctxPct?, ctxPctWindow?, ctxPctAt? }`。`ctxPct` 是
+ * `agent/disposed` 时抓到的最终上下文占用百分比；缺失表示未知（不是 0）。
+ * `ctxPctWindow` / `ctxPctAt` 是同一时刻的分母与抓取时间戳（改动 14：只有百分比、
+ * 没有分母就无法复算 400/1000 还是 400/10000，所以三个键一起落盘）。
+ *
  * @param childId - 子会话 id。
  * @returns {object | null}
  */
@@ -474,6 +481,56 @@ function writeWorklogFile(file, record) {
     }
     throw error
   }
+}
+
+/**
+ * 改动 14 的写入口：把 `agent/disposed` 时刻抓到的最终 ctx 百分比并进该 worker 的记录。
+ *
+ * 语义：`ctxPct` = 那一刻 `contextPressure` 的 `projectedTokens`（优先）或
+ * `pressureTokens` 除以 `contextWindow`，四舍五入并封顶 100。它**不是**历史平均值，
+ * 也不是下一次请求的预测值。读不到投影时调用方必须跳过本函数；这里再做一次
+ * 非数字 / 越界拒绝，保证「未知」永远不会被落成 0。
+ *
+ * 只更新这一个字段与 `updatedAt`，保留已有 `task` / `items`，不新增路径条目。
+ * 文件不存在时创建一个空 items 的记录（否则 worker 从未碰过文件就没有存档可写）。
+ *
+ * @param childId - 子会话 id。
+ * @param ctxPct - 0–100 的有限数字；非法值返回 false。
+ * @param now - 捕获时刻（毫秒）；非有限数字时用当前时间。
+ * @param window - 当时的 `contextWindow`（token 分母）；非正/非法时只写百分比，不补 0。
+ * @returns {boolean} 是否真的写入。
+ */
+export function recordCtxPct(childId, ctxPct, now = Date.now(), window) {
+  if (typeof childId !== 'string' || childId === '') return false
+  if (typeof ctxPct !== 'number' || !Number.isFinite(ctxPct) || ctxPct < 0 || ctxPct > 100) return false
+  const fileName = worklogFileName(childId)
+  if (fileName === '') return false
+  const stamp = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
+  const dir = worklogDir()
+  fs.mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, fileName)
+  const existing = readWorklogFile(file)
+  const record = existing !== null && existing.childId === childId
+    ? existing
+    : { childId, task: '', items: [], updatedAt: stamp }
+  if (typeof record.task !== 'string') record.task = ''
+  if (record.task === '') {
+    const known = dispatchTaskState().get(childId)
+    if (typeof known?.task === 'string' && known.task !== '') record.task = known.task
+  }
+  // 这是 agent/disposed 的最终快照；缺失时调用方不写，读侧也不把缺失解释成 0%。
+  record.ctxPct = ctxPct
+  // 改动 14：分母与抓取时刻一起落盘，读侧才能复算占用率。窗口非法就删掉旧键，
+  // 绝不用 0 冒充「未知」（0 会被读成「窗口无穷大 / 占用 0%」）。
+  if (typeof window === 'number' && Number.isFinite(window) && window > 0) {
+    record.ctxPctWindow = window
+  } else {
+    delete record.ctxPctWindow
+  }
+  record.ctxPctAt = stamp
+  record.updatedAt = stamp
+  writeWorklogFile(file, record)
+  return true
 }
 
 /**
@@ -568,6 +625,7 @@ function handleSessionEvent(session, event, warn, state) {
   const existing = readWorklogFile(file)
   const record = existing !== null && existing.childId === childId
     ? existing
+    // `ctxPct` 只由 recordCtxPct() 在 agent/disposed 时补；缺字段就是未知，不能写成 0。
     : { childId, task: '', items: [], updatedAt: now }
   // `task` 只为「这活叫什么」服务，取不到就留空串（不编）。
   if (typeof record.task !== 'string') record.task = ''
