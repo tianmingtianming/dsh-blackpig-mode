@@ -1,0 +1,377 @@
+/**
+ * blackpig-ctx-reminder — 给**协调者自己**的可撤回上下文提醒 (runtime-context snapshot).
+ *
+ * 2026-12-02 redesign:
+ *   · 不再 `agent.inject()`（会永久重放）；改用 `ctx.systemPrompt.context()` 在 agent
+ *     自己的 scope 注册快照，`source.kind='runtime-context'`, `form='snapshot'`。
+ *     文本可变、返回 '' 即撤下，旧提示不累积。
+ *   · 压缩线从**运行时配置**读（`ctx.configEditor.configuration()` 的
+ *     `compaction-basic`，effective = `{...inherited, ...override}`，按
+ *     provider/model 的 `modelPolicies` 覆盖），退 `ctx.settings.describe()`，
+ *     最后才默认 0.8。**不 grep 源码文件**。
+ *   · 只对 `blackpigmodel` preset 出 `[CONTEXT-STATE]`（agentPresets 判定，
+ *     缺服务退 header，再退工具面；`selectedDefault` 不参与）。
+ *   · 所有计数在 `Map<sessionId, ...>`，`agent/status=idle` 清理。
+ *
+ * @module blackpig-mode/blackpig-ctx-reminder
+ */
+
+/** Cordis 插件名（loader 诊断用）。 */
+export const name = 'blackpig-ctx-reminder'
+
+/** 只读服务，全部走 `ctx.get()` 可选查询，缺了只降级。 */
+export const inject = []
+
+/** 提醒快照里的标记（V5 判据）。 */
+export const CTX_MARKER = '[CONTEXT-STATE]'
+/** 提醒正文（英文，逐字要求）。 */
+export const CTX_REMINDER_TEXT =
+  '[CONTEXT-STATE] Your context was just compacted / is nearly full — your memory of earlier turns may be unreliable. '
+  + 'Before relying on what you "remember", use blackpig_query({search: "<keyword>"}) to look it up in this session\'s log.'
+/** 注册的 context 名。 */
+export const CTX_CONTEXT_NAME = 'blackpig:context-state'
+
+/** 提醒线 = 压缩线(%) − 本值。 */
+export const CTX_LEAD_PCT = 15
+/** 复位线再低本值（防在提醒线上下抖动）。 */
+export const CTX_HYSTERESIS_PCT = 15
+/** 读不到任何运行时配置时的安全默认比例。 */
+export const CTX_FALLBACK_RATIO = 0.8
+
+/** `contextPressure` 标了 `summary: false`，必须显式传 keys。 */
+const PRESSURE_KEY = 'contextPressure'
+/** 压缩线配置 id。 */
+const COMPACTION_ID = 'compaction-basic'
+
+/** 进程内状态键。Shape: `{ bySession: Map<id, {...}>, fibers: Map, warned: Set, ratioCache }`. */
+const STATE_KEY = Symbol.for('dsh-blackpig-mode:ctx-reminder:v2')
+
+/** 取（或建）进程内状态。 */
+function stateOf() {
+  let bag = globalThis[STATE_KEY]
+  if (!bag || !(bag.bySession instanceof Map) || !(bag.warned instanceof Set)) {
+    bag = { bySession: new Map(), warned: new Set(), ratioCache: undefined }
+    globalThis[STATE_KEY] = bag
+  }
+  return bag
+}
+
+/** 本会话的提醒记账。 */
+function entryOf(id) {
+  const bag = stateOf()
+  let entry = bag.bySession.get(id)
+  if (!entry || typeof entry !== 'object' || !(entry.compacted instanceof Set)) {
+    entry = { active: false, atPct: false, compacted: new Set() }
+    bag.bySession.set(id, entry)
+  }
+  return entry
+}
+
+/** 一次性 warn。 */
+function warnOf(ctx) {
+  const bag = stateOf()
+  return (text) => {
+    if (bag.warned.has(text)) return
+    bag.warned.add(text)
+    const line = `blackpig-ctx-reminder: ${text}`
+    try { ctx?.logger?.warn?.(line) } catch { /* ignore */ }
+    try { console.warn(line) } catch { /* ignore */ }
+  }
+}
+
+/**
+ * 运行时读 `compaction-basic` 的 effective thresholdRatio。
+ *
+ * ① `ctx.configEditor.configuration()` 找到 id == COMPACTION_ID 的条目，
+ *    effective = `{...inherited, ...override}`，取 `thresholdRatio`；
+ *    若 effective.modelPolicies 是数组，按当前 provider/model 覆盖；
+ * ② 退 `ctx.settings.describe()` 里同名条目的值；
+ * ③ 最后默认 CTX_FALLBACK_RATIO。
+ *
+ * 只读内存配置，不读源码文件。缓存首次结果（overlay 在运行期固定）。
+ *
+ * @param ctx - 插件上下文。
+ * @param provider - 当前 provider（modelPolicies 匹配用）。
+ * @param model - 当前 model id。
+ * @returns `{ ratio, source }`。
+ */
+export function effectiveThresholdRatio(ctx, provider, model) {
+  const bag = stateOf()
+  const cacheKey = `${String(provider ?? '')}:${String(model ?? '')}`
+  if (bag.ratioCache !== undefined && bag.ratioCache[cacheKey] !== undefined) return bag.ratioCache[cacheKey]
+  const valid = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1
+  const applyPolicies = (config, ratio) => {
+    const policies = config?.modelPolicies
+    if (!Array.isArray(policies)) return ratio
+    for (const policy of policies) {
+      if (policy?.provider !== provider || policy?.model !== model) continue
+      if (valid(policy.thresholdRatio)) return policy.thresholdRatio
+    }
+    return ratio
+  }
+  let result
+  try {
+    const editor = typeof ctx.get === 'function' ? ctx.get('configEditor') : ctx.configEditor
+    const rows = typeof editor?.configuration === 'function' ? editor.configuration() : []
+    const row = rows.find((item) => item?.entry?.options?.id === COMPACTION_ID)
+    if (row) {
+      const effective = { ...(row.inherited ?? {}), ...(row.override ?? {}) }
+      if (valid(effective.thresholdRatio)) {
+        result = { ratio: applyPolicies(effective, effective.thresholdRatio), source: 'configEditor:compaction-basic' }
+      }
+    }
+    // `configuration()` only reads profile patch files; a CLI `--patch` overlay
+    // is composed into each active Loader entry's `fiber.effectiveConfig`.
+    // Read that through the same configEditor service so runtime overlays count.
+    try {
+      const entries = typeof editor?.entries === 'function' ? editor.entries() : []
+      for (const entry of entries) {
+        const id = String(entry?.options?.id ?? '')
+        const name = String(entry?.options?.name ?? '')
+        if (id !== COMPACTION_ID && !name.includes('dsh-compaction-basic')) continue
+        const live = entry?.fiber?.effectiveConfig
+        if (valid(live?.thresholdRatio)) {
+          result = { ratio: applyPolicies(live, live.thresholdRatio), source: `configEditor.entries:${id}` }
+          break
+        }
+      }
+    } catch { /* fall through */ }
+  } catch { /* fall through */ }
+  // `settings.describe()` reports the LIVE effective config of active entries
+  // (`entry.fiber.effectiveConfig`), which includes a CLI `--patch` overlay that
+  // `configEditor.configuration()` (profile patch files only) cannot see. Prefer
+  // it whenever it exposes a threshold: that is the value the compaction plugin
+  // actually runs with.
+  try {
+    const settings = typeof ctx.get === 'function' ? ctx.get('settings') : ctx.settings
+    const rows = typeof settings?.describe === 'function' ? settings.describe() : []
+    const row = rows.find((item) => {
+      const ns = String(item?.ns ?? '')
+      if (!ns.includes('compaction')) return false
+      const value = item?.value
+      return valid(value?.thresholdRatio) || Array.isArray(value?.modelPolicies)
+    })
+    const value = row?.value
+    if (valid(value?.thresholdRatio)) {
+      result = { ratio: applyPolicies(value, value.thresholdRatio), source: `settings.describe:${String(row?.ns)}` }
+    }
+  } catch { /* fall through */ }
+  if (result === undefined) result = { ratio: CTX_FALLBACK_RATIO, source: 'fallback' }
+  if (bag.ratioCache === undefined) bag.ratioCache = {}
+  bag.ratioCache[cacheKey] = result
+  bag.lastThreshold = result
+  return result
+}
+
+/** 最近一次 effective threshold 读数（诊断用，进程内共享）。 */
+export function lastThreshold() { return stateOf().lastThreshold ?? null }
+
+/**
+ * 两条线（百分点）。
+ * @returns `{ ratio, reminderPct, resetPct, source }`。
+ */
+export function ctxLinesOf(ratio) {
+  const resolved = typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0 && ratio <= 1
+    ? ratio
+    : CTX_FALLBACK_RATIO
+  const reminderPct = resolved * 100 - CTX_LEAD_PCT
+  return { ratio: resolved, reminderPct, resetPct: reminderPct - CTX_HYSTERESIS_PCT }
+}
+
+/** 会话 id（`session.id ?? agent.id`）。 */
+function sessionIdOfAgent(agent) {
+  try {
+    const id = agent?.session?.id
+    if (typeof id === 'string' && id !== '') return id
+  } catch { /* fall through */ }
+  try {
+    const id = agent?.id
+    if (typeof id === 'string' && id !== '') return id
+  } catch { /* fall through */ }
+  return undefined
+}
+
+/** preset 判定：agentPresets → header → 工具面，selectedDefault 不参与。 */
+function presetAllows(ctx, agent) {
+  if (agent === undefined || agent === null) return false
+  try {
+    const presets = typeof ctx.get === 'function' ? ctx.get('agentPresets') : undefined
+    if (presets !== undefined && typeof presets.presetForSession === 'function') {
+      return presets.presetForSession(agent.session) === 'blackpigmodel'
+    }
+  } catch { /* fall through */ }
+  try {
+    const header = agent?.session?.header
+    if (typeof header?.agentPreset === 'string') return header.agentPreset === 'blackpigmodel'
+  } catch { /* fall through */ }
+  return undefined
+}
+
+/** 当前占用百分比；读不到返回 undefined。 */
+function pressurePctOf(ctx, session) {
+  try {
+    const projections = typeof ctx.get === 'function' ? ctx.get('sessionProjections') : undefined
+    if (projections === undefined || typeof projections.snapshot !== 'function') return undefined
+    const snapshot = projections.snapshot(session, [PRESSURE_KEY])
+    const pressure = snapshot?.values?.[PRESSURE_KEY]
+    const window = pressure?.contextWindow
+    if (typeof window !== 'number' || !Number.isFinite(window) || window <= 0) return undefined
+    const tokens = typeof pressure.projectedTokens === 'number' ? pressure.projectedTokens : pressure.pressureTokens
+    if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return undefined
+    return Math.min(100, Math.round((tokens / window) * 100))
+  } catch {
+    return undefined
+  }
+}
+
+/** 给 agent 装可撤回的 runtime-context 快照；返回 disposer。 */
+function installSnapshot(ctx, agent, toolSurfaceOk) {
+  const scope = agent?.ctx
+  if (scope === undefined || scope === null || typeof scope.inject !== 'function') return () => {}
+  const fiber = scope.inject(['systemPrompt'], (agentScope) => {
+    agentScope.systemPrompt.context({
+      name: CTX_CONTEXT_NAME,
+      order: 1010,
+      interpolate: false,
+      text: () => {
+        const preset = presetAllows(ctx, agent)
+        const allowed = preset === true || (preset === undefined && toolSurfaceOk() === true)
+        if (!allowed) return ''
+        const id = sessionIdOfAgent(agent)
+        if (id === undefined) return ''
+        const entry = stateOf().bySession.get(id)
+        return entry?.active === true ? CTX_REMINDER_TEXT : ''
+      },
+    })
+  })
+  return () => { try { fiber?.dispose?.() } catch { /* ignore */ } }
+}
+
+/** 插件入口。 */
+export function apply(ctx, config) {
+  if (config?.ctxReminder === false) return
+  const warn = warnOf(ctx)
+  const surface = new Map()
+  const fibers = new Map()
+
+  const install = (agent) => {
+    if (agent === undefined || agent === null || fibers.has(agent)) return
+    surface.set(agent, false)
+    fibers.set(agent, installSnapshot(ctx, agent, () => surface.get(agent) === true))
+    if (presetAllows(ctx, agent) === undefined) {
+      void isBlackpigToolSurface(ctx, agent).then((ok) => { surface.set(agent, ok) }).catch(() => {})
+    }
+  }
+
+  const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+  for (const agent of agents?.list?.() ?? []) install(agent)
+  try { ctx.on('agent/created', ({ agent }) => install(agent)) } catch { /* ignore */ }
+  try {
+    ctx.on('agent/disposed', ({ agent }) => {
+      try { fibers.get(agent)?.() } catch { /* ignore */ }
+      fibers.delete(agent); surface.delete(agent)
+    })
+  } catch { /* ignore */ }
+
+  // ① 压缩成功 ⇒ 提醒（同一 compactionId 一次）。
+  try {
+    ctx.on('session/event', (session, event) => {
+      try {
+        if (event?.type !== 'compaction/summary') return
+        const id = session?.id
+        if (typeof id !== 'string' || id === '') return
+        const agent = agents?.get?.(id)
+        if (agent === undefined || presetAllows(ctx, agent) !== true) return
+        const entry = entryOf(id)
+        const compactionId = String(event?.data?.compactionId ?? event?.data?.seq ?? '')
+        if (compactionId === '' || entry.compacted.has(compactionId)) return
+        entry.active = true
+        entry.compacted.add(compactionId)
+        logLines(ctx, agent, warn)
+      } catch (error) {
+        warn('handling session/event threw: ' + (error instanceof Error ? error.message : String(error)))
+      }
+    })
+  } catch (error) {
+    warn('could not subscribe to session/event: ' + (error instanceof Error ? error.message : String(error)))
+  }
+
+  // ② 接近压缩线 ⇒ 提醒；回落复位线以下才允许再来一次。
+  //    这里不注入消息，只翻转快照状态；但 agent/pre-step 是瀑布，必须 return next()。
+  try {
+    ctx.on('agent/pre-step', async (payload, next) => {
+      try {
+        const agent = payload?.agent
+        if (agent !== undefined && presetAllows(ctx, agent) === true) {
+          const id = sessionIdOfAgent(agent)
+          const pct = pressurePctOf(ctx, agent.session)
+          if (id !== undefined && pct !== undefined) {
+            const modelSelection = payload?.modelSelection
+            const provider = modelSelection?.provider ?? agent?.modelSelection?.provider
+            const model = modelSelection?.model ?? modelSelection?.id ?? agent?.modelSelection?.id
+            const threshold = effectiveThresholdRatio(ctx, provider, model)
+            const lines = ctxLinesOf(threshold.ratio)
+            const entry = entryOf(id)
+            if (entry.loggedThreshold !== `${threshold.ratio}/${lines.reminderPct}`) {
+              entry.loggedThreshold = `${threshold.ratio}/${lines.reminderPct}`
+              logLines(ctx, agent, warn, { pct, lines, threshold })
+            }
+            if (pct < lines.resetPct) entry.atPct = false
+            else if (pct >= lines.reminderPct && entry.atPct !== true) {
+              entry.active = true
+              entry.atPct = true
+              logLines(ctx, agent, warn, { pct, lines, threshold })
+            }
+          }
+        }
+      } catch (error) {
+        warn('agent/pre-step reminder threw: ' + (error instanceof Error ? error.message : String(error)))
+      }
+      return typeof next === 'function' ? await next() : undefined
+    })
+  } catch (error) {
+    warn('could not subscribe to agent/pre-step: ' + (error instanceof Error ? error.message : String(error)))
+  }
+
+  // idle 清理会话记账（快照文本随 active=false 撤下）。
+  try {
+    ctx.on('agent/status', (payload) => {
+      try {
+        if (payload?.status !== 'idle') return
+        const id = sessionIdOfAgent(payload?.agent)
+        if (id === undefined) return
+        stateOf().bySession.delete(id)
+      } catch { /* ignore */ }
+    })
+  } catch { /* ignore */ }
+}
+
+/** 把有效压缩线 / 提醒线打到日志（V4 抓数字用）。 */
+function logLines(ctx, agent, warn, details) {
+  try {
+    const threshold = details?.threshold
+    const lines = details?.lines
+    const pct = details?.pct
+    const message = threshold
+      ? `effective thresholdRatio=${threshold.ratio} (source=${threshold.source}) reminderPct=${lines.reminderPct} resetPct=${lines.resetPct} pct=${pct}`
+      : 'context compaction reminder activated'
+    ctx.logger?.info?.(`blackpig-ctx-reminder: ${message}`)
+    console.log(`blackpig-ctx-reminder: ${message}`)
+  } catch { /* ignore */ }
+}
+
+/** 工具面兜底判定（缺 preset 服务/头时用）。 */
+async function isBlackpigToolSurface(ctx, agent) {
+  let tools
+  try { tools = typeof ctx.get === 'function' ? ctx.get('tools') : undefined } catch { tools = undefined }
+  if (tools === undefined || typeof tools.resolve !== 'function') return false
+  let toolSet
+  try {
+    toolSet = await tools.resolve({ agent })
+    const visible = toolSet?.view?.(agent)
+    return visible !== undefined && visible !== null && typeof visible.has === 'function'
+      ? visible.has('blackpig_progress_update')
+      : false
+  } catch { return false }
+  finally { try { toolSet?.dispose?.() } catch { /* ignore */ } }
+}

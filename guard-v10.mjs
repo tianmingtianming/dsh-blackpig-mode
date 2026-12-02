@@ -280,6 +280,12 @@ const DEFAULT_KEEP = [
   // 批次 2（改动 11）：纯只读查询工具（模式名册 / worker 名单 / worker 详情 / 会话内搜索）。
   // 与上面那行同理：本层注册、必须进保留集，否则 guard 的 keep 白名单兜底会把它自己拦掉。
   'blackpig_query',
+  // 2026-12-02（清单硬闸）：问题清单的两个工具，由 `blackpig-task-list.mjs` 注册在
+  // preset 的 `plugins` 里（本层 scope），restrict 摘不掉 —— 必须进保留集，
+  // 否则模型看得到闸门提示、却调不到提示里点名的工具。
+  // 名单必须与 `blackpig-task-list.mjs` 的 `NEW_TASK_LIST_TOOL` / `PROGRESS_UPDATE_TOOL` 逐字一致。
+  'blackpig_new_task_list',
+  'blackpig_progress_update',
 
   // ── 团队协作（Agent Teams）──
   // 下面 7 行分两类（2026-12-01 定死口径，别再写「9 个」「6 个」）：

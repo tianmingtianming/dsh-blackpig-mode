@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     dsh-blackpig-mode 安装后生效验证（只读为主）
@@ -127,6 +127,7 @@ $expected = [ordered]@{
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 27776  # 2026-12-01 收尾实测：台账降级文案 settled … no report metadata, unconfirmed（原 24790）
     'blackpig-worklog.mjs' = 29110  # 2026-12-01 收尾实测：ctxPct 连同 ctxPctWindow / ctxPctAt 一起落盘（原 25783）
+    'blackpig-ctx-reminder.mjs' = 0  # 2026-12-02 新增：上下文/压缩提醒（在 $skipSizeCheck 里，不参与字节比对）
     'blackpig-file-guard.mjs' = 58366   # 2026-11-30 批次 2：仅注释里的工具名（原 58312；2026-11-29：留存参数改引用 RETAIN + 启动清理（原 57365；[STALE-GUARD-OFF] 改动见 6c473da）
     'blackpig-watchdog.mjs'   = 123418  # 2026-11-30 批次 2：提示文案里的工具名（原 117369；2026-11-29：留存参数改引用 RETAIN + 启动清理 + 剔除 gave-up + [SETTLE-STUCK]（原 107902）
     'subtalk.mjs'         = 60934  # 2026-12-01 收尾实测：messageId 入箱≠读到 + interrupt 默认关闭（原 60825）
@@ -151,7 +152,7 @@ $expected = [ordered]@{
 #                 字节数一致（已安装副本可能是上次打包留下的，会落后于源码，见重打包待办）。
 #                 真正跳过的理由是：写死字节的期望值必然追不上脚本编辑。
 # 注意：不要改用 SHA256 —— 换行符口径一变、或副本落后一个版本，SHA 同样对不上。
-$skipSizeCheck = @('README.md', 'CHANGELOG.md', 'cordis.patch.yml', 'check.ps1', 'verify.ps1')
+$skipSizeCheck = @('README.md', 'CHANGELOG.md', 'cordis.patch.yml', 'check.ps1', 'verify.ps1', 'blackpig-ctx-reminder.mjs')
 
 # ── 脚本来源布局判定（2026-11-24：锚点下架后重键）──────────────────────────
 # 原判据用 blackpig-anchor.mjs + CHANGELOG.md 判断「脚本来自新构建目录」；锚点模块
@@ -1227,8 +1228,37 @@ process.exit(failures === 0 ? 0 : 1)
             if ($filesList -notcontains 'blackpig-missions.mjs') {
                 [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-missions.mjs')
             }
+            if ($filesList -notcontains 'blackpig-ctx-reminder.mjs') {
+                [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-ctx-reminder.mjs')
+            }
         } catch {
             # 包 package.json 解析失败已由 1/5 的字节表覆盖，这里不重复计
+        }
+    }
+
+    # (d) 上下文/压缩提醒：模块在、挂 profile 层（与 preset 并列）、阈值运行时读、瀑布 return next()
+    $ctxReminderPath = Join-Path $pkgDir 'blackpig-ctx-reminder.mjs'
+    if (-not (Test-Path -LiteralPath $ctxReminderPath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 blackpig-ctx-reminder.mjs')
+    } else {
+        $ctxText = Get-Content -LiteralPath $ctxReminderPath -Raw -Encoding UTF8
+        foreach ($needle in @("event?.type !== 'compaction/summary'", "'agent/pre-step'", 'DEFAULT_THRESHOLD_RATIO', "ctx.get('sessionProjections')", "['contextPressure']", 'agent.inject(', "form: 'notice'", 'return next()', 'projectedTokens')) {
+            if (-not $ctxText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-ctx-reminder.mjs 缺 $needle") }
+        }
+        if ($ctxText.Contains('tokenMeter.contextPressure')) { [void]$worklogProblems.Add('blackpig-ctx-reminder.mjs 用了 tokenMeter.contextPressure()（应为 sessionProjections 的 projectedTokens）') }
+        if ($ctxText.Contains('C:\Users\')) { [void]$worklogProblems.Add('blackpig-ctx-reminder.mjs 硬编码了 C:\Users\ 路径') }
+    }
+    if (Test-Path -LiteralPath $cordisIdlePath -PathType Leaf) {
+        $ctxMountLines = @(Get-Content -LiteralPath $cordisIdlePath -Encoding UTF8)
+        $ctxMountLine = -1
+        $ctxMountIndent = -1
+        for ($i = 0; $i -lt $ctxMountLines.Count; $i++) {
+            if ($ctxMountLines[$i] -match '^(\s*)- id: blackpig-ctx-reminder\s*$') { $ctxMountIndent = $Matches[1].Length; $ctxMountLine = $i }
+        }
+        if ($ctxMountLine -lt 0) {
+            [void]$worklogProblems.Add('cordis.patch.yml 缺 blackpig-ctx-reminder 挂载行')
+        } elseif ($ctxMountIndent -ne 4) {
+            [void]$worklogProblems.Add("blackpig-ctx-reminder 挂载缩进 $ctxMountIndent（应为 4 = profile 层，8 = 被塞进 preset）")
         }
     }
 
@@ -1236,7 +1266,7 @@ process.exit(failures === 0 ? 0 : 1)
         Report 'FAIL' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' ($worklogProblems -join '; ')
         [void]$script:verdicts.Add('记账员/契约/瀑布/统一清理/任务台账断言未过')
     } else {
-        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑'
+        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加'
     }
 }
 
