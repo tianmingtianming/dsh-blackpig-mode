@@ -15,6 +15,8 @@
     "blackpig-ctx-reminder.mjs",
     "blackpig-task-list.mjs",
     "blackpig-coverage-gate.mjs",
+    "blackpig-msg-ack.mjs",
+    "blackpig-crash-reconcile.mjs",
     "blackpig-retention.mjs",
     "blackpig-missions.mjs",
     "file-info.mjs",
@@ -26,7 +28,8 @@
     "check.ps1",
     "verify.ps1",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {

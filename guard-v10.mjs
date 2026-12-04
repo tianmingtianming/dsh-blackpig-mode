@@ -94,14 +94,16 @@ export const inject = ['tools']
  *      **可读的状态**里，而不是只打一条日志就过去 —— 日志是给人看的，
  *      状态是给程序用的（启动自检、诊断脚本都从这里读）。
  *
- * ⚠️⚠️ 2026-11-06（P0-1 / P0-3）：上面「Lead 首条上下文」那条通道**不可靠**。
- * 我们往 `decision.contexts` 追加的那条带 `required: true`，但宿主在 runtime-context
+ * ⚠️⚠️ 2026-11-06（P0-1 / P0-3）：上面「Lead 首条上下文」那条通道**曾经不可靠**。
+ * 旧实现往 `decision.contexts` 追加一条带 `required: true` 的项，但宿主在 runtime-context
  * 被抑制时只保留**通过 `systemPrompt.context()` 注册**的项（按 `contextByName` 查名），
- * 我们那条不在该表里，会被整条过滤掉 —— 所以**不靠它**。
+ * 直接追加的那条不在该表里，会被整条过滤掉。
+ * 2026-12-03 起改为 `systemPrompt.context()` 正规注册的可撤回快照（`blackpig-guard:install-status`，
+ * 见 `installStatusSnapshot()`）：抑制态下按名单存活，`engaged` 时返回空串自动撤下。
  * 现在每一条「守卫没装上」的早退路径（读不到工具面 / restrict 与 guard 双双失败）都
  *   · 写 `GUARD_INSTALL_STATUS`（`guardInstallStatus()` 可读），且
- *   · `logger.error` 一条带 **session id + agent id** 的日志。
- * 日志是不受上下文抑制影响的主通道；注入只是「没被抑制时」的额外提醒。
+ *   · `logger.error` 一条带 **session id + agent id** 的日志，
+ * 而快照把同一份状态渲染给模型看 —— 三者同源，不再是「日志才算数、注入只是碰运气」。
  *
  * 键用 sessionId（`agent.session.id ?? agent.id`），因为 resync 广播只带 id。
  * 用模块级 Map 而不是闭包内 Map：同一个进程里可能有多个 preset scope 各自
@@ -114,6 +116,42 @@ const GUARD_INSTALL_STATUS = new Map()
 export const GUARD_STATE_ENGAGED = 'engaged'
 export const GUARD_STATE_DEGRADED = 'degraded'
 export const GUARD_STATE_UNPROTECTED = 'unprotected'
+
+/**
+ * 「守卫未完全生效」这条**当前状态**的注册名 / 顺序（runtime-context snapshot）。
+ *
+ * 名字沿用旧注入的 `blackpig-guard:install-status`（离线探针与文档都按它查），
+ * 只把载体从 `decision.contexts` 换成 `systemPrompt.context()` 正规注册。
+ * order 沿用旧值 115：它比业务上下文（1000+）靠前，不会被挤到状态块末尾。
+ */
+const GUARD_STATUS_CONTEXT_NAME = 'blackpig-guard:install-status'
+const GUARD_STATUS_CONTEXT_ORDER = 115
+
+/**
+ * 快照位计数（只读诊断出口）。
+ *
+ * `agent/created` 的 scope 过滤会漏「apply 之前已存在的会话」，所以**只有**启动回填
+ * 能把它们装上；这个计数就是「回填到底装没装上」的唯一直接判据（与 watchdog 的
+ * `ctxHighSlots` 同一条理由）。
+ */
+export function guardStatusSnapshotSlots() {
+  return typeof statusSnapshotSlots.count === 'number' ? statusSnapshotSlots.count : 0
+}
+const statusSnapshotSlots = () => 0
+statusSnapshotSlots.count = 0
+
+/**
+ * 只读渲染一个会话的 `blackpig-guard:install-status` 快照正文（诊断 / 离线验证用）。
+ *
+ * 与 `systemPrompt.context()` 注册的 `text()` 走**同一个函数**，所以这里读到的
+ * 就是模型看到的那一段（不是另写一份文案）。
+ *
+ * @param agent - 宿主 agent（也可传 `{ session: { id } }` 形状的等价对象）。
+ * @returns 快照正文；空串表示当前不贡献内容（已 engaged / 无记录 / 是子会话）。
+ */
+export function guardStatusSnapshotText(agent) {
+  return guardInstallStatusText(agent)
+}
 
 /**
  * 读一个会话的守卫安装状态（深拷贝，调用方改不坏内部记录）。
@@ -1184,6 +1222,85 @@ function agentScopeKeyOf(agent) {
 }
 
 /**
+ * 会话状态键：`agent.session.id ?? agent.id`（`GUARD_INSTALL_STATUS` 的键）。
+ *
+ * ⚠️⚠️ 2026-11-07 修（R18a，BUG-1）：两次读取各自兜错，**绝不抛出**。
+ * `session.id` 可能是 throwing getter（会话半拆 / 宿主实现变化），旧实现把两次读取
+ * 放在同一个 `??` 表达式里 —— 第一段一抛，整个 sync() 就在装 restrict/guard **之前**
+ * 中断，被 agent/created 的外层 catch 吞成一条 "NOT narrowed"，保护完全没装。
+ *
+ * 提到模块级（2026-12-03）：快照的 `text()` 回调也要用它（`systemPrompt.context()`
+ * 注册在 agent scope 上，回调里没有 apply 闭包），两处必须是**同一个函数**，
+ * 否则状态表写的键与快照读的键会漂移，表现为「装了快照但永远读不到状态」。
+ *
+ * @param agent - 目标 agent。
+ * @returns 会话 id / agent id，都没有时 `undefined`。
+ */
+function sessionKeyOf(agent) {
+  let id
+  try {
+    id = agent?.session?.id
+  } catch {
+    // session.id 读不到 → 退到 agent.id（下面统一判空）。
+    id = undefined
+  }
+  if (id === undefined || id === null) {
+    try {
+      id = agent?.id
+    } catch {
+      // 两个标识都读不到：返回 undefined，由调用方按「没有 session id」处理。
+      id = undefined
+    }
+  }
+  return typeof id === 'string' && id !== '' ? id : undefined
+}
+
+/**
+ * `blackpig-guard:install-status` 快照正文（**当前状态**，不是一次性通知）。
+ *
+ * 三条克制（与旧的 assemble 注入逐条对应，语义不变）：
+ *   · 守卫真生效（`engaged`）⇒ 返回空串，宿主撤下旧快照 —— 这就是「修好之后撤下」；
+ *   · 只注给**大脑**（队友 / 代理走 `isDelegatedChild` 早退，返回空串）；
+ *   · 没有状态记录（尚未 sync）⇒ 空串：那是「还不知道」，不是「未生效」。
+ *
+ * ⚠️ 旧实现读不到工具面时可能没有 deny 记录，但那不等于「没有隐藏工具」；现在按
+ * `denyUnreadable` 显式分流，绝不写 `(none submitted)` 误导模型。
+ *
+ * @param agent - 目标 agent。
+ * @returns 快照正文；空串表示不贡献任何内容。
+ */
+function guardInstallStatusText(agent) {
+  try {
+    if (agent === undefined || agent === null) return ''
+    if (isDelegatedChild(agent)) return ''
+    const id = sessionKeyOf(agent)
+    if (id === undefined) return ''
+    const record = GUARD_INSTALL_STATUS.get(id)
+    if (record === undefined || record.state === GUARD_STATE_ENGAGED) return ''
+    const list =
+      record.deny.length > 0
+        ? record.deny.slice(0, 12).join(', ')
+        : record.denyUnreadable === true
+          ? '(unknown — the current hidden set could not be read; do not assume nothing is hidden)'
+          : '(none submitted)'
+    const unknown = record.unknownNames.length > 0
+      ? ' Names the host refused to restrict: ' + record.unknownNames.join(', ') + '.'
+      : ''
+    return (
+      `Black Pig guard is NOT fully engaged for this session (state: ${record.state}). ` +
+      'The tool list above may therefore be larger than what you are allowed to use: ' +
+      'tools outside the coordinator keep-list are still rejected at execution time, so do not try them — ' +
+      'delegate that work instead. ' +
+      `Hidden tools: ${list}.${unknown}` +
+      (typeof record.error === 'string' && record.error !== '' ? ` Host error: ${record.error}` : '')
+    )
+  } catch {
+    // 快照渲染失败不许打断组装：返回空串 = 本轮不贡献。
+    return ''
+  }
+}
+
+/**
  * 判断一个 agent 是不是被委派出来的子会话（队友 / 普通代理）。
  *
  * 判据（与 subtalk.mjs 同口径，四信号）：header 的 `origin === 'subagent'`、`delegationDepth > 0`
@@ -2223,22 +2340,11 @@ export function apply(ctx, config) {
     // 放在同一个 `??` 表达式里 —— 第一段一抛，整个 sync() 就在装 restrict/guard **之前**
     // 中断，被 agent/created 的外层 catch 吞成一条 "NOT narrowed"，保护完全没装。
     // 与 `agentScopeKeyOf` / `statusKeysFor` / `resync` 同口径：抛错只影响这一个来源。
-    let id
-    try {
-      id = agent?.session?.id
-    } catch {
-      // session.id 读不到 → 退到 agent.id（下面统一判空）。
-      id = undefined
-    }
-    if (id === undefined || id === null) {
-      try {
-        id = agent?.id
-      } catch {
-        // 两个标识都读不到：返回 undefined，由调用方按「没有 session id」处理。
-        id = undefined
-      }
-    }
-    return typeof id === 'string' && id !== '' ? id : undefined
+    //
+    // ⚠️ 2026-12-03：实现提到模块级 `sessionKeyOf()` —— 快照的 `text()` 回调在
+    // agent scope 的注册里跑，拿不到这个闭包；两边必须用同一个函数，否则
+    // 「状态表写的键」与「快照读的键」会漂移，症状是快照永远读不到状态。
+    return sessionKeyOf(agent)
   }
 
   /**
@@ -3449,6 +3555,77 @@ export function apply(ctx, config) {
     }
   }
 
+  // ── 「守卫未完全生效」的 runtime-context snapshot：安装 / 回收 / 启动回填 ──
+  //
+  // 改造点（2026-12-03）：旧实现挂在 `system-prompt/assemble` 的 `decision.contexts` 上，
+  // 而宿主抑制态下只保留**通过 `systemPrompt.context()` 注册**（按 `contextByName` 查名）
+  // 的 required 项 —— 我们那条不在表里，抑制时会被整条过滤掉（本文件 P0-3 注释已写明）。
+  // 而且它是一次性注入 + `guardNoticeShown` WeakSet 记账：注进去就永久留着，
+  // 守卫后来修好了也撤不下来。
+  //
+  // 现在改成正规注册的可撤回快照：
+  //   · 进 `contextByName` ⇒ 抑制过滤不再摘掉它（`required` 也一并写 true，双保险）；
+  //   · `text()` 每次组装现读 `GUARD_INSTALL_STATUS` ⇒ `engaged` 时返回空串自动撤下；
+  //   · 快照天然幂等（同一会话永远是「当前状态」这一段），**不需要** WeakSet，
+  //     旧 `guardNoticeShown` 已整段删除。
+  //
+  // 为什么必须启动回填：`agent/created` 的 scope 过滤会漏「apply 之前已存在的会话」
+  // （watchdog §15 实测 24 次 tick、`agents.list()` 有 2 个 agent 而 `spawned.size === 0`）。
+  const guardFibers = new Map()
+  const installStatusSnapshot = (agent) => {
+    if (agent === undefined || agent === null || guardFibers.has(agent)) return
+    const scope = agent?.ctx
+    if (scope === undefined || scope === null || typeof scope.inject !== 'function') return
+    try {
+      const fiber = scope.inject(['systemPrompt'], (agentScope) => {
+        agentScope.systemPrompt.context({
+          name: GUARD_STATUS_CONTEXT_NAME,
+          order: GUARD_STATUS_CONTEXT_ORDER,
+          interpolate: false,
+          // 与旧的 assemble 注入同一条克制：`required: true` 保证抑制态下也不被过滤。
+          required: true,
+          text: () => guardInstallStatusText(agent),
+        })
+      })
+      guardFibers.set(agent, () => { try { fiber?.dispose?.() } catch { /* ignore */ } })
+      // 快照位计数披露给诊断（`guardInstallStatus` 旁边那条只读出口）：
+      // `agent/created` 可能一条都不来，这是「回填到底装没装上」的唯一直接判据。
+      statusSnapshotSlots.count = guardFibers.size
+    } catch (error) {
+      logError(
+        'blackpig-guard: registering the install-status snapshot on this agent scope failed — ' +
+          'the session keeps log/`guardInstallStatus()` observability only; underlying error: ' +
+          (error instanceof Error ? (error.stack ?? error.message) : String(error)),
+      )
+    }
+  }
+  const uninstallStatusSnapshot = (agent) => {
+    try {
+      guardFibers.get(agent)?.()
+    } catch {
+      // 回收失败最多留一个空快照位，不能让 dispose 抛错。
+    }
+    guardFibers.delete(agent)
+    statusSnapshotSlots.count = guardFibers.size
+  }
+  try {
+    const agentsAtApply = ctx?.get?.('agents')
+    for (const agent of agentsAtApply?.list?.() ?? []) installStatusSnapshot(agent)
+  } catch (error) {
+    logError(
+      'blackpig-guard: the startup backfill of the install-status snapshot failed — sessions that ' +
+        'already existed before this apply() may have no snapshot slot until their next agent/created; ' +
+        'underlying error: ' + (error instanceof Error ? (error.stack ?? error.message) : String(error)),
+    )
+  }
+  try {
+    ctx.effect(() => () => {
+      for (const agent of [...guardFibers.keys()]) uninstallStatusSnapshot(agent)
+    }, 'blackpig-guard install-status snapshot teardown')
+  } catch {
+    // effect 不可用时不清（进程退出即消失，且 agent/disposed 仍会逐个回收）。
+  }
+
   // ── 主路径：agent 一出现就装，赶在首次 prompt 组装之前 ──
   // payload 是对象，必须从 payload 里取 agent（把第一个参数当 agent 读会静默跳过）。
   //
@@ -3470,12 +3647,16 @@ export function apply(ctx, config) {
   // 未收窄」，带 agent id 与错误原文，让下次排查能直接定位。
   ctx.on('agent/created', (payload) => {
     // ⚠️ 2026-11-07 修（R14，BUG-1）：参数**不解构** —— 解构发生在 try 之外，
-    // handler(undefined) 会抛 "Cannot destructure property 'agent' of 'undefined'"，
+    // handler(undefined) 会抛 "Cannot destructure property 'agent' of 'undefined'",
     // 这段保护根本兜不住，而且异常会截断整条 ctx.serial 链（含 旧人格模块 注入）。
     // 与 旧人格模块.mjs:352 的 R8#8 同源：先取 payload.agent、判空、再装。
     try {
       const agent = payload?.agent
       if (agent === undefined || agent === null) return
+      // 先装快照位、再收窄：即使 sync 抛错，模型至少能看到「守卫没生效」这条状态。
+      // `installStatusSnapshot()` 自己按 agent 去重（`agent/created` 在启动 / 恢复
+      // 两条路径上都可能发）。
+      installStatusSnapshot(agent)
       sync(agent)
     } catch (error) {
       // ⚠️ payload / agent 的 getter 本身也可能是抛错来源 —— 取 id 必须再兜一层，
@@ -3818,98 +3999,33 @@ export function apply(ctx, config) {
     { prepend: true },
   )
 
-  // ── 守卫未安装时：往 Lead 的首条上下文里放一条**有名字的**告警 ──────────────
+  // ── 守卫未完全生效时：快照在 apply 里注册，不在本瀑布里注入 ────────────────
   //
   // 改造二第 2 条要求「把守卫未安装这个事实写进一个可观测状态，供启动自检读取
   // 并在 Lead 首条上下文里提示」。上面 sync() 已经写进 GUARD_INSTALL_STATUS；
-  // 这里把它变成模型**看得见**的一句话。
+  // 快照（`blackpig-guard:install-status`）把同一份状态变成模型**看得见**的一句话。
   //
   // 为什么必须让模型看见、而不只是写日志：guard 的 keep 白名单仍然在拒执行，
   // 但**schema 层没挡住**时模型会看到 pwsh / write / edit 这些工具。如果它以为
   // 「看得见 = 我可以用」，就会去调、被拒、然后按人格要求改派 —— 白烧一轮。
   // 提前告诉它「这份可见面不可信、这些工具调了会被拒」，它就不会试。
   //
-  // 三条克制：
-  //   · 只在 state !== 'engaged' 时注入（正常会话零额外 token）；
-  //   · 只注给**大脑**（队友走早退，不进这条）；
-  //   · 每个会话只注一次（用 WeakSet 记账，避免每轮重复刷上下文）。
-  const guardNoticeShown = new WeakSet()
-  ctx.on(
-    'system-prompt/assemble',
-    async (assembly, context, next) => {
-      // ⚠️ waterfall 契约：必须先 await next()，再在它给的 decision 上叠加。
-      const decision = await next()
-      try {
-        const agent = context?.agent ?? assembly?.agent
-        if (agent === undefined || agent === null) return decision
-        if (decision === undefined || decision === null || typeof decision !== 'object') return decision
-        if (isDelegatedChild(agent)) return decision
-        if (guardNoticeShown.has(agent)) return decision
-        const id = keyOf(agent)
-        if (id === undefined) return decision
-        const record = GUARD_INSTALL_STATUS.get(id)
-        if (record === undefined || record.state === GUARD_STATE_ENGAGED) return decision
-        // ⚠️ 2026-11-07 修（R5）：这里原来就 `guardNoticeShown.add(agent)`（在注入之前记账）。
-        // 记账已挪到注入成功之后（见下方 `injected` 之后那一处），此处不再记账。
-
-        // ⚠️⚠️ 2026-11-07 修（R16，BUG-2）：读不到工具面时状态里可能没有 deny 记录，
-        // 但那不等于「没有隐藏工具」。原来一律写 `(none submitted)`，是对模型的
-        // 假信息（实际可能仍有旧限制在生效）。现在按状态里的显式标记分流。
-        const list =
-          record.deny.length > 0
-            ? record.deny.slice(0, 12).join(', ')
-            : record.denyUnreadable === true
-              ? '(unknown — the current hidden set could not be read; do not assume nothing is hidden)'
-              : '(none submitted)'
-        const unknown = record.unknownNames.length > 0
-          ? ' Names the host refused to restrict: ' + record.unknownNames.join(', ') + '.'
-          : ''
-        const text =
-          `Black Pig guard is NOT fully engaged for this session (state: ${record.state}). ` +
-          'The tool list above may therefore be larger than what you are allowed to use: ' +
-          'tools outside the coordinator keep-list are still rejected at execution time, so do not try them — ' +
-          'delegate that work instead. ' +
-          `Hidden tools: ${list}.${unknown}` +
-          (typeof record.error === 'string' && record.error !== '' ? ` Host error: ${record.error}` : '')
-        const contexts = Array.isArray(decision.contexts) ? decision.contexts : []
-        // ⚠️⚠️ 2026-11-06（P0-3）纠正这里原来的错误注释：`required: true` **不能**保证
-        // 本注入在 runtime-context 抑制时存活。宿主实现是：
-        //   const requiredContexts = new Set([...contextByName.values()]
-        //     .filter(e => e.required === true).map(e => e.name))
-        //   ... contexts: runtimeContextSuppressed
-        //         ? transformed.contexts.filter(e => requiredContexts.has(e.name))
-        //         : transformed.contexts
-        // 而 `contextByName` 只含**通过 `systemPrompt.context()` 注册**的项；本注入直接追加进
-        // decision.contexts，不在其中，抑制态下会被整条过滤掉。
-        // 因此：**日志与 `guardInstallStatus()` 才是可观测性的主通道**，这条 context 只是
-        // 「没被抑制时」的额外提醒，绝不能当成唯一报警。
-        const entry = { name: 'blackpig-guard:install-status', order: 115, required: true, text }
-        // ⚠️ 2026-11-07 修（R9，优化 7）：原来这里外面还套了一层 try/catch，是**死代码** ——
-        // `logError` 自身已把 `ctx.logger?.error?.()` 包在 try/catch 里（见它的定义），
-        // 不可能把异常抛回这里，那层 catch 永远走不到。保留调用，去掉外壳。
-        logError(
-          `blackpig-guard: injecting the guard-status notice into the Lead prompt for session ${id} (state=${record.state})`,
-        )
-        const injected = { ...decision, contexts: [...contexts, entry] }
-        // ⚠️ 2026-11-07 修（R5）：记账必须在注入**确实成功之后**。原来它排在 logger 之前：
-        // logger 抛一次就落进下面的 catch 返回原 decision，而 agent 已经记账 →
-        // 该会话的「守卫未生效」提示**永不再注入**。现在失败不记账，下次 assemble 会重试。
-        guardNoticeShown.add(agent)
-        return injected
-      } catch (error) {
-        // 注入失败不许打断组装（那会让整轮请求失败），但必须响。
-        // ⚠️ 2026-11-07 修（R9，优化 7）：原来这里又套了一层 try/catch，同属**死代码** ——
-        // `logError` 自身已吞掉 logger 的任何异常（logger 恒抛也逃不出它），那层 catch
-        // 永远走不到。去掉外壳、保留调用：日志失败照样不把异常带出 waterfall 监听器。
-        logError(
-          'blackpig-guard: failed to inject the guard-status notice into the prompt: ' +
-            (error instanceof Error ? (error.stack ?? error.message) : String(error)),
-        )
-        return decision
-      }
-    },
-    { prepend: true },
-  )
+  // ⚠️⚠️ 2026-12-03 改造：这里原来是一个 `system-prompt/assemble` 监听器，往
+  // `decision.contexts` 追加 `{ name, order: 115, required: true }`，并用
+  // `guardNoticeShown`（WeakSet）保证「每会话只注一次」。两个病：
+  //   ① 那样追加的项**不在 `contextByName` 里**，宿主抑制 runtime-context 时会按
+  //      名单过滤，整条被丢掉（本文件 P0-3 注释与 verify.ps1 附注都记过）；
+  //   ② 一次性注入**撤不下**：守卫后来修好了，那条「NOT fully engaged」仍永久留在
+  //      会话历史里，与当前状态相反。
+  // 现在改成 `systemPrompt.context()` 正规注册（见 apply 里的 `installStatusSnapshot`）：
+  // 进 `contextByName`、抑制态存活、`engaged` 时 `text()` 返回空串自动撤下。
+  // 快照天然幂等 ⇒ **WeakSet 逻辑与这个监听器一起删除**，不再有「注过就不再评估」的语义。
+  //
+  // 三条克制换成快照口径后仍然成立：
+  //   · 只在 state !== 'engaged' 时贡献文本（正常会话零额外 token）—— 由 `text()` 判；
+  //   · 只注给**大脑**（队友走 `isDelegatedChild` 早退）—— 由 `text()` 判；
+  //   · 不重复刷上下文 —— 快照每步只有**一段**当前状态，宿主以新换旧。
+  //
   // ⚠️ 2026-11-01：`agent/pre-step` 监听已删除。
   //
   // 它唯一的作用是把 turn 号记进 `currentTurn`；那套预算已随 read/grep 整段删除，该监听已成空转。
@@ -3963,6 +4079,10 @@ export function apply(ctx, config) {
     try {
       const agent = payload?.agent
       if (agent === undefined || agent === null) return
+      // 快照 disposer 必须先回收（与「是不是本 preset 的会话」无关 —— 父会话销毁时
+      // 同样要把它的 `systemPrompt.context` 注册摘掉，否则 HMR / 反复创建销毁会叠出
+      // 第二份 `blackpig-guard:install-status`）。
+      uninstallStatusSnapshot(agent)
       const statusKeys = statusKeysFor(agent)
       // 批三：失败账本用**同一组候选键**回收 —— 会话结束后它的失败不该再拦任何派活。
       forgetFailedSteps(statusKeys)

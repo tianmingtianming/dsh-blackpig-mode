@@ -1,0 +1,429 @@
+/**
+ * blackpig-msg-ack — 「消息已读回执 + 超时告警」(revocable runtime-context snapshot).
+ *
+ * 解决的问题：`blackpig_send_to_subagent` / 宿主的 `send_message` 只回一个
+ * `messageId` = **宿主收件箱接纳**，它不证明目标读过、更不证明目标会响应。
+ * 协调者因此会「发完就当对方知道了」。本模块把这个差距摆到发送方自己的上下文里：
+ *
+ *   · 登记「已发出、未确认」的消息（`recordSent`，由发送入口在拿到 messageId 后调用）；
+ *   · 监听宿主事件 `agent/inbox/claimed` / `agent/inbox/discarded`，按 `message.id`
+ *     匹配登记项 ⇒ `claimed` / `discarded`；
+ *   · 每 `sweepMs` 扫一次：超过 `timeoutMs` 仍未 claimed ⇒ `timeout`，**每条只告警一次**；
+ *   · 为**发送方 agent** 注册一个可撤回的 runtime-context snapshot
+ *     （`source.kind='runtime-context'`、`source.form='snapshot'`），`text()` 返回当前
+ *     未确认清单；全部确认完 ⇒ 返回 `''`，宿主自动撤下。普通 `inject`/`followup`
+ *     会永久落盘，这里一律不用。
+ *   · 清理：claimed / discarded / timeout 之后再过 `retainMs` 移除登记项；
+ *     `agent/status=idle` **不清**（发送方可能跨轮一直在等）；每桶上限 `maxPerSender`，
+ *     超出丢最旧并 warn 一次。
+ *
+ * 和 `blackpig-coverage-gate.mjs` / `blackpig-ctx-reminder.mjs` 同一套挂法：
+ * `agent.ctx.inject(['systemPrompt'], agentScope => agentScope.systemPrompt.context({...}))`。
+ *
+ * @module blackpig-mode/blackpig-msg-ack
+ */
+
+/** Cordis 插件名（loader 诊断 / 环境清单里看得见）。 */
+export const name = 'blackpig-msg-ack'
+
+/** 只读服务，全部 `ctx.get()` 可选查询，缺了只降级。 */
+export const inject = []
+
+/** 快照文本的标记（V1–V3 判据）。 */
+export const MSG_ACK_MARKER = '[MSG-STATE]'
+
+/** 注册的 context 名（快照在出站请求里的身份之一）。 */
+export const MSG_ACK_CONTEXT_NAME = 'blackpig-msg-ack'
+
+/** 默认参数（都可由 config 覆盖；验证时把 timeoutMs 调小即可测超时）。 */
+export const DEFAULT_TIMEOUT_MS = 180_000
+export const DEFAULT_RETAIN_MS = 300_000
+export const DEFAULT_SWEEP_MS = 30_000
+export const DEFAULT_MAX_PER_SENDER = 20
+export const DEFAULT_MAX_LISTED = 5
+
+/**
+ * 配置项全部由 apply(ctx, config) 直接读取（与 gate / ctx-reminder 同写法）。
+ * 刻意**不导出 `Config` schema**：本模块既被 profile 层加载，又被 preset 层的
+ * `subtalk.mjs` 以普通 import 复用；一旦导出 Cordis 会按 Standard Schema 校验，
+ * 在 preset 子上下文里加载会与 profile 配置冲突，导致 `blackpig-subtalk ... never started`。
+ */
+/**
+ * 进程内状态键。形状不对就重建（与 gate / ctx-reminder 同写法）。
+ * Shape: `{ bySender: Map<senderId, Map<messageId, Record>>, warned: Set<string>, seq: number }`。
+ */
+export const MSG_ACK_KEY = Symbol.for('dsh-blackpig-mode:msg-ack:v1')
+
+/** 登记项状态：pending = 已发出未确认；claimed / discarded / timeout = 终态。 */
+const PENDING = 'pending'
+
+/**
+ * 取（或建）进程内状态。
+ * @returns {{ bySender: Map<string, Map<string, object>>, warned: Set<string>, seq: number }}
+ */
+export function msgAckState() {
+  const bag = globalThis
+  let current = bag[MSG_ACK_KEY]
+  if (current === undefined || current === null || typeof current !== 'object'
+    || !(current.bySender instanceof Map) || !(current.warned instanceof Set)) {
+    current = { bySender: new Map(), warned: new Set(), seq: 0 }
+    bag[MSG_ACK_KEY] = current
+  }
+  return current
+}
+
+/** 正向整数配置，非法就回落默认。 */
+function positive(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback
+}
+
+/** 会话 id（`session.id ?? agent.id`），与 gate / ctx-reminder 同口径。 */
+export function sessionIdOf(agent) {
+  try {
+    const id = agent?.session?.id
+    if (typeof id === 'string' && id !== '') return id
+  } catch { /* fall through */ }
+  try {
+    const id = agent?.id
+    if (typeof id === 'string' && id !== '') return id
+  } catch { /* fall through */ }
+  return undefined
+}
+
+/**
+ * 登记一条「已发出、未确认」的消息。发送成功后调，**永不抛错**（不能因为记账失败
+ * 把一次成功的发送变成工具异常）。
+ *
+ * @param {{ messageId: string, targetId?: string, senderId: string, at?: number }} input
+ * @returns {boolean} 是否真的登记了一条新记录（重复 messageId 返回 false）。
+ */
+export function recordSent(input) {
+  try {
+    const messageId = typeof input?.messageId === 'string' ? input.messageId : ''
+    const senderId = typeof input?.senderId === 'string' ? input.senderId : ''
+    if (messageId === '' || senderId === '') return false
+    const state = msgAckState()
+    let bucket = state.bySender.get(senderId)
+    if (!(bucket instanceof Map)) {
+      bucket = new Map()
+      state.bySender.set(senderId, bucket)
+    }
+    if (bucket.has(messageId)) return false
+    state.seq += 1
+    bucket.set(messageId, {
+      messageId,
+      messageId,
+      targetId: typeof input?.targetId === 'string' ? input.targetId : '',
+      senderId,
+      at: typeof input?.at === 'number' && Number.isFinite(input.at) ? input.at : Date.now(),
+      status: PENDING,
+      claimedAt: undefined,
+      discardedAt: undefined,
+      timedOutAt: undefined,
+      warnedAt: undefined,
+      seq: state.seq,
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 短 id（清单里只显示前 8 位，和 V1 文案 `aa4ba466` 一致）。 */
+function shortId(id) {
+  const text = String(id ?? '')
+  return text.length > 8 ? text.slice(0, 8) : text
+}
+
+/** 毫秒 → 人类可读时长（`2 分钟` / `45 秒`）。 */
+function humanAge(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分钟`
+  const hours = Math.round(minutes / 60)
+  return `${hours} 小时`
+}
+
+/**
+ * 为一个发送方算快照文本（纯函数，便于单测/探针直接调用）。
+ *
+ * · `pending`（未超时）→ `[MSG-STATE] aa4ba466 已发出 2 分钟，未被认领`
+ * · `timeout`（超时，只告警一次）→ `[MSG-STATE] aa4ba466 已发出 4 分钟，未被认领（超时告警）`
+ * · `claimed` / `discarded` → **不进快照**（终态无需行动；全部确认完 ⇒ 返回 `''`）
+ * · 没有任何需要行动的条目 → `''`（撤下快照）
+ *
+ * @param {Map<string, object>} bucket - 某发送方的登记表。
+ * @param {number} now - 当前时间（ms）。
+ * @param {{ maxListed?: number, timeoutMs?: number, retainMs?: number }} opts
+ * @returns {string}
+ */
+export function renderSenderText(bucket, now, opts = {}) {
+  if (!(bucket instanceof Map) || bucket.size === 0) return ''
+  const maxListed = positive(opts.maxListed, DEFAULT_MAX_LISTED)
+  const timeoutMs = positive(opts.timeoutMs, DEFAULT_TIMEOUT_MS)
+  const retainMs = positive(opts.retainMs, DEFAULT_RETAIN_MS)
+  const rows = []
+  for (const record of bucket.values()) {
+    if (record.status === PENDING) {
+      const age = now - record.at
+      rows.push({
+        seq: record.seq,
+        state: 'pending',
+        text: `${MSG_ACK_MARKER} ${shortId(record.messageId)} 已发出 ${humanAge(age)}，未被认领`,
+      })
+      continue
+    }
+    if (record.status === 'timeout') {
+      const age = now - record.at
+      rows.push({
+        seq: record.seq,
+        state: 'timeout',
+        text: `${MSG_ACK_MARKER} ${shortId(record.messageId)} 已发出 ${humanAge(age)}，未被认领（超时告警）`,
+      })
+      continue
+    }
+    // claimed / discarded：终态，**不进快照**（2026-12-03 裁定）。模型对「目标已认领」
+    // 不需要任何行动；把终态也列出来会让 V1 的判据变成「等满 retainMs 才空」。确认 =
+    // 无事可做 ⇒ 该条直接从快照里消失，全部确认完 ⇒ 整块返回 ''（宿主撤下）。
+    // 登记项本身仍留在表里，直到 sweep 在 retainMs 之后删除（上限与审计用）。
+    continue
+  }
+  if (rows.length === 0) return ''
+  // 超时（需要行动）排在前面，其次按登记顺序。
+  rows.sort((a, b) => (a.state === 'timeout' ? 0 : 1) - (b.state === 'timeout' ? 0 : 1) || a.seq - b.seq)
+  const listed = rows.slice(0, maxListed).map((r) => r.text)
+  if (rows.length > maxListed) listed.push(`+${rows.length - maxListed} more`)
+  // 一块文本、`\n` 分隔：快照只会「整体替换」，永远不会累积成 1/2/3 块。
+  const legend = rows.some((r) => r.state === 'pending' || r.state === 'timeout')
+    ? `\n${MSG_ACK_MARKER} legend: not-claimed = the target has not started processing your message yet (alert after ${Math.round(timeoutMs / 1000)}s); it is not a failure.`
+    : ''
+  return listed.join('\n') + legend
+}
+
+/**
+ * 某一发送方当前是否「全部确认完」（快照可以撤下）。
+ * @param {Map<string, object>} bucket
+ * @param {number} now
+ * @param {{ maxListed?: number, timeoutMs?: number, retainMs?: number }} opts
+ * @returns {boolean}
+ */
+export function senderIsSettled(bucket, now, opts = {}) {
+  return renderSenderText(bucket, now, opts).includes(MSG_ACK_MARKER) === false
+}
+
+/**
+ * 把一条宿主事件载荷映射成「这是哪条消息、哪个发送方」。
+ *
+ * 三种来源：
+ *   ① `agent/inbox/claimed` / `agent/inbox/discarded`：`payload.message`，`payload.turn`（claimed 才有）；
+ *   ② `agent/inbox/inserted`：`payload.message`（只在有 `source.senderSessionId` 时才有归属，
+ *      宿主自己的 `send_message` 会带，普通用户 prompt 不带 ⇒ 记成 NULL_SENDER）；
+ *   ③ `session/event` 的 `agent/inbox/spliced`：`data.inserted[]` / 被移出的 `inserted` 项，
+ *      每个消息带 `source.senderSessionId` —— 这是**宿主所有投递路径**（工具、prompt、修复）
+ *      都必经的持久事实，用于在 recordSent 没被调用（例如宿主原生 `send_message`）时反推。
+ *
+ * @param {string} type - 事件名。
+ * @param {object} payload - 事件载荷。
+ * @returns {{ kind: 'claimed'|'discarded'|'inserted', messages: Array<{ id: string, senderId: string|undefined }> }}
+ */
+export function classifyInboxEvent(type, payload) {
+  const one = (message) => ({
+    id: typeof message?.id === 'string' ? message.id : '',
+    senderId: typeof message?.source?.senderSessionId === 'string' ? message.source.senderSessionId : undefined,
+  })
+  const kind = type === 'agent/inbox/claimed' ? 'claimed'
+    : type === 'agent/inbox/discarded' ? 'discarded'
+      : type === 'agent/inbox/inserted' ? 'inserted'
+        : null
+  if (kind === null) return { kind: null, messages: [] }
+  const messages = []
+  const direct = one(payload?.message)
+  if (direct.id !== '') messages.push(direct)
+  for (const item of Array.isArray(payload?.messages) ? payload.messages : []) {
+    const mapped = one(item)
+    if (mapped.id !== '') messages.push(mapped)
+  }
+  return { kind, messages }
+}
+
+/** 在全局登记表里按 messageId 找记录（跨发送方；消息 id 全局唯一）。 */
+function locate(state, messageId) {
+  for (const bucket of state.bySender.values()) {
+    const record = bucket.get(messageId)
+    if (record !== undefined) return { bucket, record }
+  }
+  return undefined
+}
+
+/**
+ * 插件入口。
+ * @param ctx - profile 层插件上下文。
+ * @param {object} config - `{ enabled?, timeoutMs?, sweepMs?, retainMs?, maxPerSender?, maxListed?, trackInserted? }`
+ */
+export function apply(ctx, config) {
+  if (config?.enabled === false) return
+  const timeoutMs = positive(config?.timeoutMs, DEFAULT_TIMEOUT_MS)
+  const sweepMs = positive(config?.sweepMs, DEFAULT_SWEEP_MS)
+  const retainMs = positive(config?.retainMs, DEFAULT_RETAIN_MS)
+  const maxPerSender = positive(config?.maxPerSender, DEFAULT_MAX_PER_SENDER)
+  const maxListed = positive(config?.maxListed, DEFAULT_MAX_LISTED)
+  /** 宿主原生投递（没有 recordSent）也用 inserted 事件补登记 sender = message.source.senderSessionId。 */
+  const trackInserted = config?.trackInserted !== false
+  const renderOpts = { timeoutMs, retainMs, maxListed }
+  const state = msgAckState()
+
+  const warnOn = (key, message) => {
+    if (state.warned.has(key)) return
+    state.warned.add(key)
+    const line = `blackpig-msg-ack: ${message}`
+    try { ctx.logger?.warn?.(line) } catch { /* ignore */ }
+    try { console.warn(line) } catch { /* ignore */ }
+  }
+  // 进程级诊断窗口：探针/维护者看得到每一次状态迁移，且不依赖 ctx.logger。
+  const trace = (message) => {
+    try { ctx.logger?.info?.(`blackpig-msg-ack: ${message}`) } catch { /* ignore */ }
+    try { console.log(`blackpig-msg-ack: ${message}`) } catch { /* ignore */ }
+  }
+
+  /** 标记一条消息的终态；已终态就不重复标（claimed 之后再来 discarded 不改写)。 */
+  const mark = (record, status, now) => {
+    if (record.status !== PENDING) return false
+    record.status = status
+    if (status === 'claimed') record.claimedAt = now
+    else if (status === 'discarded') record.discardedAt = now
+    else if (status === 'timeout') record.timedOutAt = now
+    trace(`message ${record.messageId} (sender ${record.senderId} -> ${record.targetId || '?'}) -> ${status}`)
+    return true
+  }
+
+  // ① 宿主事件：被回合认领 / 被丢弃 / 进箱（反推未调用 recordSent 的投递）。
+  try {
+    ctx.on('agent/inbox/claimed', (payload) => {
+      try {
+        const now = Date.now()
+        const { messages } = classifyInboxEvent('agent/inbox/claimed', payload)
+        for (const message of messages) {
+          const found = locate(state, message.id)
+          if (found !== undefined) mark(found.record, 'claimed', now)
+          else trace(`claimed unknown message ${message.id} (turn ${payload?.turn ?? '?'}) — not registered`)
+        }
+      } catch (error) {
+        warnOn('claimed-threw', `agent/inbox/claimed handler threw: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+    ctx.on('agent/inbox/discarded', (payload) => {
+      try {
+        const now = Date.now()
+        const { messages } = classifyInboxEvent('agent/inbox/discarded', payload)
+        for (const message of messages) {
+          const found = locate(state, message.id)
+          if (found !== undefined) mark(found.record, 'discarded', now)
+        }
+      } catch (error) {
+        warnOn('discarded-threw', `agent/inbox/discarded handler threw: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+    if (trackInserted) {
+      ctx.on('agent/inbox/inserted', (payload) => {
+        try {
+          const { messages } = classifyInboxEvent('agent/inbox/inserted', payload)
+          for (const message of messages) {
+            if (locate(state, message.id) !== undefined) continue
+            // 没登记过、也没有来源会话（= 不是 agent 间投递）⇒ 不记，避免把用户 prompt 当消息。
+            if (message.senderId === undefined) continue
+            recordSent({ messageId: message.id, targetId: sessionIdOf(payload?.agent) ?? '', senderId: message.senderId })
+            trace(`inserted ${message.id} inferred sender=${message.senderId} (no recordSent seen)`)
+          }
+        } catch (error) {
+          warnOn('inserted-threw', `agent/inbox/inserted handler threw: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      })
+    }
+  } catch (error) {
+    warnOn('inbox-subscribe', `could not subscribe to agent/inbox/*: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  // ② 定时扫描：超时 → 只告警一次；终态后 retainMs 移除；每桶上限 maxPerSender。
+  const sweep = () => {
+    const now = Date.now()
+    try {
+      for (const [senderId, bucket] of state.bySender) {
+        for (const [messageId, record] of bucket) {
+          if (record.status === PENDING) {
+            if (now - record.at > timeoutMs) {
+              record.status = 'timeout'
+              record.timedOutAt = now
+              record.warnedAt = now
+              trace(`message ${messageId} (sender ${senderId} -> ${record.targetId || '?'}) -> timeout after ${Math.round((now - record.at) / 1000)}s (alerted once)`)
+            }
+            continue
+          }
+          const settledAt = record.claimedAt ?? record.discardedAt ?? record.timedOutAt
+          if (typeof settledAt === 'number' && now - settledAt > retainMs) bucket.delete(messageId)
+        }
+        if (bucket.size > maxPerSender) {
+          // 先丢最早终态，再丢最早的 pending，直到回到上限。
+          const rows = [...bucket.values()]
+          rows.sort((a, b) => (a.status === PENDING ? 1 : 0) - (b.status === PENDING ? 1 : 0) || a.seq - b.seq)
+          const drop = rows.slice(0, bucket.size - maxPerSender)
+          for (const record of drop) bucket.delete(record.messageId)
+          warnOn(`cap:${senderId}`, `sender ${senderId} exceeded maxPerSender=${maxPerSender}; dropped ${drop.length} oldest entr${drop.length === 1 ? 'y' : 'ies'} (${drop.map((r) => r.messageId).join(', ')})`)
+        }
+        if (bucket.size === 0) state.bySender.delete(senderId)
+      }
+    } catch (error) {
+      warnOn('sweep-threw', `sweep threw: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const timer = setInterval(sweep, sweepMs)
+  try { timer.unref?.() } catch { /* ignore */ }
+  try {
+    if (typeof ctx.on === 'function') ctx.on('dispose', () => { try { clearInterval(timer) } catch { /* ignore */ } })
+  } catch { /* ignore */ }
+
+  // ③ 给每个 agent 装可撤回快照（只有「作为发送方有未确认消息」时才出文本）。
+  const fibers = new Map()
+  const install = (agent) => {
+    if (agent === undefined || agent === null || fibers.has(agent)) return
+    const scope = agent?.ctx
+    if (scope === undefined || scope === null || typeof scope.inject !== 'function') return
+    const senderId = sessionIdOf(agent)
+    if (senderId === undefined) return
+    const fiber = scope.inject(['systemPrompt'], (agentScope) => {
+      agentScope.systemPrompt.context({
+        name: MSG_ACK_CONTEXT_NAME,
+        order: 1020,
+        interpolate: false,
+        text: () => {
+          const bucket = state.bySender.get(senderId)
+          if (!(bucket instanceof Map)) return ''
+          return renderSenderText(bucket, Date.now(), renderOpts)
+        },
+      })
+    })
+    fibers.set(agent, () => { try { fiber?.dispose?.() } catch { /* ignore */ } })
+  }
+  try {
+    const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+    for (const agent of agents?.list?.() ?? []) install(agent)
+    ctx.on('agent/created', ({ agent }) => install(agent))
+    ctx.on('agent/disposed', ({ agent }) => {
+      try { fibers.get(agent)?.() } catch { /* ignore */ }
+      fibers.delete(agent)
+    })
+  } catch (error) {
+    warnOn('snapshot-install', `could not install runtime-context snapshot: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  // ④ `agent/status=idle` **刻意不清**：发送方可能跨轮等子代理，清掉就等于把未确认的消息弄丢。
+  //    这里只记一条 debug，便于和 gate（idle 清状态）区分开。
+  try {
+    ctx.on('agent/status', (payload) => {
+      if (payload?.status !== 'idle') return
+      const id = sessionIdOf(payload?.agent)
+      const bucket = id === undefined ? undefined : state.bySender.get(id)
+      if (bucket instanceof Map && bucket.size > 0) trace(`sender ${id} went idle with ${bucket.size} tracked message(s) — kept (no idle clearing)`)
+    })
+  } catch { /* ignore */ }
+}

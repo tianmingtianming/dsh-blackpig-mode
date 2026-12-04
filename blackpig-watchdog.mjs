@@ -4,7 +4,9 @@
  * 三件事共用同一个 30 s tick，判据互斥、互不干扰：
  *   ① **卡死监控**：四证判活，只有四证全空才计时（`[WATCHDOG-STALLED]`）。
  *   ② **结算对账 A+B**：工人已死但父从未收到结算 ⇒ 补发（`[SETTLE-MISSED]`）。
- *   ③ **上下文阈值提醒**：工人上下文 `>= 65%` ⇒ 提醒父一次（`[CTX-HIGH]`）。
+ *   ③ **上下文阈值提醒**：工人上下文 `>= 65%` ⇒ 在父会话的 runtime-context
+ *      snapshot（`blackpig-ctx-high`，order 1030）里列出当前高压工人；回落到
+ *      `< 50%` 自动撤下。不再用永久 `followup` 消息发 `[CTX-HIGH]`。
  *
  * ── 它解决什么 ────────────────────────────────────────────────────────────────
  *
@@ -111,9 +113,15 @@
  *
  * ── 上下文阈值提醒 ───────────────────────────────────────────────────────────
  *
- * 同一个 tick 里对**本会话派出、仍在跑**的工人查一次上下文占用，`pct >= 65` 就
- * 提醒父一次（宿主 compaction 线是 80%，`dsh-compaction-basic/src/config.ts:20`
- * `DEFAULT_THRESHOLD_RATIO = 0.8`，留 15 个点让协调者有时间收尾/交接）。
+ * 同一个 tick 里对**本会话派出、仍在跑**的工人查一次上下文占用，`pct >= 65` 就把
+ * 它写进父会话的 runtime-context snapshot（`blackpig-ctx-high`，order 1030），
+ * 回落 `< 50` 即撤下（宿主 compaction 线是 80%，
+ * `dsh-compaction-basic/src/config.ts:20` `DEFAULT_THRESHOLD_RATIO = 0.8`，
+ * 留 15 个点让协调者有时间收尾/交接）。
+ *
+ * 呈现方式与 `ctx-reminder` / `coverage-gate` / `msg-ack` 一致：快照由宿主整体替换，
+ * 所以「同一工人反复升降」不会攒出多块文本，也不需要「只提醒一次」这类限流
+ * （`state().ctxNotified` 只记「当前在快照里」，回落即删）。
  *
  * 取值三个坑（都已核实，别改回去）：
  *   ① `contextPressure` 单元标了 `summary: false`，**必须显式传 keys** 取
@@ -174,6 +182,12 @@ import { bootSweep, RETAIN } from './blackpig-retention.mjs'
 
 /** 全局状态键。`Symbol.for` 让同进程多份副本/多次 apply 共享同一份事实。 */
 const STATE_KEY = Symbol.for('dsh-blackpig-mode:watchdog:v1')
+
+/** 父会话 runtime-context snapshot 的 name / order（区别于永久 followup 消息）。 */
+const CTX_HIGH_CONTEXT_NAME = 'blackpig-ctx-high'
+const CTX_HIGH_CONTEXT_ORDER = 1030
+/** 当前处于高压状态的工人：`childId -> { pct, window, parentId }`。 */
+const CTX_HIGH_KEY = Symbol.for('dsh-blackpig-mode:watchdog-ctx-high:v1')
 
 // 批次 1（改动 23 / A-3）：`state()` 读不到时 tick 直接 return，完全无痕迹（看门狗“在跑”但什么都没检）。
 // 模块级计数不进 `state()`（它本身就是读不到状态的情形）；`watchdogSnapshot()` 把它披露为 `stateUnavailable`。
@@ -396,8 +410,87 @@ export const CTX_THRESHOLD_PCT = 65
 /** 复位阈值：回落至此以下才允许再次提醒（防在 65% 上下抖动刷屏）。 */
 export const CTX_RESET_PCT = 50
 
-/** 提醒正文字符上限。 */
-export const CTX_NOTICE_MAX_CHARS = 200
+/** snapshot 最多列几条高压工人；其余汇总成 `+N more`。 */
+export const CTX_HIGH_MAX_LINES = 5
+
+/** 进程内「当前高压工人」清单（parentId -> Map<childId, {pct, window, at}>）。 */
+function ctxHighLive() {
+  let current = globalThis[CTX_HIGH_KEY]
+  if (!(current instanceof Map)) {
+    current = new Map()
+    globalThis[CTX_HIGH_KEY] = current
+  }
+  return current
+}
+
+/**
+ * 渲染父会话当前的 `[CTX-HIGH]` snapshot 文本。
+ * 按 parentId 取这一父会话下的高压工人，最多列 {@link CTX_HIGH_MAX_LINES} 条，
+ * 其余用 `+N more`；全部恢复时返回空串表示撤下。
+ */
+function ctxHighSnapshotText(parentId) {
+  const byParent = ctxHighLive()
+  const rows = byParent.get(parentId)
+  if (!(rows instanceof Map) || rows.size === 0) return ''
+  const sorted = [...rows.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+  const shown = sorted.slice(0, CTX_HIGH_MAX_LINES)
+  const lines = shown.map(([childId, item]) =>
+    `${CTX_NOTICE_MARKER} 工人 ${noticeLabelOf(childId)} 上下文 ${item.pct}% / 窗口 ${item.window}`)
+  const extra = sorted.length - shown.length
+  if (extra > 0) lines.push(`+${extra} more`)
+  return lines.join('\n')
+}
+
+/** 更新一个工人的高压状态：`pct >=65` 记入，`pct <50` 撤下；返回是否变化。 */
+function updateCtxHigh(parentId, childId, pct, window, at) {
+  if (typeof parentId !== 'string' || parentId === '') return false
+  const byParent = ctxHighLive()
+  let rows = byParent.get(parentId)
+  if (!(rows instanceof Map)) {
+    rows = new Map()
+    byParent.set(parentId, rows)
+  }
+  const previous = rows.get(childId)
+  if (pct < CTX_RESET_PCT) {
+    if (rows.delete(childId)) {
+      if (rows.size === 0) byParent.delete(parentId)
+      return true
+    }
+    return false
+  }
+  if (pct < CTX_THRESHOLD_PCT) return false
+  if (previous !== undefined && previous.pct === pct && previous.window === window) return false
+  rows.set(childId, { pct, window, at })
+  return true
+}
+
+/**
+ * 给一个（父）agent 装可撤回的 runtime-context snapshot。
+ * 与 coverage-gate / ctx-reminder 同款写法：在 agent 自己的 scope 注册，
+ * text() 读当前高压清单，返回空串即撤下；disposer 随 agent 销毁自动回收。
+ */
+function installCtxHighSnapshot(ctx, agent) {
+  const scope = agent?.ctx
+  if (scope === undefined || scope === null || typeof scope.inject !== 'function') return () => {}
+  const fiber = scope.inject(['systemPrompt'], (agentScope) => {
+    agentScope.systemPrompt.context({
+      name: CTX_HIGH_CONTEXT_NAME,
+      order: CTX_HIGH_CONTEXT_ORDER,
+      interpolate: false,
+      text: () => {
+        const id = sessionIdOf(agent)
+        if (id === undefined) return ''
+        return ctxHighSnapshotText(id)
+      },
+    })
+  })
+  return () => { try { fiber?.dispose?.() } catch { /* ignore */ } }
+}
+
+// Exported only for the offline probe: it drives the exact same in-process state
+// that sweepContext() writes, without faking the host's runtime-context assembly.
+export const __testCtxHighSnapshotText = ctxHighSnapshotText
+export const __testUpdateCtxHigh = updateCtxHigh
 
 /** `contextPressure` 投影键（`dsh-token-meter/src/projection.ts` 的 `SessionProjectionMap` 成员）。 */
 const CONTEXT_PRESSURE_KEY = 'contextPressure'
@@ -1908,14 +2001,6 @@ function contextUsageOf(ctx, agent) {
   return { pct: Math.round((tokens / window) * 100), window, tokens }
 }
 
-/** 上下文提醒正文（固定格式，不含随机内容）。 */
-function ctxNoticeText(childId, pct, window) {
-  const text =
-    `${CTX_NOTICE_MARKER} 工人 ${noticeLabelOf(childId)} 上下文已用 ${pct}%（窗口 ${window}），` +
-    '接近自动压缩线。建议：让它收尾并交接，或换新工人接手。'
-  return text.length <= CTX_NOTICE_MAX_CHARS ? text : text.slice(0, CTX_NOTICE_MAX_CHARS)
-}
-
 /**
  * 从 `agents` 注册表补登记「本会话派出过的工人」。
  *
@@ -1965,10 +2050,11 @@ function harvestSpawnedFromAgents(ctx, bag, now) {
 }
 
 /**
- * 扫一遍本会话派出的、仍在跑的工人，`pct >= 65` 且未提醒过 ⇒ 给父提醒一次。
+ * 扫一遍本会话派出的工人，把 `pct >= 65` 的写进父会话的 runtime-context snapshot。
  *
- * 「每个工人只提醒一次」记在 `state().ctxNotified`；`pct` 回落到
- * {@link CTX_RESET_PCT} 以下才移除，从而允许压缩后再涨上去时重新提醒。
+ * `state().ctxNotified` 现在只表示「这个工人**当前**在快照里」，不再有限流含义：
+ * `pct` 回落到 {@link CTX_RESET_PCT} 以下就删掉（快照随之撤下这一行），
+ * 之后重新涨上去会再次写回 —— 这正是 snapshot 该有的语义。
  * 取不到 `sessionProjections` ⇒ 整个机制静默停用并 warn **一次**。
  */
 async function sweepContext(ctx, warn, now) {
@@ -2042,73 +2128,25 @@ async function sweepContext(ctx, warn, now) {
     }
     if (usage.pct === null) continue // ③ 无窗口声明 ⇒ 跳过，不报错。
 
+    // 65/50 滞回：复位线以下撤下快照并清 `.ctxNotified`；50–65 之间维持现状；
+    // 65 以上把当前占用写进父会话的 runtime-context snapshot（不落永久消息）。
     if (usage.pct < CTX_RESET_PCT) {
-      bag.ctxNotified.delete(childId) // 回落到复位线以下：允许重新提醒。
+      bag.ctxNotified.delete(childId) // 回落到复位线以下：允许下一次高压重新进入。
+      updateCtxHigh(spawn.parentId, childId, usage.pct, usage.window, now)
       continue
     }
     if (usage.pct < CTX_THRESHOLD_PCT) continue
 
-    // ── 「已提醒」必须以父日志里的凭据为准，不能以 followup 有没有抛为准 ──
-    const known = bag.ctxNotified.get(childId)
-    if (known !== undefined && known.state === 'confirmed') continue // 已确证：永不重发。
-    if (known !== undefined && known.state === 'gave-up') {
-      warn(
-        `${CTX_NOTICE_MARKER} child=${childId} — 已标记 gave-up，不再重试（台账保留，便于排查）`,
-      )
-      continue
-    }
-    if (known !== undefined) {
-      const parentAgent = known.parentId === undefined ? undefined : agentById(ctx, known.parentId).agent
-      const parentFacts = known.parentId === undefined
-        ? { receipts: new Set(), receiptSeqs: new Map() }
-        : await parentFactsOf(ctx, parentAgent, known.parentId)   // 批次 1（改动 17）
-      // 与结算对账同一条判据：**按消息 id 精确认账**（没有 id 才退回正文 + seq）。
-      const confirmed = receiptProvesDelivery(parentFacts, CTX_NOTICE_MARKER, childId, known.sentMessageId, known.sentAboveSeq)
-      if (confirmed) {
-        // **必须写回表**：只在对象上改 `state` 是不够的（旧实现就是这样，
-        // 下一轮读到的还是磁盘/内存里那份 `sent`，于是每过窗口就再发一条 ——
-        // 「只提醒一次」实测会退化成「每窗口一条」）。
-        bag.ctxNotified.set(childId, { ...known, state: 'confirmed' })
-        continue
-      }
-      const waited = now - (known.lastAttemptAt || 0)
-      const attempts = Number.isFinite(known.attempts) ? known.attempts : 0
-      if ((known.state === 'sent' || known.state === 'pending') && waited < SETTLE_VERIFY_WINDOW_MS) continue // 窗口内等凭据
-      if (attempts >= SETTLE_MAX_ATTEMPTS) {
-        warn(
-          `${CTX_NOTICE_MARKER} child=${childId} — ${attempts} 次投递均无父日志凭据，标记 gave-up 并停止重试`,
-        )
-        bag.ctxNotified.set(childId, { ...known, state: 'gave-up' })
-        continue
-      }
-      // 未确证且不在窗口内 ⇒ 回到可重试状态，继续往下走。
-    }
-
-    const parent = spawn.parentId === undefined ? undefined : parentWakeability(ctx, spawn.parentId)
-    if (parent.verdict !== 'ready') {
-      // 父唤不醒：**不投递、不认账**（这正是要避免的假送达），下一轮再看。
-      continue
-    }
-    try {
-      // 发送前取 seq 上界（旧台账兜底用），并把**这条消息的 id** 一起记下 ——
-      // 下一轮按 id 认账，与 tick 边界 / 正文重复都无关。
-      const sentAboveSeq = parentSeqUpperBound(parent.agent)
-      const message = noticeMessage(ctxNoticeText(childId, usage.pct, usage.window))
-      parent.agent.followup(message)
-      // 只记 `sent`：下一轮在父日志里找到同 id 的那条才算送达。
-      const previous = bag.ctxNotified.get(childId)
-      bag.ctxNotified.set(childId, {
-        at: now,
-        pct: usage.pct,
-        parentId: spawn.parentId,
-        attempts: (Number.isFinite(previous?.attempts) ? previous.attempts : 0) + 1,
-        state: 'sent',
-        lastAttemptAt: now,
-        sentAboveSeq,
-        sentMessageId: message.id,
-      })
-    } catch (error) {
-      warn(`[CTX-HIGH] child=${childId} 的提醒未能投递给父会话 parent=${spawn.parentId}: ${messageOf(error)}`)    }
+    const previous = bag.ctxNotified.get(childId)
+    updateCtxHigh(spawn.parentId, childId, usage.pct, usage.window, now)
+    bag.ctxNotified.set(childId, {
+      at: now,
+      pct: usage.pct,
+      parentId: spawn.parentId,
+      attempts: (Number.isFinite(previous?.attempts) ? previous.attempts : 0) + 1,
+      state: 'snapshot',
+      lastAttemptAt: now,
+    })
   }
 }
 
@@ -2312,6 +2350,51 @@ export function apply(ctx, config) {
     // 挂不上就只能靠定时器。
   }
 
+  // ── 快照的安装 / 回收（与 coverage-gate / ctx-reminder / msg-ack 同款）──
+  //
+  // 为什么需要 `install()` 而不是直接在 `agent/created` 里装：`agent/created` 的
+  // 分发按 subagent 树根做 scope 过滤，**本插件挂在 profile 层时也会漏**（本文件
+  // `sweepContext()` 里那段注释实测过：24 次 tick、`agents.list()` 有 2 个 agent、
+  // 而 `spawned.size === 0`）。只看创建事件会让「启动前就已存在的会话」永远没有
+  // 快照位 —— 而它们恰恰是重启后第一批高压会话。所以 apply 末尾主动遍历
+  // `agents.list()` 回填一次，`agent/created` 只当增量补充。
+  //
+  // `fibers` 按 agent 保存 disposer：`agent/disposed` 时调用并删除，
+  // 否则 `systemPrompt.context` 的注册会留在已拆掉的 scope 上（同一 agent 反复
+  // 创建/销毁会越积越多，快照文本也会重复渲染）。
+  const fibers = new Map()
+  // 快照位数量披露给 `watchdogSnapshot()`：这是「回填到底装没装上」的唯一直接判据
+  // （离线验证里 `agent/created` 可能一条都不来，只有它能把回填这件事变成证据）。
+  instance.ctxHighSlots = () => fibers.size
+  const install = (agent) => {
+    if (agent === undefined || agent === null || fibers.has(agent)) return
+    let disposer
+    try {
+      disposer = installCtxHighSnapshot(ctx, agent)
+    } catch (error) {
+      warn(`installing the ctx-high snapshot failed: ${messageOf(error)}`)
+      return
+    }
+    fibers.set(agent, disposer)
+  }
+  const uninstall = (agent) => {
+    try {
+      fibers.get(agent)?.()
+    } catch {
+      // 回收失败最多留一个空快照位，不能让 dispose 抛错。
+    }
+    fibers.delete(agent)
+  }
+
+  // 启动回填：**不依赖 `agent/created`**。`agents` 服务在 apply 时可能还没就绪，
+  // 拿不到就跳过（`agent/created` 与 tick 都还会补），绝不因此让插件起不来。
+  try {
+    const agentsAtApply = serviceNoInject(ctx, 'agents')
+    for (const agent of agentsAtApply?.list?.() ?? []) install(agent)
+  } catch (error) {
+    warn(`the startup ctx-high backfill failed: ${messageOf(error)}`)
+  }
+
   // ── 纳入口 ①：会话创建 ──
   // `agent/created` 传的是 `{ agent, source }`（`dsh-agent/src/runtime-types.ts:291`），
   // 不是 agent 本身 —— 从对象上解构。
@@ -2324,6 +2407,10 @@ export function apply(ctx, config) {
       try {
         const agent = payload?.agent
         watch(ctx, warn, agent, clock())
+        // 父会话装 runtime-context snapshot（高占用工人清单；非父会话 text 恒空）。
+        // 已装过的 agent 由 `install()` 里的 `fibers.has()` 去重（`agent/created`
+        // 在启动 / 恢复两条路径上都可能发）。
+        install(agent)
         const id = sessionIdOf(agent)
         if (id !== undefined) {
           const pending = readSettleRecords(id)
@@ -2484,9 +2571,18 @@ export function apply(ctx, config) {
     ctx.on('agent/disposed', (payload) => {
       try {
         const childId = sessionIdOf(payload?.agent)
+        // 快照 disposer 必须先回收：这一步与「是不是工人」无关，父会话销毁时
+        // 同样要把它的 `systemPrompt.context` 注册摘掉。
+        uninstall(payload?.agent)
         if (childId === undefined) return
         state().watched.delete(childId)
         state().skipped.delete(childId)
+        // 工人结束 ⇒ 从父会话快照撤下（即使还没等到下一次 tick 读到低占用）。
+        const parentId = parentIdOf(payload?.agent)
+        if (parentId !== undefined) {
+          updateCtxHigh(parentId, childId, 0, 0, clock())
+          state().ctxNotified.delete(childId)
+        }
       } catch (error) {
         warn(`releasing a disposed child failed: ${messageOf(error)}`)
       }
@@ -2544,6 +2640,9 @@ export function apply(ctx, config) {
     } catch {
       // 停不掉定时器不该让 dispose 抛错。
     }
+    // 插件整体卸载：把所有 agent 的快照 disposer 一并回收（否则 HMR 重载会在
+    // 同一个 scope 上叠出第二份 `blackpig-ctx-high`）。
+    for (const agent of [...fibers.keys()]) uninstall(agent)
     try {
       const bag = state()
       if (bag.active === instance) bag.active = undefined
@@ -2632,22 +2731,36 @@ export function watchdogSnapshot() {
         sentAboveSeq: item.sentAboveSeq,
       }
     }
-    settle.sent = [...bag.settleSent]    // 上下文提醒：已提醒的工人。
+    settle.sent = [...bag.settleSent]
+    // 上下文高压清单：`state` 恒为 `'snapshot'` —— 这些工人**当前**出现在父会话的
+    // runtime-context 快照里，不是「已经提醒过」（旧语义是永久 followup 消息，
+    // 已随本版改成可撤回快照）。`ctxHighSnapshot` 是同一份事实渲染出来的正文。
     const ctxHigh = {}
-    for (const [childId, item] of bag.ctxNotified) ctxHigh[childId] = { at: item.at, pct: item.pct, state: item.state }
+    for (const [childId, item] of bag.ctxNotified) {
+      ctxHigh[childId] = { at: item.at, pct: item.pct, parentId: item.parentId, state: 'snapshot' }
+    }
     return {
       watched,
       skipped,
       settle,
       ctxHigh,
+      // 当前 runtime-context snapshot 正文（按父会话分组）；离线判据可直接读它。
+      ctxHighSnapshot: Object.fromEntries(
+        [...ctxHighLive()].map(([parentId]) => [parentId, ctxHighSnapshotText(parentId)])
+      ),
       ctxUnavailable: bag.ctxUnavailable?.noted === true,
       // 批次 1（改动 19）：`[CTX-HIGH]` 读失败次数。为 0 且回执上没有提醒 ⇒ 不是「读失败」而是「没超阈值」。
       ctxUnread: Number.isFinite(bag.ctxUnread) ? bag.ctxUnread : 0,
       // 批次 1（改动 23 / A-3）：看门狗本身“看不见”的次数（原来这种情形在快照里完全不存在）。
       stateUnavailable: { count: STATE_UNAVAILABLE.count, lastReason: STATE_UNAVAILABLE.lastReason },
-      active: bag.active === undefined ? undefined : { silenceMs: bag.active.silenceMs, tickMs: bag.active.tickMs },
+      active: bag.active === undefined ? undefined : {
+        silenceMs: bag.active.silenceMs,
+        tickMs: bag.active.tickMs,
+        // 已装快照位的 agent 数（启动回填 + `agent/created` 的结果，disposer 会减回去）。
+        ctxHighSlots: typeof bag.active.ctxHighSlots === 'function' ? bag.active.ctxHighSlots() : undefined,
+      },
     }
   } catch {
-    return { watched: {}, skipped: {}, settle: { receivable: {}, sent: [] }, ctxHigh: {}, ctxUnavailable: false, ctxUnread: 0, stateUnavailable: { count: STATE_UNAVAILABLE.count, lastReason: STATE_UNAVAILABLE.lastReason }, active: undefined }
+    return { watched: {}, skipped: {}, settle: { receivable: {}, sent: [] }, ctxHigh: {}, ctxHighSnapshot: {}, ctxUnavailable: false, ctxUnread: 0, stateUnavailable: { count: STATE_UNAVAILABLE.count, lastReason: STATE_UNAVAILABLE.lastReason }, active: undefined }
   }
 }

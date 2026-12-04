@@ -557,3 +557,33 @@
       name: "dsh-blackpig-mode/blackpig-coverage-gate.mjs"
       config:
         enabled: true
+    # ── ★ 消息已读回执 + 超时告警（2026-12-03 新增，同一块 insert）──
+    # 为什么在 profile 层：`agent/inbox/claimed` / `discarded` 是 **agent-scope 事件**
+    #   （`agentEvents(ctx, agent).emit(...)`，dsh-agent-loop 的 `ReactLoopInbox`），
+    #   只有不带 preset 标签的 profile 层监听器能收到所有 agent 的（dsh-scope：外层 scope
+    #   收得到所有后代 scope 的事件）。快照本身挂在**发送方 agent 自己的 scope** 上。
+    # 登记：`subtalk.mjs` 发送成功（拿到 messageId）后调 `recordSent()`；宿主原生
+    #   `send_message` 没走那里，由 `agent/inbox/inserted` 的 `source.senderSessionId` 反推补登。
+    # 呈现：runtime-context snapshot（`source.kind='runtime-context'`, `form='snapshot'`），
+    #   `text()` 返回 `[MSG-STATE] …`，全部确认完返回 '' ⇒ 撤下；不写任何 user 消息。
+    # 超时：默认 180 秒扫一次 30 秒；`agent/status=idle` 不清（发送方可能跨轮等）。
+    - id: blackpig-msg-ack
+      name: "dsh-blackpig-mode/blackpig-msg-ack.mjs"
+      config:
+        enabled: true
+        timeoutMs: 180000
+        sweepMs: 30000
+        retainMs: 300000
+        maxPerSender: 20
+        maxListed: 5
+        trackInserted: true
+    # ── ★ 崩溃 / 进程被杀后的父子结算断层检测（2026-12-03 新增，profile 层）──
+    # DSH 崩溃时 subagent/end / agent/disposed 都发不出，watchdog 的 A+B 对账
+    # 靠 subagent/end 落「应收」账，覆盖不到。本模块从宿主持久化的 subagentCatalog
+    # 投影反推曾派过的直接子会话，与父日志的 subagent-settled、当前活注册表求差集，
+    # 差集且子会话日志有未闭合 turn ⇒ 给父会话 followup 一条 [CRASH-RECONCILE]
+    # notice（只补一次，去重落黑猪 settle ledger）。只对 blackpigmodel 协调者扫。
+    - id: blackpig-crash-reconcile
+      name: "dsh-blackpig-mode/blackpig-crash-reconcile.mjs"
+      config:
+        enabled: true

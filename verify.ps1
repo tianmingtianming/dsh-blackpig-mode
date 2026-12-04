@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     dsh-blackpig-mode 安装后生效验证（只读为主）
@@ -134,7 +134,7 @@ $expected = [ordered]@{
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface
     'compat.mjs'          = 57627   # 2026-11-30 批次 2：错误文案里的工具名（原 57537 / 2026-11-24：applyToTools 的 agent 描述压缩）
-    'package.json'        =  855    # 2026-11-29：files[] 16 项（加 blackpig-missions.mjs）；无 BOM
+    'package.json'        = 1016   # 2026-12-04 实测：files[] 21 项（1,016 B）；无 BOM
     'README.md'           = 92107  # 记录值（2026-12-01 收尾实测）；仍在 skipSizeCheck（随文档编辑变化）
     'CHANGELOG.md'        = 75283  # 记录值（2026-12-01 收尾实测）；仍在 skipSizeCheck（随文档编辑变化）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
@@ -631,11 +631,13 @@ if (-not $dshCmd) {
 
 # ── 附: 守卫安装状态 · 只读诊断（不改变 exit code）──
 #
-# 背景（P0-3）：guard-v10.mjs 往 system-prompt/assemble 的 decision.contexts 追加了一条
+# 背景（P0-3，2026-12-03 已修）：旧实现往 system-prompt/assemble 的 decision.contexts 追加
 # `{ name: 'blackpig-guard:install-status', required: true }`，但宿主在 runtime-context 被抑制时只保留
-# **通过 systemPrompt.context() 注册**的 required 项（靠 contextByName 查名）。我们那条不在该表里，
-# 抑制态下会被整条过滤掉。所以「日志」与「guardInstallStatus()」才是可观测性的主通道；
-# 这一段就是查后者的入口：把当前进程里这张状态表原样打出来。
+# **通过 systemPrompt.context() 注册**的 required 项（靠 contextByName 查名）。直接追加的那条不在该表里，
+# 抑制态下会被整条过滤掉。现在该提示已改为 `systemPrompt.context()` 正规注册的可撤回快照
+# （`guard-v10.mjs` 的 `installStatusSnapshot()`，`engaged` 时返回空串自动撤下）。
+# 日志、`guardInstallStatus()` 与快照三者同源；这一段仍是查状态表的入口：
+# 把当前进程里这张状态表原样打出来。
 #
 # 只读：不写任何文件、不加载插件、不改 exit code（只是输出）。读不到就明说读不到。
 Write-Output ''
@@ -771,6 +773,79 @@ if ($personaProblems.Count -gt 0) {
     [void]$script:verdicts.Add('人格/遮蔽静态断言未过')
 } else {
     Report 'OK' '5/5' '人格/遮蔽静态断言' ("人格 $($personaParas.Count) 段；needle $($personaNeedles.Count) 全中；反断言 0；section-mute 已挂载")
+}
+
+# -- 5b/5 offline-only copy gate (read-only; hit = FAIL, never WARN) -----------------
+# For every "name: dsh-blackpig-mode/*.mjs" entry in cordis.patch.yml, read the first 40
+# lines of that module file. If the head carries an offline-copy marker (offline-only /
+# Chinese equivalents built from code points below), that copy does not belong in the
+# production registry => FAIL with module name + matched source line. Silent when clean.
+# Keep this block ASCII-only: the file is UTF-8 without BOM and PS 5.1 decodes Chinese
+# comments as GBK, where an odd byte count eats the next source line.
+# >>> OFFLINE_ONLY_GATE
+function New-CpString {
+    param([int[]]$CodePoint)
+    return (-join [char[]]$CodePoint)
+}
+function Test-OfflineOnlyRegistry {
+    param(
+        [string]$PatchPath,
+        [string]$ModuleDir,
+        [int]$HeadLines = 40
+    )
+    $problems = New-Object System.Collections.ArrayList
+    if (-not (Test-Path -LiteralPath $PatchPath -PathType Leaf)) { return $problems }
+    $markers = @(
+        (New-CpString @(0x79BB, 0x7EBF, 0x526F, 0x672C, 0x4E13, 0x7528))
+        (New-CpString @(0x79BB, 0x7EBF, 0x4E13, 0x7528))
+        'offline-only'
+        'offline only'
+        'offline_only'
+    )
+    $patchLines = @()
+    try {
+        $patchLines = @([System.IO.File]::ReadAllLines($PatchPath, [System.Text.Encoding]::UTF8))
+    } catch {
+        [void]$problems.Add('cannot read cordis.patch.yml: ' + $_.Exception.Message)
+        return $problems
+    }
+    $seen = @{}
+    for ($i = 0; $i -lt $patchLines.Count; $i++) {
+        $hit = [regex]::Match($patchLines[$i], 'name\s*:\s*[''"]?dsh-blackpig-mode/([^''"\s#]+\.mjs)')
+        if (-not $hit.Success) { continue }
+        $mod = $hit.Groups[1].Value
+        if ($seen.ContainsKey($mod)) { continue }
+        $seen[$mod] = $true
+        $modPath = Join-Path $ModuleDir $mod
+        # missing file is already reported by 1/5; do not double-count the same root cause
+        if (-not (Test-Path -LiteralPath $modPath -PathType Leaf)) { continue }
+        $head = @()
+        try {
+            $head = @([System.IO.File]::ReadAllLines($modPath, [System.Text.Encoding]::UTF8))
+        } catch {
+            [void]$problems.Add($mod + ': cannot read module head - ' + $_.Exception.Message)
+            continue
+        }
+        $n = [Math]::Min($HeadLines, $head.Count)
+        for ($h = 0; $h -lt $n; $h++) {
+            $line = $head[$h]
+            foreach ($mk in $markers) {
+                if ($line.IndexOf($mk, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    $text = $line.Trim()
+                    if ($text.Length -gt 120) { $text = $text.Substring(0, 120) + '...' }
+                    [void]$problems.Add(($mod + ':' + ($h + 1) + ' marker="' + $mk + '" line=' + $text))
+                    break
+                }
+            }
+        }
+    }
+    return $problems
+}
+# <<< OFFLINE_ONLY_GATE
+$offlineGateProblems = @(Test-OfflineOnlyRegistry -PatchPath $personaCordisPath -ModuleDir $scriptDir)
+if ($offlineGateProblems.Count -gt 0) {
+    Report 'FAIL' '5b/5' 'offline-only copy gate' ('production registry registers ' + $offlineGateProblems.Count + ' offline-only module(s): ' + ($offlineGateProblems -join '; '))
+    [void]$script:verdicts.Add('offline-only copy registered in production registry')
 }
 
 # ── 6/6. 记账员 + Reuse candidate + INPUT none 静态断言 ──────────────────────

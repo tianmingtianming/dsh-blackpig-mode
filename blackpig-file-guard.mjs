@@ -337,6 +337,15 @@ const STALE_DEGRADED_MARKER = '[STALE-GUARD-OFF]'
 /** 连续失败几次才响一声。 */
 const STALE_DEGRADED_THRESHOLD = 3
 
+/**
+ * 「写前比对已降级」这条**当前状态**的注册名 / 顺序（runtime-context snapshot）。
+ *
+ * 与 watchdog 的 `blackpig-ctx-high`（order 1030）同族；1040 紧随其后，
+ * 让「守卫自身失效」这条比「工人高压」更靠后、更贴近当前状态块尾部。
+ */
+const STALE_GUARD_CONTEXT_NAME = 'blackpig-stale-guard'
+const STALE_GUARD_CONTEXT_ORDER = 1040
+
 /** 已响过之后，隔多久再试一次写以探测「恢复可写」。 */
 const STALE_RECOVERY_PROBE_MS = (() => {
   // 环境变量覆盖（**只给验证与排障用**，与 TTL_ENV 同一取舍）：默认 60 s。
@@ -396,6 +405,74 @@ function staleDegradedMessage(code) {
   )
 }
 
+/**
+ * 当前是否处于「写前比对已降级」状态（**判定用**，不含文案细节）。
+ *
+ * 这是**机器级**事实，不是某会话的事实：基线目录 `~/.dsh/blackpig-stale-guard`
+ * 写不进去，所有会话的写前比对一起失效。所以判据只看进程级两个标志：
+ *   · `stats.persistDenied` —— 某次基线写入被拒（`EPERM/EACCES/EROFS`）后置位；
+ *   · `stats.degraded` —— 连续失败够阈值、已决定报出来时置位（见 `noteStaleOutcome`）。
+ *
+ * ⚠️ 刻意**不**按会话看 `staleDegraded` 的 `notified`：那条标记是「这个会话报过没有」，
+ * 它由**该会话自己**的下一次成功写入清除。若拿它当状态判据，「A 会话降级、B 会话随后
+ * 写成功（环境已恢复）」时快照会被 A 的旧标记永久钉住 —— 环境明明好了却撤不下来。
+ * 环境恢复是机器级事件，判据也必须是机器级的。
+ *
+ * 为什么**可以**用进程级判据、不会误报：本模块的 apply 只发生在黑猪 preset 的 scope 里，
+ * 快照也只装在该 scope 的 agent 上；别的 preset 的会话根本不会被装上这段文本。
+ *
+ * @returns 是否处于降级态。
+ */
+function staleIsDegraded() {
+  try {
+    const stats = state().stale
+    return stats.persistDenied === true || stats.degraded === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 渲染当前的 `[STALE-GUARD-OFF]` snapshot 文本。
+ * 未降级 ⇒ 空串（宿主据此撤下旧快照）；降级 ⇒ {@link staleDegradedMessage} 的同一份文案。
+ *
+ * @returns 快照正文（可能是空串）。
+ */
+function staleSnapshotText() {
+  if (!staleIsDegraded()) return ''
+  return staleDegradedMessage(lastPersistErrorCode)
+}
+
+/**
+ * 给一个 agent 装「写前比对已降级」的可撤回 runtime-context snapshot。
+ *
+ * 与 `blackpig-coverage-gate` / `blackpig-watchdog` 的 `installCtxHighSnapshot` 同款：
+ * 在 agent 自己的 scope 注册，`text()` 每次组装现读当前状态，返回空串即撤下。
+ * 只对**协调者**有意义 —— 降级是「基线写不进去」，而基线按会话记录，所以
+ * 这里读的就是**该 agent 自己的**会话，不需要再去 `agents.get(parent)`。
+ *
+ * @param ctx - 插件上下文。
+ * @param agent - 宿主 Agent。
+ * @returns disposer（注册于 agent.ctx，agent 销毁时自动回收）。
+ */
+function installStaleSnapshot(ctx, agent) {
+  const scope = agent?.ctx
+  if (scope === undefined || scope === null || typeof scope.inject !== 'function') return () => {}
+  const fiber = scope.inject(['systemPrompt'], (agentScope) => {
+    agentScope.systemPrompt.context({
+      name: STALE_GUARD_CONTEXT_NAME,
+      order: STALE_GUARD_CONTEXT_ORDER,
+      interpolate: false,
+      text: () => {
+        // 降级是机器级事实（`~/.dsh` 写不进去 ⇒ 所有会话一起失效），所以不看是哪个
+        // 会话 —— 只要本 scope 装了快照，读的就是同一份状态。
+        return staleSnapshotText()
+      },
+    })
+  })
+  return () => { try { fiber?.dispose?.() } catch { /* ignore */ } }
+}
+
 /** 造一条合法的 user 角色消息（与 watchdog 的 `noticeMessage()` 同形状，不 import 宿主包）。 */
 function noticeMessage(text) {
   let id
@@ -408,6 +485,23 @@ function noticeMessage(text) {
     id = `bp-stale-guard-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
   }
   return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
+}
+
+/**
+ * 唤醒文案：**只说「去看快照」**，不重复快照正文、也不带 `[STALE-GUARD-OFF]` 标记。
+ *
+ * 两条理由：
+ *   ① 同一事实两处文案必然漂移；
+ *   ② followup 写进会话历史后**永久留在上下文里**（README 坑 21），恢复可写后这条
+ *      旧文案撤不下来 —— 那正是本次要修的病。所以唤醒文案本身不陈述任何状态
+ *      （不说「已降级」「仍降级」），只把人叫醒；状态结论一律由 snapshot 承担，
+ *      它会随状态自动撤下。
+ */
+function staleWakeMessage() {
+  return (
+    'blackpig-file-guard: 请查看本轮 runtime context 里的当前快照 ' +
+    '（`blackpig-stale-guard` 一栏）。本消息只负责唤醒，不代表当前状态。'
+  )
 }
 
 /**
@@ -441,9 +535,18 @@ function coordinatorOf(ctx, actor) {
 }
 
 /**
- * 记一次基线写结果：连续失败到阈值 ⇒ 给协调者发**一条** `[STALE-GUARD-OFF]`。
+ * 记一次基线写结果：连续失败到阈值 ⇒ 标记该会话「已降级」（快照正文由此渲染）。
  *
- * 成功 ⇒ 清零 + 清标记（下次还能再响一次）；失败 ⇒ 累加，够 3 次且没响过就发。
+ * 成功 ⇒ 清零 + 清标记（下次还能再降级一次，快照随之自动撤下）。
+ * 失败 ⇒ 累加，够 3 次且没降级过就置位；**另外**在协调者当时 idle 的情况下
+ * 补一次 followup **纯唤醒**（正文只说「去看当前快照」，不重复快照全文）。
+ *
+ * 为什么唤醒与快照分开：快照由宿主按步重放/替换，**不会唤醒 idle 会话**
+ * （`Session.append` / `agent.inject` 明确 "without waking the driver"）。降级发生在
+ * 写入路径上，若父会话此刻正闲着，光有快照它永远看不到 —— 所以要一次 followup
+ * 把它叫醒；叫醒后模型读到的仍是快照那一份唯一文案，不会出现两处措辞漂移。
+ * 父会话在跑（非 idle）时不发：它下一步组装时快照自然就在。
+ *
  * 整函数包 try/catch：提醒发不出去是小事，写入被它带崩是事故。
  */
 function noteStaleOutcome(ctx, record, outcome, actor, warn) {
@@ -454,7 +557,8 @@ function noteStaleOutcome(ctx, record, outcome, actor, warn) {
       entry.failures = 0
       entry.notified = false
       // 恢复可写 ⇒ 顺手把「已降级」标志清掉，让写前比对重新生效（否则一次降级会
-      // 把整个进程生命周期都留在放行状态）。
+      // 把整个进程生命周期都留在放行状态）。快照的 text() 读的就是这两个标志，
+      // 所以这一步同时把 `[STALE-GUARD-OFF]` 从上下文里撤下来。
       try {
         const stats = state().stale
         stats.persistDenied = false
@@ -468,15 +572,27 @@ function noteStaleOutcome(ctx, record, outcome, actor, warn) {
     if (entry.notified === true) return
     if (entry.failures < STALE_DEGRADED_THRESHOLD) return
     // 先记标记再发：`followup` 抛错也不能变成「每条观察发一次」。
+    // 置位这一刻快照正文就变成非空，下一次组装自然带出 —— 与唤醒彼此独立。
     entry.notified = true
+    try {
+      const stats = state().stale
+      stats.degraded = true
+    } catch {
+      // 进程级标志写不进也不影响 `entry.notified` 这条判据。
+    }
     const code = lastPersistErrorCode
     const parent = coordinatorOf(ctx, actor)
     if (parent === undefined || typeof parent.followup !== 'function') {
       warn(`${STALE_DEGRADED_MARKER} baseline writes fail (${code}, ${STALE_DEGRADED_THRESHOLD} in a row) but no coordinator session is reachable; log-only.`)
       return
     }
+    // 只在父会话 **idle** 时补唤醒：它在跑的话下一步就会读到快照，再发一条只是噪声。
+    if (staleCoordinatorBusy(parent)) {
+      warn(`${STALE_DEGRADED_MARKER} baseline writes fail (${code}) but the coordinator is running; the snapshot will carry the notice, no wake-up followup sent.`)
+      return
+    }
     try {
-      parent.followup(noticeMessage(staleDegradedMessage(code)))
+      parent.followup(noticeMessage(staleWakeMessage()))
       try {
         const stats = state().stale
         stats.degradedNotices = (Number.isFinite(stats.degradedNotices) ? stats.degradedNotices : 0) + 1
@@ -488,6 +604,20 @@ function noteStaleOutcome(ctx, record, outcome, actor, warn) {
     }
   } catch {
     // 提醒链路的任何异常都不许影响写入。
+  }
+}
+
+/**
+ * 协调者此刻是否「在跑」（非 idle）。
+ *
+ * 读 `agent.status`（`dsh-agent` 的类型里是 `'idle' | 'running'`）。读不到时按
+ * **在跑**处理：宁可少发一条唤醒（快照仍在），也不要给一个正在跑的会话塞噪声。
+ */
+function staleCoordinatorBusy(agent) {
+  try {
+    return agent?.status !== 'idle'
+  } catch {
+    return true
   }
 }
 
@@ -1080,6 +1210,73 @@ export function apply(ctx, config) {
     warn(`could not subscribe to fs/observed — stale check disabled: ${error instanceof Error ? error.message : String(error)}`)
   }
 
+  // ── 「写前比对已降级」的快照位：安装 / 回收 / 启动回填 ──
+  //
+  // 为什么是快照而不是 followup 正文：降级是**当前状态**，会自己恢复
+  // （`noteStaleOutcome('ok')` 清 `persistDenied` / `degraded`）。旧实现只发一条
+  // followup，恢复后那条警告撤不下来 —— 状态已经变了，模型还揣着旧结论。
+  // 快照的 `text()` 每次组装现读状态：降级时给全文、恢复时返回空串 ⇒ 宿主撤下。
+  //
+  // 为什么必须做启动回填：`agent/created` 的 scope 过滤会让「apply 之前已存在的
+  // 会话」永远等不到这条事件（watchdog §15 实测：24 次 tick、`agents.list()` 有
+  // 2 个 agent 而 `spawned.size === 0`）。只挂事件 = 重启后第一批会话静默没有快照位。
+  const fibers = new Map()
+  // 快照位数量：这是「回填到底装没装上」的唯一直接判据（`agent/created` 可能一条都不来）。
+  staleStats.slots = () => fibers.size
+  const install = (agent) => {
+    if (agent === undefined || agent === null || fibers.has(agent)) return
+    let disposer
+    try {
+      disposer = installStaleSnapshot(ctx, agent)
+    } catch (error) {
+      warn(`installing the stale-guard snapshot failed: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
+    fibers.set(agent, disposer)
+  }
+  const uninstall = (agent) => {
+    try {
+      fibers.get(agent)?.()
+    } catch {
+      // 回收失败最多留一个空快照位，不能让 dispose 抛错。
+    }
+    fibers.delete(agent)
+  }
+  // 启动回填：`agents` 服务在 apply 时可能还没就绪，拿不到就跳过（事件与 tick 之外
+  // 没有别的补偿通道，所以这里只 warn、绝不让插件起不来）。
+  try {
+    const agentsAtApply = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+    for (const agent of agentsAtApply?.list?.() ?? []) install(agent)
+  } catch (error) {
+    warn(`the startup stale-guard backfill failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  try {
+    ctx.on('agent/created', (payload) => {
+      try {
+        // `install()` 内部按 agent 去重（`agent/created` 在启动 / 恢复两条路径上都可能发）。
+        install(payload?.agent)
+      } catch (error) {
+        warn(`installing the stale-guard snapshot on agent/created failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+  } catch (error) {
+    warn(`could not subscribe to agent/created: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  // `agent/disposed`：先回收快照位（放在「是不是本模块管的会话」判断之前 ——
+  // 父会话销毁同样要摘），再释放占用。
+  try {
+    ctx.on('agent/disposed', (payload) => {
+      try {
+        const agent = payload?.agent
+        uninstall(agent)
+      } catch {
+        // 回收失败不影响下面的占用释放。
+      }
+    })
+  } catch (error) {
+    warn(`could not subscribe to agent/disposed for the snapshot teardown: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
   // ── R3 路径一：agent 离开时释放它持有的全部占用 ──
   // `agent/disposed` 是 emit（不是 serial），监听器抛错只被宿主 warn 掉
   // （`dsh-agent/lib/index.js:673-686`），不会传染；这里仍整体包 try，
@@ -1215,6 +1412,9 @@ export function apply(ctx, config) {
         } catch {
           // 清理失败不影响卸载。
         }
+        // 快照 disposer 一并回收（否则 HMR 重载会在同一 scope 上叠出第二份
+        // `blackpig-stale-guard`，同一段文案渲染两次）。
+        for (const agent of [...fibers.keys()]) uninstall(agent)
       },
       'blackpig-file-guard claim teardown',
     )
@@ -1246,7 +1446,11 @@ export function fileClaimSnapshot() {
  *
  * 离线验证与排查用它确认「机制到底跑没跑」；它不参与任何判定。
  *
- * @returns `{ dir, files, counters }`；目录不存在时 `files` 为 0。
+ * `slots` = 当前装着 `blackpig-stale-guard` 快照位的 agent 数 —— 这是「启动回填
+ * 到底装没装上」的唯一直接判据（`agent/created` 可能一条都不来）。
+ * `degraded` / `snapshot` 是当前状态的同一份事实（`snapshot` 就是模型看到的那段正文）。
+ *
+ * @returns `{ dir, files, counters, slots, degraded, snapshot }`。
  */
 export function staleGuardSnapshot() {
   const dir = staleDir()
@@ -1264,5 +1468,36 @@ export function staleGuardSnapshot() {
   } catch {
     counters = {}
   }
-  return { dir, files, counters }
+  let slots = 0
+  try {
+    slots = typeof counters.slots === 'function' ? counters.slots() : 0
+  } catch {
+    slots = 0
+  }
+  return { dir, files, counters, slots, degraded: staleIsDegraded(), snapshot: staleSnapshotText() }
+}
+
+/** 进程级降级状态的读写入口（离线探针驱动同一份事实用，不伪造宿主行为）。 */
+export const __testStaleGuard = {
+  isDegraded: staleIsDegraded,
+  snapshotText: staleSnapshotText,
+  wakeMessage: staleWakeMessage,
+  degradedEntry: staleDegradedEntry,
+  setPersistErrorCode: (code) => { lastPersistErrorCode = typeof code === 'string' && code !== '' ? code : 'UNKNOWN' },
+  recordOutcome: (session, outcome) => {
+    const entry = staleDegradedEntry(session)
+    if (outcome === 'ok') {
+      entry.failures = 0
+      entry.notified = false
+      const stats = state().stale
+      stats.persistDenied = false
+      stats.degraded = false
+      return
+    }
+    entry.failures += 1
+    if (entry.failures >= STALE_DEGRADED_THRESHOLD) {
+      entry.notified = true
+      state().stale.degraded = true
+    }
+  },
 }

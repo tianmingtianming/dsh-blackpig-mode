@@ -98,6 +98,9 @@ import {
 // brief 三段判据只有一份：`blackpig_subagent_preset` 与 `blackpig_send_to_subagent` 是同一条「给 worker
 // 派活」契约的两个入口，各写一个正则必然漂（改了 A 忘了 B 就是两套标准）。
 import { briefGaps, briefRefusal } from './blackpig-roster.mjs'
+// 2026-12-03：发送成功后登记「已发出未确认」，供 blackpig-msg-ack 的 snapshot 与超时告警使用。
+// 只在**发送成功（拿到 messageId）之后**调；recordSent 自身永不抛错，不影响回执。
+import { recordSent } from './blackpig-msg-ack.mjs'
 
 export const name = 'blackpig-subtalk'
 
@@ -838,6 +841,9 @@ export function apply(ctx, config) {
             ...(typeof sent?.note === 'string' && sent.note !== '' ? { resolvedNote: sent.note } : {}),
           }
         }
+        // ├─ blackpig-msg-ack：宿主接纳后立即登记「已发出未确认」。放在这里而不是
+        //   render/返回值之后，是因为它是**发送事实**：claimed 事件可能比模型看到回执更早到。
+        recordSent({ messageId: String(messageId), targetId: String(targetId ?? ''), senderId: String(sender.id ?? '') })
         return {
           ok: true,
           messageId: String(messageId),
