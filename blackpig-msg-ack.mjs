@@ -9,6 +9,13 @@
  *   · 监听宿主事件 `agent/inbox/claimed` / `agent/inbox/discarded`，按 `message.id`
  *     匹配登记项 ⇒ `claimed` / `discarded`；
  *   · 每 `sweepMs` 扫一次：超过 `timeoutMs` 仍未 claimed ⇒ `timeout`，**每条只告警一次**；
+ *   · 超时那一刻**把发送方叫醒**（2026-12-04 新增）：发送方常常就是自己——协调者发完
+ *     消息就闲置了，光有快照它永远看不到（快照不唤醒 driver）。所以超时分支在标记
+ *     `timeout` 之后，用 `agent.followup(noticeMessage(...))` 发一条 `[MSG-ACK-WAKE]`
+ *     纯唤醒消息。**同一 messageId 只唤醒一次**（`record.warnedAt` 已置位就不再发）；
+ *     发送方此刻 `status !== 'idle'` 或有未决审批 ⇒ 跳过（下一步组装自然带快照，再发只是打断）；
+ *     `fiber.state` 为 DISPOSED(4) / UNLOADING(5) ⇒ 投递必被丢弃，同样跳过。全程 try/catch，
+ *     唤醒失败绝不影响 sweep。
  *   · 为**发送方 agent** 注册一个可撤回的 runtime-context snapshot
  *     （`source.kind='runtime-context'`、`source.form='snapshot'`），`text()` 返回当前
  *     未确认清单；全部确认完 ⇒ 返回 `''`，宿主自动撤下。普通 `inject`/`followup`
@@ -138,6 +145,11 @@ export function recordSent(input) {
       discardedAt: undefined,
       timedOutAt: undefined,
       warnedAt: undefined,
+      // `warnedAt` = 快照标记时间；`wakeSentAt` = 唤醒**真的发出去过**的时间。
+      // 两者分开：状态词只要标记就够，而唤醒要能分辨「标记了但没发出去」（可补发）。
+      wakeSentAt: undefined,
+      wakeTries: 0,
+      wakeSkipLogged: undefined,
       seq: state.seq,
     })
     return true
@@ -150,6 +162,104 @@ export function recordSent(input) {
 function prefixOf(id, width) {
   const text = String(id ?? '')
   return text.length > width ? text.slice(0, width) : text
+}
+
+/**
+ * 唤醒消息的标记。**正文里必须有它**：探针/巡检靠 `includes(WAKE_MARKER)` 判
+ * 「这条 followup 是不是 msg-ack 发的」，不靠中文措辞（措辞会改）。
+ */
+export const MSG_ACK_WAKE_MARKER = '[MSG-ACK-WAKE]'
+
+/**
+ * 唤醒文案的固定骨架（字节恒定，只插一个短 id）。
+ *
+ * 为什么**不把超时时长写进来**：`timeoutMs` 可配，写死「3 分钟」会在配置变化时
+ * 变成假话；也不写「已过 N 秒」—— 那是连续量。这里只写**配置的实际分钟数**，
+ * 由调用方传 `timeoutMs` 算出来，且只在配置变化时才变。
+ *
+ * 四要素（缺一不可）：
+ *   ① 哪条消息（短 id）；② 已超阈值未被认领；③ 这是提示不是失败、**别重发**；
+ *   ④ 要确认就查 `blackpig_query({near:"*"})`。
+ *
+ * 最后一句「本消息只负责唤醒，不代表当前状态」是必须的：followup 进历史后
+ * **永久留在上下文里**（README §5 坑 21），状态结论一律由快照承担，快照能撤下，
+ * 这句话撤不下，所以它不能陈述状态。
+ */
+export function wakeTextOf(label, timeoutMs) {
+  const minutes = Math.max(1, Math.round((Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 60_000))
+  return `${MSG_ACK_WAKE_MARKER} 消息 ${label} 已超过 ${minutes} 分钟没有被目标认领。`
+    + '这只是提示，不是失败；**不要重发这条消息**。要确认状态用 blackpig_query({near:"*"})。'
+    + '本消息只负责唤醒，当前状态以 runtime context 里的快照为准。'
+}
+
+/**
+ * 造一条合法的 user 角色消息（与 `blackpig-file-guard` 的 `noticeMessage()` 同形状，
+ * 不 import 宿主包）。`id` 必须存在：宿主用它在收件箱里定位与去重。
+ */
+function noticeMessage(text) {
+  let id
+  try {
+    id = globalThis.crypto?.randomUUID?.()
+  } catch {
+    id = undefined
+  }
+  if (typeof id !== 'string' || id === '') {
+    id = `bp-msg-ack-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+  }
+  return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
+}
+
+/**
+ * 判断发送方**此刻能否被唤醒**（学 watchdog 的 `parentWakeability()`）。
+ *
+ * 为什么必须查：`followup` 在 fiber 非 ACTIVE 时会**静默丢弃**，而空闲会话被叫醒
+ * 恰恰是这里唯一的目的；「不抛错就当成功」＝假送达。另外发送方正在跑的时候发唤醒
+ * 是纯打断 —— 它下一步组装时快照自然就在。
+ *
+ * `fiber.state` 取值（`cordis/src/fiber.ts:147-154`）：
+ * PENDING=0 / LOADING=1 / ACTIVE=2 / FAILED=3 / DISPOSED=4 / UNLOADING=5。
+ *
+ * @returns {{ verdict: 'ready'|'busy'|'unreachable', agent?: object, why: string }}
+ */
+export function wakeability(agents, senderId) {
+  if (typeof senderId !== 'string' || senderId === '') {
+    return { verdict: 'unreachable', why: 'sender id is empty' }
+  }
+  let agent
+  try {
+    if (agents === undefined || agents === null || typeof agents.get !== 'function') {
+      return { verdict: 'unreachable', why: "the agents service is missing or exposes no get()" }
+    }
+    agent = agents.get(senderId)
+  } catch (error) {
+    return { verdict: 'unreachable', why: `agents.get() threw: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (agent === undefined || agent === null) {
+    return { verdict: 'unreachable', why: 'agents.get(senderId) returned undefined' }
+  }
+  if (typeof agent.followup !== 'function') {
+    return { verdict: 'unreachable', why: 'the agent exposes no followup()' }
+  }
+  let state
+  try {
+    state = agent?.ctx?.fiber?.state
+  } catch {
+    state = undefined
+  }
+  if (state === 4 || state === 5) {
+    return { verdict: 'unreachable', agent, why: `fiber is ${state === 4 ? 'DISPOSED' : 'UNLOADING'}` }
+  }
+  // 读不到 status 时按**在跑**处理：宁可少发一条唤醒（快照仍在），也不要打断。
+  let status
+  try {
+    status = agent.status
+  } catch {
+    return { verdict: 'busy', agent, why: 'agent.status is unreadable; treated as running' }
+  }
+  if (status !== 'idle') {
+    return { verdict: 'busy', agent, why: `agent.status is ${String(status)}` }
+  }
+  return { verdict: 'ready', agent, why: '' }
 }
 
 /**
@@ -196,34 +306,40 @@ function uniqueLabels(ids) {
   return labels
 }
 
-/** 毫秒 → 人类可读时长（`2 分钟` / `45 秒`）。 */
-function humanAge(ms) {
-  const seconds = Math.max(0, Math.round(ms / 1000))
-  if (seconds < 60) return `${seconds} 秒`
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes} 分钟`
-  const hours = Math.round(minutes / 60)
-  return `${hours} 小时`
-}
-
 /**
  * 为一个发送方算快照文本（纯函数，便于单测/探针直接调用）。
  *
- * · `pending`（未超时）→ `[MSG-STATE] aa4ba466 已发出 2 分钟，未被认领`
- * · `timeout`（超时，只告警一次）→ `[MSG-STATE] aa4ba466 已发出 4 分钟，未被认领（超时告警）`
+ * **文本必须在状态不变时逐字节相同**（2026-12-04 改，两轮）：宿主用
+ * `deepEqualJson(上一条 sections, 本条 sections)` 去重，任何一个字节变了就发一条新快照并
+ * 永久留在历史里（实测基线：212 个 turn 请求 → 207 次新增，快照累积到 284,514 字符，其中
+ * 96% 由本模块驱动）。
+ *
+ * 所以这里**只放离散量**，一个字都不随时间或条数漂移：
+ *   · 短 id（撞名才加长，`uniqueLabels`）——只随「消息集合」变；
+ *   · 状态（未认领 / 未认领（超时告警））——只随「状态迁移」变；
+ *   · 溢出条目只给**固定一句话**，不写 N —— N 会随桶长度抖动。
+ *   **不放时间**：秒数每个请求 +1 ⇒ 每个请求一条新快照；连「刚刚 / 超过 1 分钟」这种档位
+ *   也不放 —— 对读的人做的是同一件事，唯一有行动意义的是超时那条线，而超时由
+ *   `（超时告警）` 这个**状态词**表达，不需要时长。若将来有人想加回「多久了」，先想清楚
+ *   那等于每次跨档都新增一条快照。
+ *
+ * · `pending`（未超时）→ `[MSG-STATE] aa4ba466 未认领`
+ * · `timeout`（超时，只告警一次）→ `[MSG-STATE] aa4ba466 未认领（超时告警）`
  * · `claimed` / `discarded` → **不进快照**（终态无需行动；全部确认完 ⇒ 返回 `''`）
  * · 没有任何需要行动的条目 → `''`（撤下快照）
  *
  * @param {Map<string, object>} bucket - 某发送方的登记表。
- * @param {number} now - 当前时间（ms）。
+ * @param {number} now - 当前时间（ms）。**只用于判定，不参与文本**（保留参数是为了调用
+ *   方/单测的签名稳定，以及将来若要按时间过滤也还在同一个入口）。
  * @param {{ maxListed?: number, timeoutMs?: number, retainMs?: number }} opts
  * @returns {string}
  */
 export function renderSenderText(bucket, now, opts = {}) {
   if (!(bucket instanceof Map) || bucket.size === 0) return ''
   const maxListed = positive(opts.maxListed, DEFAULT_MAX_LISTED)
-  const timeoutMs = positive(opts.timeoutMs, DEFAULT_TIMEOUT_MS)
-  const retainMs = positive(opts.retainMs, DEFAULT_RETAIN_MS)
+  // `opts.timeoutMs` / `opts.retainMs` / `now` 刻意**不参与文本**：它们都是会连续变化的量，
+  // 一旦进文本，宿主就每个请求新增一条快照（见上面的注释）。参数保留只是为了签名稳定
+  // （probe / 单测 / `senderIsSettled` 都按这个形状调用）。
   // 双保险：桶键已经是完整 messageId（recordSent 幂等），这里再按 id 收一遍。
   // 任何来源（旧版本遗留在 globalThis 上的状态、手工塞进桶的条目、未来新增的写入路径）
   // 只要撞上同一个 id，就只保留**最先登记**的那条，绝不渲染成两行。
@@ -241,20 +357,18 @@ export function renderSenderText(bucket, now, opts = {}) {
   const rows = []
   for (const record of records) {
     if (record.status === PENDING) {
-      const age = now - record.at
       rows.push({
         seq: record.seq,
         state: 'pending',
-        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} 已发出 ${humanAge(age)}，未被认领`,
+        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} 未认领`,
       })
       continue
     }
     if (record.status === 'timeout') {
-      const age = now - record.at
       rows.push({
         seq: record.seq,
         state: 'timeout',
-        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} 已发出 ${humanAge(age)}，未被认领（超时告警）`,
+        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} 未认领（超时告警）`,
       })
       continue
     }
@@ -268,10 +382,19 @@ export function renderSenderText(bucket, now, opts = {}) {
   // 超时（需要行动）排在前面，其次按登记顺序。
   rows.sort((a, b) => (a.state === 'timeout' ? 0 : 1) - (b.state === 'timeout' ? 0 : 1) || a.seq - b.seq)
   const listed = rows.slice(0, maxListed).map((r) => r.text)
-  if (rows.length > maxListed) listed.push(`+${rows.length - maxListed} more`)
+  // 溢出条目：只给**固定一句话**，既不写 N 也不写 maxListed（2026-12-04 改，两轮）。
+  // N = rows.length - maxListed 会随桶长度抖动 ⇒ 每变一次就新增一条快照；写成
+  // `前 5 条` 也一样（maxListed 可配）。这一行不带 [MSG-STATE] 前缀：它不是某条消息的状态，
+  // 带上会被探针/正则当成一条消息计数。
+  if (rows.length > maxListed) listed.push('（另有未认领的消息，未逐条列出）')
   // 一块文本、`\n` 分隔：快照只会「整体替换」，永远不会累积成 1/2/3 块。
+  // legend 也必须是**固定字节**：旧版把 `alert after ${timeoutMs/1000}s` 写进来，虽然只在
+  // 配置变化时才变，但它把「阈值」这件会变的事钉进了文案；现在阈值只由状态词体现。
+  // 措辞上**刻意不写「超时告警」四个字**（行内才有那个词）：探针与巡检脚本都以
+  // `text.includes('超时告警')` 判「这一条是不是告警」，legend 里带同一个词会让每一次
+  // 请求都被判成告警（2026-12-04 实测踩到）。
   const legend = rows.some((r) => r.state === 'pending' || r.state === 'timeout')
-    ? `\n${MSG_ACK_MARKER} legend: not-claimed = the target has not started processing your message yet (alert after ${Math.round(timeoutMs / 1000)}s); it is not a failure.`
+    ? `\n${MSG_ACK_MARKER} legend: 未认领 = 目标尚未开始处理你的消息；带「告警」字样的行表示已过告警线，其余无需行动。`
     : ''
   return listed.join('\n') + legend
 }
@@ -419,7 +542,54 @@ export function apply(ctx, config) {
     warnOn('inbox-subscribe', `could not subscribe to agent/inbox/*: ${error instanceof Error ? error.message : String(error)}`)
   }
 
-  // ② 定时扫描：超时 → 只告警一次；终态后 retainMs 移除；每桶上限 maxPerSender。
+  // ② 定时扫描：超时 → 只告警一次 + 唤醒发送方一次；终态后 retainMs 移除；每桶上限 maxPerSender。
+  const agentsOf = () => {
+    try { return typeof ctx.get === 'function' ? ctx.get('agents') : undefined } catch { return undefined }
+  }
+  /**
+   * 超时那一刻唤醒发送方。
+   *
+   * **判重只看 `record.wakeSentAt`**（不是 `warnedAt`）：`warnedAt` 是「快照标记」的
+   * 时间戳、`wakeSentAt` 是「真发出去过」的时间戳，两者分开才能分辨
+   * 「标记了但没发（busy/unreachable）」与「发了」—— 前者允许下一轮再试一次，
+   * 后者绝不重发。同一 messageId 最多唤醒一次（V2 判据）。
+   *
+   * 全过程兜错：唤醒是提醒，sweep 是本体，提醒失败不许影响本体。
+   */
+  const wakeSender = (record, now) => {
+    if (typeof record.wakeSentAt === 'number') return 'already'
+    const verdict = wakeability(agentsOf(), record.senderId)
+    // 跳过只记一次：`sweepMs` 一 tick 一次，而 `retainMs` 可能让同一条重试几十轮，
+    // 每轮一行 trace 会把日志刷满（V3 实测 5 条同一句）。状态变了才会再记。
+    const noteSkip = (why) => {
+      const line = `wake skip ${record.messageId}: ${why}`
+      if (record.wakeSkipLogged === line) return
+      record.wakeSkipLogged = line
+      trace(line)
+    }
+    if (verdict.verdict === 'unreachable') {
+      // 不是失败、也不算已发：下一轮 sweep 还会再判（发送方可能只是暂时不在表里）。
+      noteSkip(verdict.why)
+      return 'skip'
+    }
+    if (verdict.verdict === 'busy') {
+      noteSkip(`sender busy (${verdict.why})`)
+      return 'skip'
+    }
+    const label = prefixOf(record.messageId, 8)
+    try {
+      verdict.agent.followup(noticeMessage(wakeTextOf(label, timeoutMs)))
+    } catch (error) {
+      trace(`wake failed ${record.messageId}: ${error instanceof Error ? error.message : String(error)}`)
+      return 'fail'
+    }
+    record.wakeSentAt = now
+    record.wakeTries = (Number.isFinite(record.wakeTries) ? record.wakeTries : 0) + 1
+    record.wakeSkipLogged = undefined
+    trace(`wake sent ${record.messageId} (sender ${record.senderId}, label ${label}) — self-followup OK`)
+    return 'sent'
+  }
+
   const sweep = () => {
     const now = Date.now()
     try {
@@ -431,8 +601,23 @@ export function apply(ctx, config) {
               record.timedOutAt = now
               record.warnedAt = now
               trace(`message ${messageId} (sender ${senderId} -> ${record.targetId || '?'}) -> timeout after ${Math.round((now - record.at) / 1000)}s (alerted once)`)
+              // 标记之后再唤醒：先落状态，唤醒即便抛错，快照也已经变成「未认领（超时告警）」。
+              try {
+                wakeSender(record, now)
+              } catch (error) {
+                trace(`wake threw for ${messageId}: ${error instanceof Error ? error.message : String(error)}`)
+              }
             }
             continue
+          }
+          // 已超时但上一轮没发出去（发送方当时 busy / 不在注册表）：**补发一次**。
+          // 只看 wakeSentAt：发过的绝不重发（V2）。状态已经是 timeout 的条目不再改状态。
+          if (record.status === 'timeout' && typeof record.wakeSentAt !== 'number') {
+            try {
+              wakeSender(record, now)
+            } catch (error) {
+              trace(`wake retry threw for ${messageId}: ${error instanceof Error ? error.message : String(error)}`)
+            }
           }
           const settledAt = record.claimedAt ?? record.discardedAt ?? record.timedOutAt
           if (typeof settledAt === 'number' && now - settledAt > retainMs) bucket.delete(messageId)
