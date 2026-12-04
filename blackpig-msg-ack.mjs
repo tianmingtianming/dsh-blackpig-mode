@@ -94,6 +94,10 @@ export function sessionIdOf(agent) {
  * 登记一条「已发出、未确认」的消息。发送成功后调，**永不抛错**（不能因为记账失败
  * 把一次成功的发送变成工具异常）。
  *
+ * 幂等：桶以 **完整 messageId** 为键，同一 id 再登记**更新既有记录、绝不追加**。
+ * 更新只动 `targetId`（后一次投递若给了更具体的目标就记下来），**不动 `at` / `status` /
+ * `seq`** —— 重置 `at` 会把 3 分钟超时时钟往后推，那等于改语义，不允许。
+ *
  * @param {{ messageId: string, targetId?: string, senderId: string, at?: number }} input
  * @returns {boolean} 是否真的登记了一条新记录（重复 messageId 返回 false）。
  */
@@ -108,12 +112,25 @@ export function recordSent(input) {
       bucket = new Map()
       state.bySender.set(senderId, bucket)
     }
-    if (bucket.has(messageId)) return false
+    const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
+    // 跨桶也幂等：消息 id 在整个宿主里全局唯一（`locate()` 就是按这个前提扫所有桶的）。
+    // 同一条消息若被两条路径推断出不同的 senderId，不能因此被登记两次。
+    for (const other of state.bySender.values()) {
+      if (other === bucket) continue
+      if (other instanceof Map && other.has(messageId)) return false
+    }
+    const existing = bucket.get(messageId)
+    if (existing !== undefined) {
+      // 重复登记：更新而非追加。绝不重置 at/status，超时判定与终态都不变。
+      if (targetId !== '' && typeof existing.targetId === 'string' && existing.targetId === '') {
+        existing.targetId = targetId
+      }
+      return false
+    }
     state.seq += 1
     bucket.set(messageId, {
       messageId,
-      messageId,
-      targetId: typeof input?.targetId === 'string' ? input.targetId : '',
+      targetId,
       senderId,
       at: typeof input?.at === 'number' && Number.isFinite(input.at) ? input.at : Date.now(),
       status: PENDING,
@@ -129,10 +146,54 @@ export function recordSent(input) {
   }
 }
 
-/** 短 id（清单里只显示前 8 位，和 V1 文案 `aa4ba466` 一致）。 */
-function shortId(id) {
+/** 取 id 的前 `width` 个字符（`width` 超过长度时取全长）。 */
+function prefixOf(id, width) {
   const text = String(id ?? '')
-  return text.length > 8 ? text.slice(0, 8) : text
+  return text.length > width ? text.slice(0, width) : text
+}
+
+/**
+ * 给清单里的每个 id 算一个「在本次清单内唯一」的短标签。
+ *
+ * 默认仍是前 8 位（文案不变）；只有两个**不同**的 id 前 8 位撞车时才一起加长：
+ * 先试 `前8..后4`（如 `33333333..3331`），仍撞车就加长尾部，最后退化成全长 id。
+ * 不加这一步的话，共享前缀的不同 id 会在快照里渲染成多行**看起来一模一样**的
+ * 文本 —— 读的人会以为「同一条消息登记了多次」，其实是不同的消息
+ * （`33333333-...-1/-2/-3` 就是这种）。标签只影响显示，幂等判定永远只用完整 id。
+ */
+function uniqueLabels(ids) {
+  const groups = new Map()
+  for (const id of ids) {
+    const label = prefixOf(id, 8)
+    const group = groups.get(label)
+    if (group === undefined) groups.set(label, [id])
+    else group.push(id)
+  }
+  const labels = new Map()
+  for (const [base, group] of groups) {
+    if (group.length === 1) {
+      labels.set(group[0], base)
+      continue
+    }
+    // 前 8 位撞车：这几个 id 一起改用「前8..后N」，N 从小往大试到唯一为止。
+    for (let tail = 4; ; tail += 1) {
+      const byLabel = new Map()
+      for (const id of group) {
+        const text = String(id)
+        const suffix = tail * 2 >= text.length ? text : text.slice(text.length - tail)
+        const label = tail * 2 >= text.length ? text : `${base}..${suffix}`
+        const bucket = byLabel.get(label)
+        if (bucket === undefined) byLabel.set(label, [id])
+        else bucket.push(id)
+      }
+      const allUnique = [...byLabel.values()].every((bucket) => bucket.length === 1)
+      if (allUnique) {
+        for (const [label, bucket] of byLabel) labels.set(bucket[0], label)
+        break
+      }
+    }
+  }
+  return labels
 }
 
 /** 毫秒 → 人类可读时长（`2 分钟` / `45 秒`）。 */
@@ -163,14 +224,28 @@ export function renderSenderText(bucket, now, opts = {}) {
   const maxListed = positive(opts.maxListed, DEFAULT_MAX_LISTED)
   const timeoutMs = positive(opts.timeoutMs, DEFAULT_TIMEOUT_MS)
   const retainMs = positive(opts.retainMs, DEFAULT_RETAIN_MS)
-  const rows = []
+  // 双保险：桶键已经是完整 messageId（recordSent 幂等），这里再按 id 收一遍。
+  // 任何来源（旧版本遗留在 globalThis 上的状态、手工塞进桶的条目、未来新增的写入路径）
+  // 只要撞上同一个 id，就只保留**最先登记**的那条，绝不渲染成两行。
+  // 按 id 而非按渲染后的文本去重：前缀相同的不同消息是不同消息，允许各占一行。
+  const seen = new Map()
   for (const record of bucket.values()) {
+    const id = typeof record?.messageId === 'string' ? record.messageId : ''
+    if (id === '') continue
+    if (seen.has(id)) continue
+    seen.set(id, record)
+  }
+  const records = [...seen.values()]
+  if (records.length === 0) return ''
+  const labels = uniqueLabels(records.map((r) => r.messageId))
+  const rows = []
+  for (const record of records) {
     if (record.status === PENDING) {
       const age = now - record.at
       rows.push({
         seq: record.seq,
         state: 'pending',
-        text: `${MSG_ACK_MARKER} ${shortId(record.messageId)} 已发出 ${humanAge(age)}，未被认领`,
+        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} 已发出 ${humanAge(age)}，未被认领`,
       })
       continue
     }
@@ -179,7 +254,7 @@ export function renderSenderText(bucket, now, opts = {}) {
       rows.push({
         seq: record.seq,
         state: 'timeout',
-        text: `${MSG_ACK_MARKER} ${shortId(record.messageId)} 已发出 ${humanAge(age)}，未被认领（超时告警）`,
+        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} 已发出 ${humanAge(age)}，未被认领（超时告警）`,
       })
       continue
     }
