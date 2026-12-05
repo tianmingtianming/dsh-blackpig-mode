@@ -91,9 +91,15 @@ import {
   applyToTools,
   callSendMessage,
   detectControlApi,
+  latestTurnEndOf,
+  latestTurnStartOf,
   readCallerChildCatalog,
+  readChildEvents,
   resolveTargetId,
   targetOf,
+  TURN_END_ERROR,
+  TURN_END_WATCH_MS,
+  turnEndAfterSend,
 } from './compat.mjs'
 // brief 三段判据只有一份：`blackpig_subagent_preset` 与 `blackpig_send_to_subagent` 是同一条「给 worker
 // 派活」契约的两个入口，各写一个正则必然漂（改了 A 忘了 B 就是两套标准）。
@@ -810,6 +816,21 @@ export function apply(ctx, config) {
           }
         }
 
+        // ── 闸②（2026-12-05）的基线：发送**之前**记下这个 worker 已结束到第几轮 ────
+        // 闸①（provider 可用性）在 `blackpig_subagent_preset` 的 reuse 分支里做；
+        // 本工具是**追加投递**路径（可以发给一个已经在跑的 worker），所以只上闸②：
+        // 投递成功后短时窗回读，只认「同一轮内」新出现的 turn/end error。
+        let baselineTurnEnd = 0
+        let baselineTurnStart = 0
+        try {
+          const before = await readChildEvents(compatView.ctx, targetId, exec?.signal)
+          const endBefore = before === null ? undefined : latestTurnEndOf(before.events)
+          if (endBefore !== undefined) baselineTurnEnd = endBefore.turn
+          if (before !== null) baselineTurnStart = latestTurnStartOf(before.events)
+        } catch {
+          baselineTurnEnd = 0
+          baselineTurnStart = 0
+        }
         // 发送失败必须响亮：让调用方拿到原因，能改派。
         // 走 compat.callSendMessage：它是**唯一**的发送入口；这里已经有解析好的 id，
         // 用 resolvedId 交过去，避免二次解析（也避免新宿主下名字被当 id 直接发出去）。
@@ -844,6 +865,52 @@ export function apply(ctx, config) {
         // ├─ blackpig-msg-ack：宿主接纳后立即登记「已发出未确认」。放在这里而不是
         //   render/返回值之后，是因为它是**发送事实**：claimed 事件可能比模型看到回执更早到。
         recordSent({ messageId: String(messageId), targetId: String(targetId ?? ''), senderId: String(sender.id ?? '') })
+
+        // ── 闸②（2026-12-05）：投递成功 ≠ 跑起来了 ────────────────────────────────
+        // 目标 worker 的 provider 可能在调用那一刻才失败（排队超时 / 凭据失效 / 配额），
+        // 那时 `messageId` 早回来了、`steer` 也早唤醒了，但子会话会在**同一轮**里以
+        // `turn/end error` 结束。只认「本轮新出现的」turn/end，窗口内没结束就保持 ok:true。
+        //
+        // ⚠️ 与 `subtalk.mjs:605-608` 的回执语义注释不冲突：那条注释说的是
+        // **messageId 只证明进收件箱**，仍然成立。这里补的是另一个事实来源 ——
+        // 「回读子会话日志看到的本轮结局」，判据明确写进 reason，不冒充投递证明。
+        let lateFailure = null
+        try {
+          const watched = await turnEndAfterSend(compatView.ctx, {
+            childId: targetId,
+            baselineTurnEnd,
+            baselineTurnStart,
+            windowMs: TURN_END_WATCH_MS,
+            signal: exec?.signal,
+          })
+          if (watched.state === TURN_END_ERROR) lateFailure = watched
+        } catch (error) {
+          // 闸自己炸了 = 查不了 = 不改回执（绝不让自身故障把成功说成失败）。
+          warn(
+            'the post-send turn watchdog threw; keeping the admission receipt. Underlying error: ' +
+              (error instanceof Error ? error.message : String(error)),
+          )
+        }
+        if (lateFailure !== null) {
+          const end = lateFailure.turnEnd ?? {}
+          const codeLabel = typeof end.code === 'string' && end.code !== '' ? end.code : 'NO_CODE'
+          const messageLabel = typeof end.message === 'string' && end.message !== '' ? end.message : '(no message)'
+          return {
+            ok: false,
+            refused: false,
+            reason:
+              `reuse-turn-failed: target worker ${targetId} ended this very turn after ${lateFailure.waitedMs} ms ` +
+              `with an error: ${codeLabel} ${messageLabel}; messageId=${messageId} proves inbox admission only, ` +
+              'NOT that this turn ran. Nothing is retried automatically: use `fresh: true` on ' +
+              '`blackpig_subagent_preset` to start a new worker, or repair that provider\'s credential/quota ' +
+              'and send again.',
+            messageId: String(messageId),
+            interruptRequested,
+            interruptVerified: false,
+            targetState: target.state,
+            ...(typeof sent?.note === 'string' && sent.note !== '' ? { resolvedNote: sent.note } : {}),
+          }
+        }
         return {
           ok: true,
           messageId: String(messageId),

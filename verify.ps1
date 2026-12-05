@@ -123,17 +123,17 @@ function Find-PresetDeclaration {
 $expected = [ordered]@{
     'cordis.patch.yml'    = 42790  # 2026-12-01 收尾实测（不参与严格字节校验；5/5 用段数+needle 断言）：撤掉 1,702 B / 514 B 旧口径注释
     'guard-v10.mjs'       = 221931  # 2026-12-01 收尾实测：团队工具「7 个名字、实际可见 6（interrupt_agent 因 interrupt:false 不注册）」口径注释；原 220935
-    'blackpig-roster.mjs' = 166566  # 2026-12-01 收尾实测：名册首行两处改「缺模式问用户、别猜 id」（原 154694）
+    'blackpig-roster.mjs' = 174759  # 2026-12-05 实测：复用两道闸（provider 闸 / 投递后回读闸）+ detail 的 last turn 行（原 166566）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 27776  # 2026-12-01 收尾实测：台账降级文案 settled … no report metadata, unconfirmed（原 24790）
     'blackpig-worklog.mjs' = 29110  # 2026-12-01 收尾实测：ctxPct 连同 ctxPctWindow / ctxPctAt 一起落盘（原 25783）
     'blackpig-ctx-reminder.mjs' = 0  # 2026-12-02 新增：上下文/压缩提醒（在 $skipSizeCheck 里，不参与字节比对）
     'blackpig-file-guard.mjs' = 58366   # 2026-11-30 批次 2：仅注释里的工具名（原 58312；2026-11-29：留存参数改引用 RETAIN + 启动清理（原 57365；[STALE-GUARD-OFF] 改动见 6c473da）
     'blackpig-watchdog.mjs'   = 123418  # 2026-11-30 批次 2：提示文案里的工具名（原 117369；2026-11-29：留存参数改引用 RETAIN + 启动清理 + 剔除 gave-up + [SETTLE-STUCK]（原 107902）
-    'subtalk.mjs'         = 60934  # 2026-12-01 收尾实测：messageId 入箱≠读到 + interrupt 默认关闭（原 60825）
+    'subtalk.mjs'         = 65332  # 2026-12-05 实测：send_to_subagent 加投递后回读闸（原 60934）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface
-    'compat.mjs'          = 57627   # 2026-11-30 批次 2：错误文案里的工具名（原 57537 / 2026-11-24：applyToTools 的 agent 描述压缩）
+    'compat.mjs'          = 75265   # 2026-12-05 实测：复用闸共用判据（providerAvailabilityOf / resumeProviderGate / turnEndAfterSend）（原 57627）
     'package.json'        = 1016   # 2026-12-04 实测：files[] 21 项（1,016 B）；无 BOM
     'README.md'           = 92107  # 记录值（2026-12-01 收尾实测）；仍在 skipSizeCheck（随文档编辑变化）
     'CHANGELOG.md'        = 75283  # 记录值（2026-12-01 收尾实测）；仍在 skipSizeCheck（随文档编辑变化）
@@ -1001,6 +1001,43 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         foreach ($needle in @('reusable-worker-exists', 'stop: do not retry', "degraded: ['reuse-choice-required']")) {
             if (-not $rosterReuseText.Contains($needle)) { [void]$worklogProblems.Add("blackpig_subagent_preset 契约缺 $needle") }
         }
+        # (d3b) 2026-12-05 复用两道闸：闸一（provider 可用性，发送前拦）+ 闸二（投递后回读出错即翻失败）。
+        # 判据是**否定式**（该有的机制在不在、该带的结构化字段在不在），不随注释编辑漂移。
+        foreach ($needle in @(
+            'reuse-provider-unavailable',
+            'reuse-turn-failed',
+            'providerAvailabilityGateOf',
+            'turnEndAfterSend',
+            'descriptorOfEvents',
+            'last turn: turn='
+        )) {
+            if (-not $rosterReuseText.Contains($needle)) { [void]$worklogProblems.Add("复用闸契约缺 $needle（2026-12-05 两道闸）") }
+        }
+        # 闸一必须在发送之前：`reuse-provider-unavailable` 的 return 必须出现在 callSendMessage 之前。
+        $gateOneAt = $rosterReuseText.IndexOf('reuse-provider-unavailable')
+        $sendCallAt = $rosterReuseText.IndexOf('const sent = await callSendMessage(ctx')
+        if ($gateOneAt -ge 0 -and $sendCallAt -ge 0 -and $gateOneAt -gt $sendCallAt) {
+            [void]$worklogProblems.Add('闸一（reuse-provider-unavailable）出现在 callSendMessage 之后，起不到「别发」的作用')
+        }
+    }
+    # (d3c) 闸一/闸二 的唯一判据在 compat.mjs（两条发送路径共用），断言它真的用了注册表读法。
+    $compatPath = Join-Path $pkgDir 'compat.mjs'
+    if (Test-Path -LiteralPath $compatPath -PathType Leaf) {
+        $compatText = Get-Content -LiteralPath $compatPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            'export function providerAvailabilityOf',
+            'llm.listProviders',
+            'export async function turnEndAfterSend',
+            'export async function resumeProviderGate',
+            'export function providerAvailabilityGateOf',
+            'RESUME_PROVIDER_UNKNOWN'
+        )) {
+            if (-not $compatText.Contains($needle)) { [void]$worklogProblems.Add("复用闸实现缺 $needle（compat.mjs）") }
+        }
+        # 闸一必须「宁放勿拦」：unknown 分支必须返回 ok:true（不许把查询失败当不可用）。
+        if (-not $compatText.Contains('availability.state !== RESUME_PROVIDER_UNAVAILABLE')) {
+            [void]$worklogProblems.Add('闸一把 unknown 当成了不可用（应只在 state === unavailable 时拦）')
+        }
     }
 
     # (d4) 批次 11：send_to_subagent 的 interrupt 默认值与 messageId 语义。
@@ -1317,7 +1354,7 @@ process.exit(failures === 0 ? 0 : 1)
         [void]$worklogProblems.Add('缺 blackpig-ctx-reminder.mjs')
     } else {
         $ctxText = Get-Content -LiteralPath $ctxReminderPath -Raw -Encoding UTF8
-        foreach ($needle in @("event?.type !== 'compaction/summary'", "'agent/pre-step'", 'DEFAULT_THRESHOLD_RATIO', "ctx.get('sessionProjections')", "['contextPressure']", 'agent.inject(', "form: 'notice'", 'return next()', 'projectedTokens')) {
+        foreach ($needle in @("event?.type !== 'compaction/summary'", "'agent/pre-step'", 'export function effectiveThresholdRatio', "ctx.get('sessionProjections')", 'snapshot(session, [PRESSURE_KEY])', 'agent.inject(', 'systemPrompt.context({', 'return next()', 'projectedTokens')) {
             if (-not $ctxText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-ctx-reminder.mjs 缺 $needle") }
         }
         if ($ctxText.Contains('tokenMeter.contextPressure')) { [void]$worklogProblems.Add('blackpig-ctx-reminder.mjs 用了 tokenMeter.contextPressure()（应为 sessionProjections 的 projectedTokens）') }

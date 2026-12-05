@@ -1162,3 +1162,372 @@ export async function callSendMessage(ctx, opts = {}) {
     api: detection.api,
   }
 }
+
+// ───────────────────────────────────────────────────────────────────────────────
+// 复用前的 provider 闸 + 投递后的回读闸（2026-12-05）
+//
+// 缺陷（已实测确认，不在本文件重查）：冷恢复的 worker 由宿主用自己冻结的
+// `subagent/descriptor.agentProvider` 物化（dsh-subagent/lib/index.js:2284），
+// 所以 provider 一旦从当前宿主消失（插件升级 / 路由改名 / 凭据删除），**每一次**
+// 复用都会在子会话的第一个请求上以 `NO_ADAPTER` 结束 —— 而投递本身是成功的
+// （`messageId` 已回、`steer` 已唤醒），于是工具回 `ok:true`，看起来「已派活」。
+//
+// 两道闸各管一头：
+//   ① `resumeProviderGate` —— 发送**之前**查该 worker 冻结的 provider 在当前宿主
+//      是否还有 adapter 注册。只有「明确查到没有」才拦，其余一律放行。
+//   ② `turnEndAfterSend` —— 发送**之后**短时窗回读子会话，若本轮内就以 error
+//      结束，把成功回执翻成失败并带回子会话自己的错误码。
+//
+// 为什么放在 compat 而不是各工具里：两条发送路径（roster 的 reuse 分支、
+// subtalk 的 send_to_subagent）用的是同一个 `callSendMessage`，判据写两份必然漂。
+// ───────────────────────────────────────────────────────────────────────────────
+
+/** 闸① 的三种结论。只有 `unavailable` 会拦；其余两种都放行。 */
+export const RESUME_PROVIDER_AVAILABLE = 'available'
+export const RESUME_PROVIDER_UNAVAILABLE = 'unavailable'
+export const RESUME_PROVIDER_UNKNOWN = 'unknown'
+
+/** 闸② 的结论：本轮以 error 结束 / 本轮正常结束 / 窗口内没有新的 turn/end。 */
+export const TURN_END_ERROR = 'error'
+export const TURN_END_OK = 'ok'
+export const TURN_END_NONE = 'none'
+
+/**
+ * 读一个服务，**不经过 inject 检查**（`ctx.reflect.get(name, false)`）。
+ *
+ * 两个闸都要读不在 `inject` 里的可选服务（`llm` / `sessionQuery` / `agents`），
+ * 用 `ctx.get()` 会抛 `cannot get property … without inject`。
+ *
+ * @param ctx - 插件上下文。
+ * @param serviceName - 服务名。
+ * @returns 服务实例或 `undefined`。
+ */
+function serviceLoose(ctx, serviceName) {
+  try {
+    const reflect = ctx?.reflect
+    if (reflect !== undefined && reflect !== null && typeof reflect.get === 'function') {
+      const service = reflect.get(serviceName, false)
+      if (service !== undefined && service !== null) return service
+    }
+  } catch {
+    // reflect 不可用 ⇒ 当没有这个服务（调用方按「查不了」放行）。
+  }
+  return undefined
+}
+
+/**
+ * 读一个子会话的完整事件（活会话优先，冷会话退 `sessionQuery.observeSession`）。
+ *
+ * 只用只读接口：活会话走 `agent.session.snapshotEvents()`（宿主内存里的日志，
+ * 与 watchdog 同一读法）；冷会话走 `observeSession(..., {projectionMode:'none'})`
+ * 的 lease，读完立刻 dispose（否则会把冷读会话钉在观察缓存里，容量 5）。
+ *
+ * @param ctx - 插件上下文。
+ * @param childId - 子会话 id。
+ * @param signal - 取消信号。
+ * @returns `{ events: object[], source: string }`；读不到返回 `null`。
+ */
+export async function readChildEvents(ctx, childId, signal) {
+  if (typeof childId !== 'string' || childId === '') return null
+  const agents = serviceLoose(ctx, 'agents')
+  try {
+    const live = agents?.get?.(childId)
+    const events = live?.session?.snapshotEvents?.()
+    if (Array.isArray(events)) return { events, source: 'live-agent' }
+  } catch {
+    // 退到冷读。
+  }
+  const query = serviceLoose(ctx, 'sessionQuery')
+  if (query === undefined || typeof query.observeSession !== 'function') return null
+  let observation
+  try {
+    observation = await query.observeSession(childId, { projectionMode: 'none', ...(signal === undefined ? {} : { signal }) })
+    const events = observation?.events
+    if (!Array.isArray(events)) return null
+    return { events, source: 'session-observation' }
+  } catch {
+    return null
+  } finally {
+    try {
+      const dispose = observation?.[Symbol.dispose]
+      if (typeof dispose === 'function') dispose.call(observation)
+    } catch {
+      // 释放失败不影响结论。
+    }
+  }
+}
+
+/**
+ * 读一个子会话的 `subagent/descriptor`（冷恢复时宿主据它物化 agent）。
+ *
+ * 这是闸① 的**唯一**事实来源：`agentProvider` / `agentModel` 是派活那一刻冻进
+ * 子会话日志的，之后 provider 路由改名 / 卸载都不会改它 —— 恰好是「复用了哪个
+ * provider」的权威记录（`dsh-subagent/lib/index.js:722` 的 `foldSubagentDescriptor`
+ * 是宿主的同名读法，取第一条即权威）。
+ *
+ * ⚠️ 老 worker 的 descriptor 可能**没有** `agentProvider`（v2 及以前、或外部
+ * provider）→ 返回 `found: true` 但 provider 为空，调用方必须放行，不许拦。
+ *
+ * @param ctx - 插件上下文。
+ * @param childId - 子会话 id。
+ * @param signal - 取消信号。
+ * @returns `{ found: boolean, provider?: string, model?: string, effort?: string, source?: string }`。
+ */
+export async function readSubagentDescriptor(ctx, childId, signal) {
+  const read = await readChildEvents(ctx, childId, signal)
+  if (read === null) return { found: false }
+  return { ...descriptorOfEvents(read.events), source: read.source }
+}
+
+/**
+ * 从一个会话的**事件数组**里折出 `subagent/descriptor`（纯函数，不读盘）。
+ *
+ * 拆出来是为了省一次冷读：闸① 与闸② 的基线都要读同一个子会话，各自再读一遍
+ * 就是两次 zstd 解码（实测各 ~30 ms）。宿主的 `foldSubagentDescriptor()` 也是
+ * 「取第一条即权威」，这里与它同判据。
+ *
+ * @param events - 会话事件数组。
+ * @returns `{ found: boolean, provider?: string, model?: string, effort?: string }`。
+ */
+export function descriptorOfEvents(events) {
+  const list = Array.isArray(events) ? events : []
+  for (let i = 0; i < list.length; i++) {
+    const event = list[i]
+    if (event?.type !== 'subagent/descriptor') continue
+    const data = event?.data
+    if (data === null || typeof data !== 'object') continue
+    const provider = typeof data.agentProvider === 'string' && data.agentProvider.trim() !== ''
+      ? data.agentProvider.trim()
+      : undefined
+    const model = typeof data.agentModel === 'string' && data.agentModel.trim() !== ''
+      ? data.agentModel.trim()
+      : undefined
+    const effort = typeof data.agentReasoningEffort === 'string' && data.agentReasoningEffort.trim() !== ''
+      ? data.agentReasoningEffort.trim()
+      : undefined
+    return {
+      found: true,
+      ...(provider === undefined ? {} : { provider }),
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
+    }
+  }
+  return { found: false }
+}
+
+/**
+ * 当前宿主是否给某个 provider 注册了 adapter。
+ *
+ * 读法：`ctx.reflect.get('llm', false)` → `llm.listProviders()`。这是 llm 服务的
+ * **注册表本身**（`@deepseek-ai/dsh-llm` 的 `LlmRuntime.listProviders()` 遍历
+ * `this.adapters`），比「试着解析一个模型」更直接：resolveModelInfo 会因为
+ * 模型 id 不在目录里抛 `INVALID_MODEL_INFO`，那种失败**不代表** provider 没注册，
+ * 混在一起判会把正常复用误拦。
+ *
+ * 三态，取向是「宁放勿拦」：
+ *   · `available`   —— 列表里明确有它；
+ *   · `unavailable` —— 列表读到了，明确**没有**它（只有这一种会拦）；
+ *   · `unknown`     —— llm 服务缺失 / 没有 listProviders / 调用抛错 / 读到的不是数组。
+ *
+ * @param ctx - 插件上下文。
+ * @param provider - provider 路由名（非空字符串）。
+ * @returns `{ state: string, registered?: string[], why?: string }`。
+ */
+export function providerAvailabilityOf(ctx, provider) {
+  if (typeof provider !== 'string' || provider === '') {
+    return { state: RESUME_PROVIDER_UNKNOWN, why: 'no provider name to check' }
+  }
+  const llm = serviceLoose(ctx, 'llm')
+  if (llm === undefined || typeof llm.listProviders !== 'function') {
+    return { state: RESUME_PROVIDER_UNKNOWN, why: 'the llm service (or listProviders) is unavailable in this composition' }
+  }
+  let listed
+  try {
+    listed = llm.listProviders()
+  } catch (error) {
+    return {
+      state: RESUME_PROVIDER_UNKNOWN,
+      why: 'listProviders() threw: ' + (error instanceof Error ? error.message : String(error)),
+    }
+  }
+  if (listed === null || typeof listed !== 'object' || typeof listed.then === 'function' || typeof listed.length !== 'number') {
+    return { state: RESUME_PROVIDER_UNKNOWN, why: 'listProviders() did not return an array' }
+  }
+  const registered = []
+  let matched = false
+  for (const entry of Array.from(listed)) {
+    const id = typeof entry?.id === 'string' ? entry.id : (typeof entry?.provider === 'string' ? entry.provider : '')
+    if (id === '') continue
+    registered.push(id)
+    if (id === provider) matched = true
+  }
+  if (matched) return { state: RESUME_PROVIDER_AVAILABLE, registered }
+  return { state: RESUME_PROVIDER_UNAVAILABLE, registered }
+}
+
+/**
+ * 闸①：一个 reusable worker 能不能安全冷恢复（provider 还在不在）。
+ *
+ * 边界（任务书硬要求，也是本模块一贯取向）：
+ *   · 读不到 descriptor / descriptor 没有 `agentProvider` → 放行（老 worker）；
+ *   · llm 服务取不到或查不了 → 放行（自身的查询故障不许误伤正常复用）；
+ *   · 只有「明确读到注册表里没有这个 provider」→ 拦。
+ *
+ * @param ctx - 插件上下文。
+ * @param childId - 目标 worker 的会话 id。
+ * @param signal - 取消信号。
+ * @returns `Promise<{ ok: boolean, provider?: string, model?: string, registered?: string[], why?: string }>`。
+ *   `ok: false` 表示**确定**该 provider 当前没有 adapter。
+ */
+export async function resumeProviderGate(ctx, childId, signal) {
+  const descriptor = await readSubagentDescriptor(ctx, childId, signal)
+  return providerAvailabilityGateOf(ctx, descriptor)
+}
+
+/**
+ * 闸① 的判定本体：拿一个**已折好的** descriptor 去查 provider 注册表。
+ *
+ * 与 `resumeProviderGate()` 分开，是为了让调用方能把「读子会话」这一次冷读
+ * 与网关② 的基线共用（`resumeProviderGate()` 内部要多读一次盘）。
+ *
+ * @param ctx - 插件上下文。
+ * @param descriptor - `descriptorOfEvents()` / `readSubagentDescriptor()` 的返回值。
+ * @returns `{ ok, provider?, model?, registered?, why? }`；`ok: false` = 确定没有 adapter。
+ */
+export function providerAvailabilityGateOf(ctx, descriptor) {
+  const found = descriptor?.found === true
+  const provider = typeof descriptor?.provider === 'string' && descriptor.provider !== '' ? descriptor.provider : undefined
+  if (!found || provider === undefined) {
+    return {
+      ok: true,
+      why: found
+        ? 'the worker descriptor carries no agentProvider (legacy or external child); nothing to check'
+        : 'no readable subagent/descriptor for this worker; nothing to check',
+    }
+  }
+  const availability = providerAvailabilityOf(ctx, provider)
+  if (availability.state !== RESUME_PROVIDER_UNAVAILABLE) {
+    return {
+      ok: true,
+      ...(typeof descriptor.model === 'string' ? { model: descriptor.model } : {}),
+      provider,
+      ...(availability.state === RESUME_PROVIDER_UNKNOWN ? { why: availability.why } : {}),
+    }
+  }
+  return {
+    ok: false,
+    provider,
+    ...(typeof descriptor.model === 'string' ? { model: descriptor.model } : {}),
+    registered: availability.registered ?? [],
+  }
+}
+
+/**
+ * 子会话**最后一条** `turn/end` 的摘要（闸② 与 detail 的「上次结束」行共用）。
+ *
+ * @param events - 子会话事件数组。
+ * @returns `{ turn, kind, code, message, time, seq } | undefined`。
+ */
+export function latestTurnEndOf(events) {
+  const list = Array.isArray(events) ? events : []
+  for (let i = list.length - 1; i >= 0; i--) {
+    const event = list[i]
+    if (event?.type !== 'turn/end') continue
+    const reason = event?.data?.reason
+    const kind = typeof reason?.kind === 'string' ? reason.kind : ''
+    if (kind === '') return { turn: Number(event?.data?.turn) || 0, kind: 'unknown', code: '', message: '', time: Number(event?.time) || 0, seq: Number(event?.seq) || 0 }
+    const error = reason?.error
+    return {
+      turn: Number(event?.data?.turn) || 0,
+      kind,
+      code: typeof error?.code === 'string' ? error.code : '',
+      message: typeof error?.message === 'string' ? error.message : '',
+      time: Number(event?.time) || 0,
+      seq: Number(event?.seq) || 0,
+    }
+  }
+  return undefined
+}
+
+/**
+ * 子会话**最后一条** `turn/start` 的轮次（闸② 的基线：这之前结束的轮次不是本轮）。
+ *
+ * @param events - 子会话事件数组。
+ * @returns 轮次数字；没有 turn/start 时 0。
+ */
+export function latestTurnStartOf(events) {
+  const list = Array.isArray(events) ? events : []
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]?.type !== 'turn/start') continue
+    const turn = Number(list[i]?.data?.turn)
+    if (Number.isFinite(turn) && turn > 0) return turn
+  }
+  return 0
+}
+
+/** 闸② 默认窗口（毫秒）。见 `turnEndAfterSend()` 的注释说明理由。 */
+export const TURN_END_WATCH_MS = 900
+/** 闸② 的轮询间隔（毫秒）。取 40：足够快地把「已报错」翻成失败，又不至于忙轮询。 */
+const TURN_END_POLL_MS = 40
+
+/**
+ * 闸②：投递成功后短时窗回读，抓「本轮刚开就报错」的迟到失败。
+ *
+ * 为什么需要它：闸① 只能查「provider 还在不在」，查不了「provider 在但调用时失败」
+ * （限流 / 排队超时 / 凭据失效 / 配额）。那些错误发生在**子会话的第一个请求**上，
+ * 投递本身是成功的（`messageId` 已回），工具于是报 `ok:true`，协调者以为派活了。
+ *
+ * 判据必须只认**同一轮**的 `turn/end`：
+ *   · 发送前记下基线（最后一条 `turn/end` 的轮次 + 最后一条 `turn/start` 的轮次）；
+ *   · 窗口内只认「轮次 > 基线」的 `turn/end`；
+ *   · `kind !== 'error'`（completed / aborted / …）→ 视为正常，立刻停（不拖慢正常路径）；
+ *   · 窗口内没有新的 `turn/end` → `none`（worker 还在跑 / 还没起来），保持 `ok:true`。
+ *
+ * 窗口取 900 ms 的理由（实测依据，不是拍脑袋）：
+ *   · 离线实测里「冷恢复 → NO_ADAPTER」的链路是 `turn/start` 之后 **41 ms** 就出
+ *     `turn/end error`（bb3cba9d seq133→seq146：22:00:10.984 → 22:00:11.026）；
+ *     `MISSING_CREDENTIAL` 是 **261 ms**（ec151afa seq23→seq33）。900 ms 把这两类
+ *     都罩住，留 3–20 倍余量；
+ *   · 窗口是**提前退出**的：一旦看到新的 `turn/end`（无论成败）或子会话已经在跑
+ *     （出现本轮 `turn/start` 且没结束），就不再等。
+ *   · 上限 900 ms 是给「投递后被唤醒、但还没发出第一个请求」的时段留的余量；
+ *     真起不来的 worker 在这段时间内就报错了，起得来的会以 `turn/start` 出现。
+ *
+ * @param ctx - 插件上下文。
+ * @param opts - `{ childId, baselineTurnEnd?, baselineTurnStart?, windowMs?, signal? }`。
+ * @returns `Promise<{ state: string, turnEnd?: object, waitedMs: number, source?: string }>`。
+ */
+export async function turnEndAfterSend(ctx, opts = {}) {
+  const childId = typeof opts.childId === 'string' ? opts.childId : ''
+  if (childId === '') return { state: TURN_END_NONE, waitedMs: 0 }
+  const windowMs = Number.isFinite(opts.windowMs) && opts.windowMs >= 0 ? Number(opts.windowMs) : TURN_END_WATCH_MS
+  // 基线 = 「发送前已经开始的最高轮次」。取 `turn/end` 与 `turn/start` 的较大值：
+  // 后者覆盖「消息到达时 worker 正在跑第 N 轮」的情形 —— 那一轮的 turn/end 不是
+  // 本次投递引起的，绝不能算成我们的失败。
+  const baselineEnd = Math.max(
+    Number.isFinite(opts.baselineTurnEnd) ? Number(opts.baselineTurnEnd) : 0,
+    Number.isFinite(opts.baselineTurnStart) ? Number(opts.baselineTurnStart) : 0,
+  )
+  const started = Date.now()
+  let last = { state: TURN_END_NONE, waitedMs: 0 }
+  for (;;) {
+    // 取消不能变成「假失败」：信号中断就当作没抓到（保持 ok:true）。
+    if (opts.signal?.aborted === true) return { ...last, waitedMs: Date.now() - started }
+    const read = await readChildEvents(ctx, childId, opts.signal)
+    if (read !== null) {
+      const end = latestTurnEndOf(read.events)
+      if (end !== undefined && end.turn > baselineEnd) {
+        // 本轮的 turn/end 已经落地 —— 成败都到此为止，不再等满窗口。
+        return {
+          state: end.kind === 'error' ? TURN_END_ERROR : TURN_END_OK,
+          turnEnd: end,
+          waitedMs: Date.now() - started,
+          source: read.source,
+        }
+      }
+      last = { state: TURN_END_NONE, waitedMs: Date.now() - started, source: read.source }
+    }
+    if (Date.now() - started >= windowMs) return last
+    await new Promise((resolve) => setTimeout(resolve, TURN_END_POLL_MS))
+  }
+}

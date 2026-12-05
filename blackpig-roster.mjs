@@ -35,7 +35,21 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-import { callSendMessage, callerSessionIdsOf, readCallerChildCatalog, resolveTargetId } from './compat.mjs'
+import {
+  callSendMessage,
+  callerSessionIdsOf,
+  descriptorOfEvents,
+  latestTurnEndOf,
+  latestTurnStartOf,
+  providerAvailabilityGateOf,
+  readCallerChildCatalog,
+  readChildEvents,
+  resolveTargetId,
+  resumeProviderGate,
+  TURN_END_ERROR,
+  TURN_END_WATCH_MS,
+  turnEndAfterSend,
+} from './compat.mjs'
 import { closeMission, parseCloseDirective, recordDispatch, unclosedBlock } from './blackpig-missions.mjs'
 // 批次 2（改动 11）：`blackpig_query` 的 `near` 模式直接读记账员的记录。
 // 这里 import 的是**叶子式**函数（`readWorklogOf` / `WORKLOG_TTL_MS` / `WORKLOG_ITEMS_MAX`，
@@ -1977,6 +1991,21 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
   }
   const events = Array.isArray(session?.events) ? session.events : []
   const last = lastAssistantTextOf(events)
+  // 改动（2026-12-05）：detail 在「最后一份报告」之外再给一行「上次结束」——
+  // 协调者常在 worker 早就报错结束后才来查，旧输出只回一份旧报告 + ctx，看不出
+  // 「这个 worker 上一轮其实是 NO_ADAPTER / QUOTA」。
+  //
+  // 取该子会话**最后一条** `turn/end`（与闸② 的 `latestTurnEndOf()` 同一份读法，
+  // 判据只有一处）：`kind` 写 completed / error 等原值，`code` 只在 error 且有
+  // 错误码时写字面量，否则留空。没有 turn/end（从未跑过 / 还没结束）→ 写 no turn/end yet。
+  const lastEnd = latestTurnEndOf(events)
+  const lastTurnLine = (() => {
+    if (lastEnd === undefined) return 'last turn: (no turn/end in this log yet)'
+    // 时间口径与宿主日志里的 `time` 一致（epoch 毫秒）→ ISO 便于人读，附相对现在多久。
+    const when = lastEnd.time > 0 ? new Date(lastEnd.time).toISOString() : 'unknown time'
+    const codePart = lastEnd.code === '' ? '' : `, code=${lastEnd.code}`
+    return `last turn: turn=${lastEnd.turn}, ended ${when}, kind=${lastEnd.kind}${codePart}`
+  })()
   // ctx 三级（改动 11）：① 活投影 → ② worklog 的 agent/disposed 快照 ctxPct →
   // ③ readSession() 日志现算。每级都可能返回「未知」，未知只写 unknown，绝不当 0%。
   const occupancy = ctxOccupancyForQuery(ctx, childId)
@@ -1990,7 +2019,7 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
   if (!last.found) {
     return {
       ok: true,
-      message: `${childId} — no assistant reply yet (the worker has not produced an assistant message). ctx: ${ctxText}`,
+      message: `${childId} — no assistant reply yet (the worker has not produced an assistant message). ctx: ${ctxText}\n${lastTurnLine}`,
     }
   }
   if (last.skipped > 0) notes.push(`(skipped ${last.skipped} non-text block(s) in that last message)`)
@@ -1999,6 +2028,7 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
     `Last report of ${childId}:`,
     clampDetailText(body),
     `ctx: ${ctxText}`,
+    lastTurnLine,
   ]
   if (notes.length > 0) lines.push(notes.join(' '))
   return { ok: true, message: lines.join('\n') }
@@ -2737,6 +2767,76 @@ export function apply(ctx, config) {
               (error instanceof Error ? error.message : String(error)),
           )
         }
+        // ── 闸①（2026-12-05）：复用前查 provider 可用性 ─────────────────────────
+        // 冷恢复由宿主用子会话里**冻结的** `subagent/descriptor.agentProvider` 物化
+        // （dsh-subagent/lib/index.js:2270-2294 `restoreTarget()`），provider 在当前宿主
+        // 消失后（插件升级 / 路由改名 / 凭据删除）**每一次复用**都必死于子会话第一个
+        // 请求（`NO_ADAPTER`），而消息已经投递成功 ⇒ 回执 `ok:true` 看着像派活了。
+        //
+        // 判据取向：**只有「明确查到该 provider 没有 adapter」才拦**。取不到 descriptor
+        // （老 worker 没这字段）、llm 服务取不到、listProviders 抛错 —— 全部放行。
+        // 位置：所有其它闸（模式一致 / 入参）之后、`callSendMessage` **之前**，因为拦的
+        // 目的是「别发」：发了才会白开一轮。
+        //
+        // ⚠️ 这里**只读一次**子会话事件，闸② 的基线也从同一次读里取 —— 冷会话的读取是
+        // 一次 zstd 解码（实测 ~30 ms），两个闸各读一遍是白花 30 ms 在正常路径上。
+        let resumeSnapshot = null
+        try {
+          resumeSnapshot = await readChildEvents(ctx, resolved.id, exec?.signal)
+        } catch {
+          resumeSnapshot = null
+        }
+        const resumeDescriptor = resumeSnapshot === null ? { found: false } : descriptorOfEvents(resumeSnapshot.events)
+        let providerGate = { ok: true }
+        try {
+          // descriptor 已读过就复用；只有「读失败」时才让闸自己再试一次（它内部会再读）。
+          providerGate = resumeSnapshot === null
+            ? await resumeProviderGate(ctx, resolved.id, exec?.signal)
+            : providerAvailabilityGateOf(ctx, resumeDescriptor)
+        } catch (error) {
+          // 闸自己炸了 = 查不了 = 放行（宁可让它试，也不因自身故障误伤正常复用）。
+          warn(
+            'the reuse-provider check threw; allowing the resume. Underlying error: ' +
+              (error instanceof Error ? error.message : String(error)),
+          )
+          providerGate = { ok: true }
+        }
+        if (providerGate.ok === false) {
+          const providerLabel = typeof providerGate.provider === 'string' ? providerGate.provider : '<unknown>'
+          const modelLabel = typeof providerGate.model === 'string' && providerGate.model !== ''
+            ? providerGate.model
+            : '<unknown>'
+          const registered = Array.isArray(providerGate.registered) && providerGate.registered.length > 0
+            ? providerGate.registered.join(', ')
+            : '(none)'
+          return failure(
+            'reuse-provider-unavailable',
+            `worker ${resolved.id} 冻结的 provider "${providerLabel}" / model "${modelLabel}" ` +
+              '在当前宿主里没有注册 adapter（当前注册的 provider：' +
+              registered +
+              '）。冷恢复会用它，因此这一轮必定以 `NO_ADAPTER` 结束；**一条消息都没发**，' +
+              'worker 也没被唤醒。' +
+              '改派建议：**传 `fresh: true` 新开一个 worker**（新 worker 会继承你此刻的 provider）；' +
+              '若确实想沿用这个 worker 的上下文，先让它换到当前可用的 provider（在它自己的会话里重选模型），再复用。',
+            {
+              stop: false,
+              presetId,
+              nextAction: '传 `fresh: true` 重派（不要同时传 `reuseId`）；或在原 worker 会话里重选一个当前注册的 provider 后再 `reuseId` 复用。',
+              degraded: ['reuse-provider-unavailable'],
+            },
+          )
+        }
+
+        // ── 闸②（2026-12-05）的基线：发送**之前**记下这个 worker 已结束到第几轮 ────
+        // 只看「同一轮内」的 turn/end，所以必须拿发送前的基线；读不到就按 0 处理
+        // （0 = 任何带轮次的 turn/end 都算本轮，宁可多抓也不漏抓迟到的失败）。
+        let baselineTurnEnd = 0
+        let baselineTurnStart = 0
+        if (resumeSnapshot !== null) {
+          const endBefore = latestTurnEndOf(resumeSnapshot.events)
+          if (endBefore !== undefined) baselineTurnEnd = endBefore.turn
+          baselineTurnStart = latestTurnStartOf(resumeSnapshot.events)
+        }
         try {
           const sent = await callSendMessage(ctx, {
             target: reuseId,
@@ -2754,6 +2854,45 @@ export function apply(ctx, config) {
               'reuse-send-failed',
               'The worker was resolved but the resume message could not be confirmed: ' + (sent?.message ?? 'no message id from host'),
               { stop: false, presetId, degraded: ['reuse-send-unconfirmed'] },
+            )
+          }
+          // 闸②：投递已成功 —— 但「进收件箱」不等于「跑起来了」。短时窗内若本轮
+          // 就以 error 结束（限流 / 排队超时 / 凭据失效 / 配额），必须把 ok 翻成 false
+          // 并带回子会话自己的错误码，否则协调者会以为这一轮真的在干活。
+          //
+          // ⚠️ 单独 try：闸② 自己炸了绝不能落进外层 catch 被报成 `reuse-send-failed`
+          // —— 那会把一次**已经成功投递**的复用说成发送失败，是更坏的错报。
+          let watched = { state: 'none' }
+          try {
+            watched = await turnEndAfterSend(ctx, {
+              childId: resolved.id,
+              baselineTurnEnd,
+              baselineTurnStart,
+              windowMs: TURN_END_WATCH_MS,
+              signal: exec?.signal,
+            })
+          } catch (error) {
+            warn(
+              'the post-reuse turn watchdog threw; keeping the admission receipt. Underlying error: ' +
+                (error instanceof Error ? error.message : String(error)),
+            )
+          }
+          if (watched.state === TURN_END_ERROR) {
+            const end = watched.turnEnd ?? {}
+            const codeLabel = typeof end.code === 'string' && end.code !== '' ? end.code : 'NO_CODE'
+            const messageLabel = typeof end.message === 'string' && end.message !== '' ? end.message : '(no message)'
+            return failure(
+              'reuse-turn-failed',
+              `目标 worker ${resolved.id} 在 ${watched.waitedMs} 毫秒内结束且报错：` +
+                `${codeLabel} ${messageLabel}；` +
+                `messageId=${sent.messageId} 只证明消息进了收件箱，不证明这一轮跑起来了。` +
+                '建议改用 `fresh: true`（或先修好该 provider 的额度 / 凭据）再派。',
+              {
+                stop: false,
+                presetId,
+                nextAction: '传 `fresh: true` 重派；或先修好该 provider 的凭据 / 额度，再 `reuseId` 复用它。',
+                degraded: ['reuse-turn-errored'],
+              },
             )
           }
           return {
