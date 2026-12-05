@@ -1696,6 +1696,11 @@ function ownerPresetId(ctx, agent, warn) {
 //   · 用户中止（宿主写死的 `ABORTED` / `ABORTED_BEFORE_DISPATCH`）—— 用户点了停止
 //     不是「大脑这一步做失败了」。把它记账会堵住「用户停止后再说继续」这条最常见的路，
 //     而且要求大脑把「你取消了」抄进 brief 是纯噪声。
+//   · **权限拒绝**（`PERMISSION_DENIAL_CODES`，如 `GOAL_TOOL_AUTHORITY_REQUIRED`）——
+//     工具明确告诉大脑「你这次没有权限」，不是「这个动作做失败了」；它下一次照样会被拒，
+//     派一个 worker 也解决不了。2026-12-05 事故：`update_goal` 的这条权限拒绝被记成步骤失败，
+//     随后每一次派活都得到「上一步失败」的拒文，协调者把它读成无关通知，报告「已派」而实际
+//     0 个 worker。**只豁免这一类错误码**，不是豁免 `update_goal` 的全部失败（见 `failureFrom`）。
 //
 // 失败安全三条（硬要求）：
 //   ① 任何内部异常 → 放行，只 warn 一行；绝不因为它崩了堵死派活。
@@ -1720,6 +1725,20 @@ const DELEGATION_TOOLS = new Set(['blackpig_subagent_preset', 'blackpig_send_to_
 
 /** 不记失败的三个工具，理由见本段标题注释。 */
 const FAILED_STEPS_EXEMPT = new Set(['ask_user_question', 'blackpig_subagent_preset', 'blackpig_send_to_subagent'])
+
+/**
+ * 权限拒绝类错误码（不记账，理由见本段标题注释）。
+ *
+ * 选 B（按错误码判）而不是 A（把 `update_goal` 加进 `FAILED_STEPS_EXEMPT`）：
+ *   · `update_goal` 的**其他**失败（存储只读、参数非法、目标不存在……）是真·步骤失败，
+ *     必须继续记账，否则「改目标失败后照样换话题派活」这条路重新变成无保护。
+ *   · 权限拒绝的共同点是**重试/派活都不会改变结果**——不是这一步做错了，而是这一步不被允许。
+ *     判据按错误码/错误名精确匹配，加新码必须拿出同类证据，不做前缀/模糊匹配。
+ *
+ * 判据来源：`ToolExecutionFailure.error.info` 的 `code`（主）与 `name`（备）——两者任一命中
+ * 即视为权限拒绝；`code` 缺失而只有人读文案时**不猜**（宁可多记一条，也不放过真失败）。
+ */
+const PERMISSION_DENIAL_CODES = new Set(['GOAL_TOOL_AUTHORITY_REQUIRED'])
 
 /** 取进程内账本；不是 Map（被别的代码写过 / 旧版本残留）就重建，绝不让畸形值带崩机制。 */
 function failedStepsStore() {
@@ -1799,6 +1818,7 @@ function failureFrom(result) {
   let hasError = false
   let message = ''
   let code = ''
+  let name = ''
   try {
     isError = result.isError
     hasError = result.error !== undefined && result.error !== null
@@ -1806,7 +1826,12 @@ function failureFrom(result) {
     if (error !== null && typeof error === 'object') {
       if (typeof error.message === 'string') message = error.message
       const info = error.info
-      if (info !== null && typeof info === 'object' && typeof info.code === 'string') code = info.code
+      if (info !== null && typeof info === 'object') {
+        if (typeof info.code === 'string') code = info.code
+        // 权限码可能只写在 name 上（`GOAL_TOOL_AUTHORITY_REQUIRED` 就是这种形状），
+        // 所以两个字段都读；判据见 `PERMISSION_DENIAL_CODES`。
+        if (typeof info.name === 'string') name = info.name
+      }
     }
   } catch {
     return undefined
@@ -1814,6 +1839,10 @@ function failureFrom(result) {
   if (isError !== true && !(isError === undefined && hasError)) return undefined
   const text = normalizeFailureText(message)
   const normalizedCode = normalizeFailureText(code)
+  const normalizedName = normalizeFailureText(name)
+  // 权限拒绝不是「步骤失败」（改二 B；理由见标题注释）。只认精确码/名，不做模糊匹配：
+  // 放行过宽会把真失败也漏掉，等于把闸门改瞎。
+  if (PERMISSION_DENIAL_CODES.has(normalizedCode) || PERMISSION_DENIAL_CODES.has(normalizedName)) return undefined
   // 自我循环防线：本守卫的策略拒绝不是「步骤失败」，不记账（理由见标题注释）。
   if (normalizedCode === '' && text.startsWith('blackpig mode:')) return undefined
   // 用户中止不是「步骤失败」（宿主 canonical 码，见标题注释）。
@@ -1860,14 +1889,26 @@ function failureMentionedIn(brief, entry) {
   return false
 }
 
-/** 拒绝文案（固定模板；tool / code 截短，保证整句 ≤200 字、模板尾巴不被切掉）。 */
+/**
+ * 拒绝文案（固定模板；tool / code 截短）。
+ *
+ * 长度口径（2026-12-05 实测）：真实错误码（≤24 字）时整句约 165 字；最坏情况
+ * （tool 24 + code 60）219 字。不再声称「≤200 字」——把「本次 / 0 个」三条判据
+ * 写全后压不进 200，而信息完整性优先于凑长度。
+ *
+ * ⚠️ 2026-12-05 改（改一）：主语必须是**本次**调用。旧文案以「上一步 `X` 失败」开头，
+ * 协调者把它读成「与本次无关的别的报错」，于是报告「已派」而实际 0 个 worker。
+ * 三条硬要求（不许回退）：① 首句说清「本次被拒 + 未创建任何 worker（0 个）」；
+ * ② 说清拦的是本次调用、触发原因来自上一步；③ 保留原错误串（错误码）供排查。
+ */
 function failedStepDenialReason(entry) {
   const tool = typeof entry?.tool === 'string' && entry.tool !== '' ? entry.tool.slice(0, 24) : '上一个工具'
   const code = typeof entry?.code === 'string' && entry.code !== '' ? entry.code.slice(0, 60) : 'unknown-failure'
   return (
-    `上一步 \`${tool}\` 失败（\`${code}\`）。` +
-    '派一个能处理的 worker 去解决它（做法：把错误原文写进 brief 的 INPUT 一并交给它）；' +
-    '做不到就停下向用户报『未完成 + 证据』。只贴原文、不派活，等于没处理。'
+    `本次派活已被拒绝：未创建任何 worker（0 个）。` +
+    `上一步 \`${tool}\` 失败（\`${code}\`）导致拦截，被拦的是**本次**调用。` +
+    '修法：把错误原文抄进 brief 的 INPUT 交给能处理的 worker 重试；' +
+    '做不到就停下向用户报『未完成 + 证据』。只贴原文、不派活等于没处理。'
   )
 }
 
@@ -1895,7 +1936,7 @@ function installFailedStepsGate(options) {
     warn(`failed-steps gate DISABLED — the whole mechanism is off (no half-installed state): ${why}`)
   }
 
-  /** 记一条失败（只给协调者会话；豁免表 / 取不到 sessionId 都直接返回）。 */
+  /** 记一条失败（只给协调者会话；豁免表 / 权限拒绝 / 取不到 sessionId 都直接返回）。 */
   const record = (exec, result) => {
     const toolName = exec?.name
     if (typeof toolName !== 'string' || toolName === '') return

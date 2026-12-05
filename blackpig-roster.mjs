@@ -3311,7 +3311,11 @@ export function apply(ctx, config) {
         'Every successful dispatch is recorded in a task ledger, and the receipt ends with `UNCLOSED:` lines for jobs dispatched earlier that nobody has confirmed done — a worker settling is NOT confirmation (it can finish with zero output). Close one only two ways: dispatch the same `task` slug again (the old entry is replaced), or pass `task: <slug> CLOSE` (drop it on purpose). A CLOSE call dispatches nothing and needs neither `preset` nor a structured brief. Entries never expire on their own, so an uncleared `UNCLOSED:` line means the job is still owed. ' +
         'A returned `degraded` field is absent when nothing degraded; `stop: true` means do not retry. The ' +
         'worker does not see this conversation. It starts in the background and this call returns its ' +
-        'id immediately.',
+        'id immediately. ' +
+        // 2026-12-05 改三：可机检的「未派」判据。事故背景：拒文被读成无关通知，协调者报「已派」而实际 0 个 worker。
+        'HARD CHECK on every receipt: a successful dispatch ALWAYS contains `childSessionId`. ' +
+        'A receipt with NO `childSessionId` means this dispatch was refused and NO worker was created (0 workers) — ' +
+        'never report it as dispatched/sent. Read `ok` / `reason` and follow the refusal instead.',
       parameters: {
         type: 'object',
         additionalProperties: false,
