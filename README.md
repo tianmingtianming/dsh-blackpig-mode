@@ -329,7 +329,7 @@ Skill index (12):
 
 | # | 机制 | 模块 / 入口 | 触发 | 结果 |
 | --- | --- | --- | --- | --- |
-| 1 | 文件写冲突守卫 + 写前版本比对 | `blackpig-file-guard.mjs`（`fs/write-intent` / `fs/edit-intent`） | ① 同一文件已被另一个在跑的 worker 持有 ② 本会话的基线指纹与当前文件不一致 / 尚未建立 | ① 拒写，`FS_CLAIMED_BY_PEER` ② 拒写，`FS_STALE_WRITE_BASELINE` / `FS_STALE_NO_BASELINE` |
+| 1 | 文件写冲突守卫 + 写前版本比对 | `blackpig-file-guard.mjs`（`fs/write-intent` / `fs/edit-intent`） | ① 同一文件已被另一个在跑的 worker 持有 ② 本会话的基线指纹与当前文件不一致 / 尚未建立 ③ `write` 的整份内容命中该文件的历史版本 | ① 拒写，`FS_CLAIMED_BY_PEER` ② 拒写，`FS_STALE_WRITE_BASELINE` / `FS_STALE_NO_BASELINE` ③ 拒写，`FS_STALE_OLD_VERSION_WRITE`〔2026-12-06 改·事实〕 |
 | 2 | 父侧看门狗 | `blackpig-watchdog.mjs`（父会话侧） | 四证全空且静默超阈值 | 发 `[WATCHDOG-STALLED]` 唤醒协调者，**绝不 interrupt** |
 | 3 | brief 三段校验 | `blackpig_subagent_preset` / `blackpig_send_to_subagent` | brief 缺 `TASK` / `INPUT` / `OUT` 任一 | 拒 `brief-not-structured` |
 | 4 | 必填 `task` + 派发去重 | `blackpig_subagent_preset` | 同一调用方下同一 `task` 已有存活 worker | 拒 `duplicate-task` |
@@ -358,15 +358,22 @@ Skill index (12):
 
 claim 守卫只回答「此刻有没有人占着这个文件」，回答不了「来写的人手里是不是旧版本」。实测里 **87.5% 的写坏属于后者**：A 读到 v1，中位 388 秒后才写，这期间 B 已经改过，A 的整文件覆盖把 B 的改动静默抹掉，两边都回报成功。
 
-**怎么工作**：同一个模块额外挂 `fs/observed`（宿主的「权威观察」事件，`read` 成功与每次写成功都会 emit），把「本会话 + 本文件」的指纹 `dev:ino:size:mtimeNs:ctimeNs` 落盘；写前再 `stat` 一次现取当前指纹与它比：
+**怎么工作**：同一个模块额外挂 `fs/observed`（宿主的「权威观察」事件，`read` 成功与每次写成功都会 emit），把「本会话 + 本文件」的指纹 `dev:ino:size:mtimeNs:ctimeNs` 与最近 64 个内容哈希落盘；写前再 `stat` 一次现取当前指纹与它比：〔2026-12-06 改·事实〕
 
 | 情况 | 行为 |
 | --- | --- |
 | 指纹一致 | 放行，基线前移到当前版本 |
 | 指纹不一致 | 拒写，`FS_STALE_WRITE_BASELINE` —— 文案带路径、几秒前拿到的、size/mtime 差异、下一步（重新 `read` 再改，或声明整文件替换） |
 | 没有基线（首次写 / 重启后） | 保守拒一次，`FS_STALE_NO_BASELINE` —— 提示先 `read`，`read` 成功即建立基线 |
+| 指纹一致，但 `write` 的是历史版本内容 | 拒写，`FS_STALE_OLD_VERSION_WRITE` —— 按内容哈希历史识别「把以前某一版整份贴回来」〔2026-12-06 改·事实〕 |
 
-**基线放哪**：`~/.dsh/blackpig-stale-guard/<sha256(会话 + 路径)[0:16]>.json`，内容是 `{ path, fingerprint, at }`。**一文件一记录**——共享大 JSON 每次写都要读整份再写回，等于把要修的并发写冲突搬进守卫自己的存储。上限 2000 条、TTL 24 小时，每 50 次写惰性清理一次（不开定时器）。**落盘而非内存** ⇒ 重启后仍然有效（宿主自带的 `fs-observation-policy` 是内存 WeakMap，重启归零，正是要避开的坑）。
+**旧版本层（内容哈希历史）**：指纹一致只说明写者刚看过当前版本，不说明他要写的内容就是当前版本。模块在 `fs/observed` 里顺带记下该文件的内容哈希（sha256，CRLF 归一到 LF），每个（会话, 文件）保留最近 **64** 个不同版本（`OLD_VERSION_HISTORY_MAX`）；写前若 `write` 的整份 `content` 哈希命中 `history` 且不等于 `latestHash`，抛 `FS_STALE_OLD_VERSION_WRITE`。严格模式：**不**给「重读后重试同一哈希就放行一次」的逃生口——合法回退 = 读最新内容、基于它写出新内容（新哈希不在历史里，自然放行）。〔2026-12-06 改·事实〕
+
+**读热路径**：`write` 用宿主已解析的 `actor.arguments.content` 算哈希，零额外 I/O；`read` / `edit` / `apply_patch` 拿不到整份新内容，才从磁盘读回（≤4 MiB）并哈希。但**同一版本重复观察会先比指纹**：指纹没变 ⇒ 内容必然没变 ⇒ 直接复用上一次的 `history` / `latestHash`，不再读盘、不再算 sha256；10 分钟内连 sidecar 都不重写。实测同一版本连读 3 次，整文件哈希只发生 1 次。〔2026-12-06 改·事实〕
+
+**已知边界（2026-12-06 实测，不算已覆盖）**：旧版本层只检查 `write`。`edit` / `apply_patch` 在写前拿不到整份新内容，无法比对，只受指纹闸约束。因此 A 读到 v1 → B 追加 v2 → A 重读 v2 → A 用 `edit` 删掉 B 的新增行（内容回到 v1）会被放行；E2 用例如实记录了这个结果，是否要把 `edit` 也纳入旧版本层是另一个待决问题。〔2026-12-06 改·事实〕
+
+**基线放哪**：`~/.dsh/blackpig-stale-guard/<sha256(会话 + 路径)[0:16]>.json`，内容是 `{ path, fingerprint, at, history, latestHash }`。**一文件一记录**——共享大 JSON 每次写都要读整份再写回，等于把要修的并发写冲突搬进守卫自己的存储。上限 2000 条、TTL 24 小时，每 50 次写惰性清理一次（不开定时器）。**落盘而非内存** ⇒ 重启后仍然有效（宿主自带的 `fs-observation-policy` 是内存 WeakMap，重启归零，正是要避开的坑）。〔2026-12-06 改·事实〕
 
 **逃生口**：`read` 成功会把基线刷新到当前版本，所以「被拒 → 重读 → 重试」自然放行，不需要 60 秒计时器那种会漂移的判据。
 

@@ -145,6 +145,16 @@ export const FS_STALE_WRITE_BASELINE = 'FS_STALE_WRITE_BASELINE'
 /** 错误码：本机制没有该文件的基线（首次写 / 重启后首次写）。 */
 export const FS_STALE_NO_BASELINE = 'FS_STALE_NO_BASELINE'
 
+/**
+ * 错误码：要写的整份内容是**这个文件的历史版本**（读旧了、把旧版本写回去）。
+ *
+ * 与 `FS_STALE_WRITE_BASELINE` 互补：那个看「写者手里的基线 vs 磁盘当前指纹」，
+ * 指纹闸过了（写者刚重读过、基线就是当前版本）也可能是把旧内容抄回来 ——
+ * 典型形态是 A 读到 v1、B 改出 v2、A 重读 v2 之后**又贴回 v1**。
+ * 指纹闸对此完全失明（基线 = 当前 v2），本码按内容哈希历史识别。
+ */
+export const FS_STALE_OLD_VERSION_WRITE = 'FS_STALE_OLD_VERSION_WRITE'
+
 /** 基线目录名（位于 `~/.dsh/` 下）。 */
 const STALE_DIR_NAME = 'blackpig-stale-guard'
 
@@ -164,6 +174,20 @@ const STALE_SWEEP_EVERY = 50
  * 「24h TTL 从现在算」和文案里的「几秒前」，10 分钟的粒度对两者都够。
  */
 const STALE_REFRESH_MS = 10 * 60 * 1000
+
+/**
+ * 每个（会话, 文件）记录里保留多少个历史内容哈希
+ * （`OLD_VERSION_HISTORY_MAX = 64`，2026-12-06 用户拍板从 3 → 32 → 64）。
+ *
+ * 只用来识别「写回旧版本」。64 是为了覆盖更长的读改写链：一次折返（A 读 v1 →
+ * B 改 v2 → A 重读又贴回 v1）只需 2，但连续多轮编辑后仍可能把较早的一版整份
+ * 抄回来；64 个版本能覆盖「文件最近被改过几十次」的窗口（T7 的 35 版链已实测
+ * 能抓到第 1 版）。每个哈希 64 B，64 条约 4 KB，代价可以接受。
+ */
+const OLD_VERSION_HISTORY_MAX = 64
+
+/** `diskContentHash` 的默认上限：4 MiB。超过就不读，宁可少一层识别也不拖慢热路径。 */
+const STALE_HASH_MAX_BYTES = 4 * 1024 * 1024
 
 /**
  * 基线目录是否已确认存在（进程内缓存）。
@@ -215,6 +239,68 @@ function staleDir() {
 }
 
 /**
+ * 归一化换行：`\r\n` → `\n`，孤立的 `\r` 原样保留。
+ *
+ * 为什么只动 CRLF：Windows 上 `write` 工具拿到的 `content` 与 `readFileSync`
+ * 读回的文本在换行上可能不一致（调用方传 LF、文件以 CRLF 落盘，或反之）。
+ * 只比字节会把「同一份内容」误判成两个版本；只把 CRLF 折叠成 LF 是最小、可逆
+ * 的归一化。孤立 `\r`（旧 Mac 换行）很少见，动了反而可能掩盖真实差异。
+ *
+ * @param text - 任意文本（非字符串原样返回）。
+ * @returns 归一化后的文本。
+ */
+function normalizeCrlf(text) {
+  return typeof text === 'string' ? text.replace(/\r\n/g, '\n') : text
+}
+
+/**
+ * 内容哈希：`sha256(归一化后的 UTF-8 文本)`，hex 小写。
+ *
+ * 与指纹（`dev:ino:size:mtimeNs:ctimeNs`）正交：指纹回答「文件被碰过没有」，
+ * 内容哈希回答「这份内容是不是以前出现过的那一版」。两者都用 `node:crypto`，
+ * 不新增依赖。
+ *
+ * @param text - 文本内容。
+ * @returns 64 位 hex；非字符串返回 `undefined`。
+ */
+function contentHash(text) {
+  if (typeof text !== 'string') return undefined
+  try {
+    return createHash('sha256').update(normalizeCrlf(text), 'utf8').digest('hex')
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 磁盘内容哈希（读文件 → {@link contentHash}）。
+ *
+ * 用于「读 / edit / apply_patch」的 `fs/observed`：这些路径拿不到「写者手里的
+ * 完整新内容」（`edit` 只有 oldText/newText，apply_patch 只有 diff），只能读回
+ * 磁盘上刚刚落盘的结果。超过 `maxBytes` 直接返回 `undefined`（不读大文件），
+ * 任何异常也返回 `undefined` —— 调用方据此**跳过历史更新**，绝不因此抛错。
+ *
+ * @param target - 宿主 target（取 `targetKey`，兜 `displayPath`）或直接给路径。
+ * @param maxBytes - 上限，默认 {@link STALE_HASH_MAX_BYTES}。
+ * @returns 64 位 hex；失败 / 超限返回 `undefined`。
+ */
+function diskContentHash(target, maxBytes = STALE_HASH_MAX_BYTES) {
+  try {
+    const file = typeof target === 'string'
+      ? target
+      : (target?.targetKey ?? target?.displayPath)
+    if (typeof file !== 'string' || file === '') return undefined
+    const info = fs.statSync(file)
+    if (!info.isFile()) return undefined
+    const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : STALE_HASH_MAX_BYTES
+    if (info.size > limit) return undefined
+    return contentHash(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * 一个（会话, target）对应的基线记录位置。
  *
  * 键 = `<sessionId>\n<绝对路径小写 + 正斜杠归一化>`（Windows 大小写不敏感、反斜杠
@@ -249,7 +335,7 @@ function staleRecordPath(target, actor) {
  * 绝不因为磁盘上的半截 JSON 而抛。
  *
  * @param record - {@link staleRecordPath} 的返回值。
- * @returns `{ path, fingerprint, at }`，或 `undefined`。
+ * @returns `{ path, fingerprint, at, history, latestHash }`，或 `undefined`。
  */
 function readStaleRecord(record) {
   const cached = staleCache.get(record.file)
@@ -266,6 +352,14 @@ function readStaleRecord(record) {
       path: typeof parsed.path === 'string' ? parsed.path : record.normalized,
       fingerprint: parsed.fingerprint,
       at: Number.isFinite(parsed.at) ? parsed.at : 0,
+      // 旧记录（本次升级前写的）没有这两个字段 ⇒ 按「空历史 / 没有最新哈希」处理，
+      // 既不误判成旧版本，也不因为读到旧格式就整条丢弃。
+      history: Array.isArray(parsed.history)
+        ? parsed.history.filter((h) => typeof h === 'string' && h !== '').slice(-OLD_VERSION_HISTORY_MAX)
+        : [],
+      latestHash: typeof parsed.latestHash === 'string' && parsed.latestHash !== ''
+        ? parsed.latestHash
+        : undefined,
     }
     if (staleCache.size >= STALE_CACHE_CAP) staleCache.clear()
     staleCache.set(record.file, value)
@@ -280,22 +374,44 @@ function readStaleRecord(record) {
  *
  * 原子性：先写同目录临时文件再 `rename`，避免读到半截 JSON。
  *
+ * `extra` 是 {@link readStaleRecord} 的版本历史字段（`history` / `latestHash`）。
+ * **刷新路径不传 `extra`** —— 那种情况下旧值必须原样保留，不能把历史写丢。
+ *
+ * @param record - {@link staleRecordPath} 的返回值。
+ * @param fingerprint - 要落盘的版本指纹。
+ * @param extra - `{ history?, latestHash? }`；缺省时沿用缓存 / 磁盘上的旧值。
  * @returns `'ok'`；`'denied'`（权限类失败：沙箱把 `~/.dsh` 挡在外面）；
  *   `'fail'`（其他失败）。调用方按「失败不阻断写入」处理。
  */
-function writeStaleRecord(record, fingerprint) {
+function writeStaleRecord(record, fingerprint, extra) {
   const tmp = `${record.file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`
   try {
     if (!staleDirReady) {
       fs.mkdirSync(record.dir, { recursive: true })
       staleDirReady = true
     }
-    const body = JSON.stringify({ path: record.normalized, fingerprint, at: Date.now() })
+    // 刷新路径（指纹一致、只是 at 太旧）不传 extra：从缓存 / 磁盘读回旧值，
+    // 否则一次刷新就会把 history 清空，旧版本检测随之失效。
+    const previous = readStaleRecord(record)
+    const history = Array.isArray(extra?.history)
+      ? extra.history.filter((h) => typeof h === 'string' && h !== '').slice(-OLD_VERSION_HISTORY_MAX)
+      : (previous?.history ?? [])
+    const latestHash = typeof extra?.latestHash === 'string' && extra.latestHash !== ''
+      ? extra.latestHash
+      : previous?.latestHash
+    const at = Date.now()
+    const body = JSON.stringify({
+      path: record.normalized,
+      fingerprint,
+      at,
+      history,
+      latestHash: latestHash ?? null,
+    })
     fs.writeFileSync(tmp, body, 'utf8')
     fs.renameSync(tmp, record.file)
     // 磁盘已落盘 ⇒ 同步缓存，下一次 check 不必再读回来。
     if (staleCache.size >= STALE_CACHE_CAP) staleCache.clear()
-    staleCache.set(record.file, { path: record.normalized, fingerprint, at: Date.now() })
+    staleCache.set(record.file, { path: record.normalized, fingerprint, at, history, latestHash })
     return 'ok'
   } catch (error) {
     // 建目录失败时把标志退回去，下一次仍走完整路径（沙箱权限后来放开能自愈）。
@@ -742,6 +858,28 @@ function noBaselineMessage(target) {
 }
 
 /**
+ * 组装 `FS_STALE_OLD_VERSION_WRITE` 的拒绝文案。
+ *
+ * 必须说清三件事（缺一条模型就会「再试一次同样的写」）：
+ *   (a) 你手里的是**旧版本**（给出内容哈希前 8 位，可和 read 到的内容对照）；
+ *   (b) 磁盘上现在已经是**更新版本**；
+ *   (c) 合法回退的正确做法：先 read 看最新内容，基于它写出**新内容**再写。
+ *
+ * 刻意**不**提供「重读后重试同一哈希就放行一次」的逃生口 —— 那正是漏洞本身。
+ */
+function oldVersionMessage(target, hash, baseline) {
+  const displayPath = target?.displayPath ?? target?.targetKey ?? '<unknown>'
+  const h8 = String(hash ?? '').slice(0, 8)
+  const latest8 = String(baseline?.latestHash ?? '').slice(0, 8)
+  return (
+    `cannot write "${displayPath}": you are writing an OLD version of this file (FS_STALE_OLD_VERSION_WRITE). ` +
+    `你要写的是旧版本（内容哈希 h8=${h8}）；当前文件是更新版本（h8=${latest8}）。` +
+    `如果你确实要整份回退，请先用 read 看最新内容再合并，不要直接覆盖。` +
+    `正确做法：read 最新内容 → 基于它写出**新内容**（新哈希不在历史里）→ 自然放行。`
+  )
+}
+
+/**
  * 取 `fs` 服务（**只用 `ctx.get`，绝不碰 `ctx.fs`**）。
  *
  * 本插件刻意不 `inject`（见文件头），而不 inject 的上下文里 `ctx.fs` 这个属性访问
@@ -774,9 +912,10 @@ function resolveFs(ctx) {
  * 共存时 claim 的拒绝优先（「有人在写」比「你的版本旧」更紧急、更可执行）。
  *
  * @returns `'pass'`（新建 / 无文件）、`'checked'`（一致，且基线已刷新到当前版本）。
- * @throws FsError 带 `FS_STALE_WRITE_BASELINE` / `FS_STALE_NO_BASELINE`。
+ * @throws FsError 带 `FS_STALE_WRITE_BASELINE` / `FS_STALE_NO_BASELINE` /
+ *   `FS_STALE_OLD_VERSION_WRITE`。
  */
-async function decideStale(ctx, target, actor, net, warn = () => {}) {
+async function decideStale(ctx, target, actor, net, warn = () => {}, oldVersionEnabled = true) {
   const record = staleRecordPath(target, actor)
   if (record === undefined) return 'pass' // 无路径 ⇒ 无法比对，放行（失败安全）
 
@@ -813,6 +952,26 @@ async function decideStale(ctx, target, actor, net, warn = () => {}) {
   if (baseline.fingerprint !== current) {
     net.refusals += 1
     throw new FsError(staleRefusalMessage(target, baseline, current, now), FS_STALE_WRITE_BASELINE)
+  }
+
+  // ── 旧版本写：指纹闸已过，但内容其实是历史版本（照抄回退）──
+  //
+  // 指纹一致只说明「写者刚看过当前版本」，不说明「他要写的就是当前版本」：
+  // A 读到 v1 → B 改出 v2 → A 重读 v2 → A 手滑又贴回 v1，指纹闸完全放行。
+  // 这里用内容哈希历史补上这一层：**严格拒绝**，不给「重读后重试同一哈希」的
+  // 逃生口（那正是漏洞路径）。合法回退 = 读最新内容 → 写出新内容，新哈希不在
+  // 历史里，自然放行。
+  //
+  // 只在 `actor.name === 'write'` 时检查：edit / apply_patch 拿不到「整份新内容」，
+  // 无法在这里判定（它们的旧版本风险由指纹闸 + 下方 `fs/observed` 的历史维护兜底）。
+  if (oldVersionEnabled !== false && typeof baseline.latestHash === 'string') {
+    const h = actor?.name === 'write' && typeof actor?.arguments?.content === 'string'
+      ? contentHash(actor.arguments.content)
+      : undefined
+    if (typeof h === 'string' && h !== baseline.latestHash && baseline.history.includes(h)) {
+      net.oldVersionRefusals = (Number.isFinite(net.oldVersionRefusals) ? net.oldVersionRefusals : 0) + 1
+      throw new FsError(oldVersionMessage(target, h, baseline), FS_STALE_OLD_VERSION_WRITE)
+    }
   }
   // 一致：基线已经等于当前指纹 —— 只有 `at` 太旧才重写（否则白花两次 syscall）。
   if (now - baseline.at > STALE_REFRESH_MS) {
@@ -852,8 +1011,17 @@ function state() {
       applied: 0, observedEvents: 0, recordsWritten: 0, recordFailures: 0,
       checks: 0, refusals: 0, misses: 0, errors: 0, lastError: null, enabled: null, dir: null,
       persistDenied: false, degraded: false, degradedNotices: 0,
+      // 旧版本写被拒的次数（诊断用；不参与判定）。
+      oldVersionRefusals: 0,
+      // read 热路径跳过的整文件读盘哈希次数 / 仍然发生的次数（诊断用；不参与判定）。
+      // 同一版本连续观察时指纹不变 ⇒ 内容必然不变 ⇒ 只应计入 hashReads 一次。
+      hashReads: 0, hashSkips: 0,
     }
   }
+  // 同一进程里若别处先建过旧形状的 stale 计数（HMR / 旧副本），补上这次新增的字段。
+  if (typeof current.stale.oldVersionRefusals !== 'number') current.stale.oldVersionRefusals = 0
+  if (typeof current.stale.hashReads !== 'number') current.stale.hashReads = 0
+  if (typeof current.stale.hashSkips !== 'number') current.stale.hashSkips = 0
   return current
 }
 
@@ -1140,6 +1308,9 @@ export function apply(ctx, config) {
   // `fs` 服务取不到 ⇒ 整个 stale 机制静默停用并 warn **一次**（不刷屏），
   // 且**不**影响 claim 守卫（两者互不依赖）。
   let staleEnabled = config?.staleGuard !== false
+  // 旧版本写（回退覆盖）单独一层开关：默认开启；`false` 只关这一层，
+  // 不影响上面的指纹闸 / claim 守卫。严格模式 —— 没有自动逃生口。
+  let staleOldVersionEnabled = config?.staleGuardOldVersion !== false
   const staleStats = state().stale
   staleStats.applied += 1
   staleStats.enabled = staleEnabled
@@ -1173,7 +1344,52 @@ export function apply(ctx, config) {
         // 本机已确认 `~/.dsh` 不可写 ⇒ 别再为每条观察付一次失败的 syscall；
         // 但每 STALE_RECOVERY_PROBE_MS 要试一次，用来发现「环境又变可写了」。
         if (stats.persistDenied && !staleRetryDue(record)) return
-        const outcome = writeStaleRecord(record, String(version))
+        // ── 版本历史：识别「写回旧版本」──
+        // write 工具**零额外 I/O**：宿主已把解析后的入参放在 `actor.arguments.content`
+        // （`ToolExecution extends ToolExecutionInput` 的 `arguments: unknown`）。
+        // read / edit / apply_patch / 其它路径拿不到整份新内容 ⇒ 从磁盘读回并哈希
+        // （≤4 MiB，失败 / 超限就跳过历史更新，不改旧值）。
+        // 整个哈希计算包 try/catch：失败只跳过、绝不抛 —— 监听器抛错会污染读写。
+        //
+        // ⚡ read 热路径的短路（2026-12-06）：先读旧记录，**指纹没变 ⇒ 内容必然没变**
+        // （指纹含 dev/ino/size/mtimeNs/ctimeNs），直接复用 prev.history / prev.latestHash，
+        // **不读盘、不算 sha256**。否则每读一次文件（哪怕只读 10 行）都要把整份文件再读
+        // 一遍并哈希，读放大跟文件大小成正比。10 分钟内的重复观察连 sidecar 都不重写
+        // （只按 `STALE_REFRESH_MS` 的粒度刷新 `at`，与写前判定同一口径）。
+        const prev = readStaleRecord(record)
+        const versionText = String(version)
+        let history
+        let latestHash
+        let reused = false
+        if (prev !== undefined && prev.fingerprint === versionText && typeof prev.latestHash === 'string') {
+          stats.hashSkips += 1
+          history = prev.history
+          latestHash = prev.latestHash
+          reused = true
+          if (Date.now() - prev.at <= STALE_REFRESH_MS) return
+        }
+        if (!reused) {
+          try {
+            let h
+            if (actor?.name === 'write' && typeof actor?.arguments?.content === 'string') {
+              h = contentHash(actor.arguments.content)
+            } else {
+              stats.hashReads += 1
+              h = diskContentHash(target, STALE_HASH_MAX_BYTES)
+            }
+            if (typeof h === 'string' && h !== '') {
+              const merged = Array.isArray(prev?.history) ? [...prev.history] : []
+              if (!merged.includes(h)) merged.push(h)
+              history = merged.slice(-OLD_VERSION_HISTORY_MAX)
+              latestHash = h
+            }
+          } catch {
+            // 哈希失败：只跳过历史更新（writeStaleRecord 会保留旧值），绝不外抛。
+            history = undefined
+            latestHash = undefined
+          }
+        }
+        const outcome = writeStaleRecord(record, versionText, { history, latestHash })
         if (outcome === 'ok') {
           stats.recordsWritten += 1
         } else {
@@ -1354,7 +1570,7 @@ export function apply(ctx, config) {
                   warn(`stale sweep threw: ${error instanceof Error ? error.message : String(error)}`)
                 }
               }
-              await decideStale(ctx, target, actor, staleStats, warn)
+              await decideStale(ctx, target, actor, staleStats, warn, staleOldVersionEnabled)
             }
             currentIntent = await pass(next)
           } catch (error) {

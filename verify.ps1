@@ -128,7 +128,7 @@ $expected = [ordered]@{
     'blackpig-missions.mjs' = 27776  # 2026-12-01 收尾实测：台账降级文案 settled … no report metadata, unconfirmed（原 24790）
     'blackpig-worklog.mjs' = 29110  # 2026-12-01 收尾实测：ctxPct 连同 ctxPctWindow / ctxPctAt 一起落盘（原 25783）
     'blackpig-ctx-reminder.mjs' = 0  # 2026-12-02 新增：上下文/压缩提醒（在 $skipSizeCheck 里，不参与字节比对）
-    'blackpig-file-guard.mjs' = 58366   # 2026-11-30 批次 2：仅注释里的工具名（原 58312；2026-11-29：留存参数改引用 RETAIN + 启动清理（原 57365；[STALE-GUARD-OFF] 改动见 6c473da）
+    'blackpig-file-guard.mjs' = 80979   # 2026-12-06 离线修复实测：旧版本层（内容哈希历史）+ read 热路径指纹短路（原 58366；2026-11-30 批次 2：仅注释里的工具名）
     'blackpig-watchdog.mjs'   = 123418  # 2026-11-30 批次 2：提示文案里的工具名（原 117369；2026-11-29：留存参数改引用 RETAIN + 启动清理 + 剔除 gave-up + [SETTLE-STUCK]（原 107902）
     'subtalk.mjs'         = 65332  # 2026-12-05 实测：send_to_subagent 加投递后回读闸（原 60934）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
@@ -1255,7 +1255,7 @@ process.exit(failures === 0 ? 0 : 1)
     }
     if (Test-Path -LiteralPath $guardPath -PathType Leaf) {
         $guardText = Get-Content -LiteralPath $guardPath -Raw -Encoding UTF8
-        foreach ($needle in @('const STALE_MAX_FILES = RETAIN.staleGuard.maxFiles', 'const STALE_TTL_MS = RETAIN.staleGuard.ttlMs')) {
+        foreach ($needle in @('const STALE_MAX_FILES = RETAIN.staleGuard.maxFiles', 'const STALE_TTL_MS = RETAIN.staleGuard.ttlMs', 'FS_STALE_OLD_VERSION_WRITE')) {
             if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 $needle") }
         }
     }
