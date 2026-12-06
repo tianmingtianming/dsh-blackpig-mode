@@ -1109,7 +1109,8 @@ export function briefGaps(text) {
 //
 // `briefGaps()` 故意宽（只查三个标签词在不在，不约束 INPUT 格式）—— 这里**不改它**，
 // 只在旁边加一条机器可解析的 INPUT 路径抽取：把 INPUT/INPUTS 段里写出来的绝对路径
-// 解析出来，供 `relatedWorkersOf()` 与 worklog 的路径历史做双向目录前缀匹配。
+// 解析出来，供 `relatedWorkersOf()` 与 worklog 的路径历史做**方向敏感**的相关性判定
+// （`recordHitsInput()`，2026-12-06 从双向前缀匹配改过来）。
 // 段里有内容却一条合法绝对路径都抽不到 ⇒ 调用方给出结构化拒 `input-paths-unparseable`
 // （worker 看不到本对话，含糊的「见上」派出去就是白烧一轮）；空 INPUT 段（只有标签、
 // 没内容）或整段没写路径 ⇒ 返回 `[]`，视为空集、放行、走旧闸 —— 不误伤描述类 brief。
@@ -1788,13 +1789,90 @@ function describeCtx(occupancy) {
   return 'unknown'
 }
 
-/** 两条路径是否相关（精确相同，或一方是另一方的目录前缀；`\` 与 `/` 等价、大小写不敏感）。 */
+/** 路径规范化：`/` → `\`、去尾部分隔符、小写（`\` 与 `/` 等价、大小写不敏感）。 */
+function normalizeQueryPath(value) {
+  return String(value ?? '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+}
+
+/**
+ * 一条记录形态的路径是否**像一个具体的文件**（以扩展名判断）。
+ *
+ * 记账员只记 `grep` / `glob` 的 `path` 与「`pattern` 本身是路径」两种情况：搜单个文件时
+ * `path` 以扩展名结尾（`x.md` / `a.tar.gz`）；glob 一整个目录时 `path` 是目录（`X\` → `X`）。
+ * 这里就是两者的区分点：**没有扩展名 = 当目录看**。
+ *
+ * @param pathText - 已规范化的路径（小写）。
+ * @returns {boolean}
+ */
+function looksLikeFilePath(pathText) {
+  const base = pathText.slice(pathText.lastIndexOf('\\') + 1)
+  return /\.[^.\s]+$/u.test(base)
+}
+
+/**
+ * 两条路径是否相关（精确相同，或 recorded 是 query 的**子路径**；`\` 与 `/` 等价、大小写不敏感）。
+ *
+ * **方向敏感**（2026-12-06 修误报）：只有当 `recorded` 就是 `query`、或落在 `query` 之内时才算
+ * 相关；`recorded` 是 `query` 的**祖先目录**不算 —— worker 只搜过上级目录（如
+ * `...\default-workspace [search]`）不等于碰过这个具体文件。旧实现是双向前缀匹配，正是这条
+ * 误报的来源（真实回执 2026-12-06：没人碰过的 INPUT 被 6 个只搜过祖先目录的 worker 顶住）。
+ *
+ * 注意：`query` 是文件、`recorded` 是它所在目录时这里返回 false；那条「搜过这个目录」的弱信号
+ * 由 `queryDirSearchHits()` 单独处理，不进「相关候选」。
+ *
+ * @param queryPath - INPUT 路径（闸）/ `near` 路径（`blackpig_query`）。
+ * @param recorded - worklog 里记下的一条路径。
+ * @returns {boolean}
+ */
 function queryPathsRelated(queryPath, recorded) {
-  const left = String(queryPath ?? '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
-  const right = String(recorded ?? '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  const left = normalizeQueryPath(queryPath)
+  const right = normalizeQueryPath(recorded)
   if (left === '' || right === '') return false
   if (left === right) return true
-  return left.startsWith(right + '\\') || right.startsWith(left + '\\')
+  return right.startsWith(left + '\\')
+}
+
+/**
+ * 一条 worklog 条目是否算「碰过这条 INPUT 路径」（闸与 `blackpig_query({near})` **共用本判定**，
+ * 否则两处口径会不一致、被当成互相矛盾）。
+ *
+ * 规则（2026-12-06 用户定，方向敏感 + 按 kind 区分）：
+ *   · `read` / `shell-read` / `write` / `shell-write`：`queryPathsRelated()` 成立即算；
+ *   · `search`：**额外要求 recorded 是具体文件** —— `grep` 了某个文件算（精确相等，或 query 是
+ *     目录而 recorded 是它下面的文件）；`glob` 一整个目录不算（目录形态的记录，即便恰好等于
+ *     query 也不作为「确实在这条路径上做过事」的证据）。
+ *
+ * @param queryPath - INPUT 路径（闸）/ `near` 路径（`blackpig_query`）。
+ * @param item - worklog 条目（`{ kind, path }`）。
+ * @returns {boolean}
+ */
+function recordHitsInput(queryPath, item) {
+  if (item === null || typeof item !== 'object') return false
+  const recorded = normalizeQueryPath(item.path)
+  if (recorded === '') return false
+  if (typeof item.kind !== 'string' || item.kind === '') return false
+  if (!queryPathsRelated(queryPath, recorded)) return false
+  if (item.kind === 'search') return looksLikeFilePath(recorded)
+  return true
+}
+
+/**
+ * INPUT 是文件时，`search` 记录恰好是它所在目录（或更上的某个祖先目录）—— 「搜过这个目录」
+ * ≠「碰过这个文件」，不进相关候选；但这是**弱**信号（目录里可能真有它），回执里单独一行
+ * 说明，不参与强制选择。用 `queryPathsRelated(file, dir)` 表达「dir 是 file 的祖先目录」。
+ *
+ * @param queryPath - INPUT 路径。
+ * @param item - worklog 条目。
+ * @returns {boolean}
+ */
+function queryDirSearchHits(queryPath, item) {
+  if (item === null || typeof item !== 'object') return false
+  if (item.kind !== 'search') return false
+  const left = normalizeQueryPath(queryPath)
+  const right = normalizeQueryPath(item.path)
+  if (left === '' || right === '') return false
+  if (!looksLikeFilePath(left)) return false
+  return queryPathsRelated(right, left)
 }
 
 /** 会话 id 前 8 位（与派活回执里的 id8 口径一致）。 */
@@ -1891,6 +1969,12 @@ async function queryWorkerList(ctx, sender, near) {
   /** @type {Array<{ row: object, status: string, pct: string, expired: boolean, hitKinds: string }>} */
   const kept = []
   let matchedByPath = 0
+  /**
+   * 「只搜过它所在上游目录」的行：不进命中集合，但在名单末尾单列一行（弱信号，说清楚计数）。
+   * 必须声明在循环之外 —— 它要在循环结束后拼进 `lines`（2026-12-06 首次 E2E 实测过声明在循环内
+   * 的写法：`ReferenceError: dirSearchNotes is not defined`）。
+   */
+  const dirSearchNotes = []
   for (const row of listed.rows) {
     const childId = row.id
     // 先读本模块那份只读副本（与「谁派的」台账同一套口径、不跨层 import 的 apply），
@@ -1907,8 +1991,16 @@ async function queryWorkerList(ctx, sender, near) {
     // 命中分类计数（2026-12-06）：按 worker 汇总 hits 的 kind；弱命中（write / shell-write）
     // 统一归到 `write`，强命中保留原 kind（read / shell-read / search）。
     let hitKinds = ''
+    // 与闸**同一个判定**（`recordHitsInput()`）：方向敏感 + search 要具体文件。旧写法是
+    // `queryPathsRelated()` 的双向匹配，「搜过祖先目录」的 worker 会被列成碰过该路径。
     if (!wildcard) {
-      const hits = items.filter((item) => typeof item?.path === 'string' && queryPathsRelated(near, item.path))
+      const hits = items.filter((item) => recordHitsInput(near, item))
+      // `search` 命中的是上游目录（glob 了一整个目录）：不算碰过这个文件，只留一条计数。
+      const dirOnly = items.filter((item) => queryDirSearchHits(near, item))
+      if (hits.length === 0 && dirOnly.length > 0) {
+        dirSearchNotes.push(`- ${id8Of(childId)}: searched its parent directory ${dirOnly[0].path} (search only) ` +
+          '— not counted as having touched it')
+      }
       if (hits.length === 0) continue
       matchedByPath += 1
       // 命中来自过期快照 ⇒ 照样列出，但打上「可能不准」的标。
@@ -1947,6 +2039,8 @@ async function queryWorkerList(ctx, sender, near) {
         ? `- none (every listed worker is at ctx >= ${QUERY_CTX_MAX_PCT}% or unreadable)`
         : `- none. No worker in this tree has a worklog record for that path — a fresh dispatch is the honest option.`,
     )
+    // 「只搜过它所在目录」是弱信号，单独列，不算碰过这个文件（与闸同一口径）。
+    for (const note of dirSearchNotes) lines.push(note)
     return { lines }
   }
   for (const item of ordered) {
@@ -1958,6 +2052,7 @@ async function queryWorkerList(ctx, sender, near) {
         (item.expired ? QUERY_EXPIRED_SUFFIX : ''),
     )
   }
+  for (const note of dirSearchNotes) lines.push(note)
   return { lines }
 }
 
@@ -2643,16 +2738,22 @@ export function apply(ctx, config) {
    * 按 INPUT 路径相关性筛可续 worker（2026-12-06「按 INPUT 路径相关性的复用闸」）。
    *
    * 对每个可续 worker 读它的 worklog 本地只读副本（`readWorklogOf()`），对每条 INPUT
-   * 路径做 `queryPathsRelated()` 双向目录前缀匹配；保留命中项的 `kind`。TTL 过期 /
-   * 50 条饱和的命中打 `expired` 标（照旧列出、只提示「可能不准」）。分类：
+   * 路径用 `recordHitsInput()` 判定（**与 `blackpig_query({near})` 同一个判据**：方向敏感
+   * ——recorded 必须是 query 本身或 query 的子路径，祖先目录不算；`search` 还要求 recorded
+   * 形似具体文件）。保留命中项的 `kind`。TTL 过期 / 50 条饱和的命中打 `expired` 标（照旧
+   * 列出、只提示「可能不准」）。分类：
    *   · 强（读过 / 找过）：`read` / `shell-read` / `search`；
    *   · 弱（写过，未必读过原文）：`write` / `shell-write`。
+   *
+   * 另外收集 `dirSearched`：INPUT 是文件、worker 只 `search` 过它所在目录（没搜到文件本身）
+   * —— 这是「可能相关但证据不足」，**不进相关候选、不参与强制选择**，只在回执里单列一行，
+   * 免得「搜过祖先目录」又被算成碰过该文件（2026-12-06 的真实误报）。
    *
    * 失败安全：单条读不到 / 解析失败一律当「没碰过」，绝不让记账故障变成拒活。
    *
    * @param reusable - `reusableChildrenOf()` 的可续 worker 行数组。
    * @param inputPaths - `inputPathsOf()` 的绝对路径数组（已规范化 / 小写）。
-   * @returns {Array<{ id: string, hits: Array<{ path: string, kind: string }>, expired: boolean }>}
+   * @returns {Array<{ id: string, hits: Array<{ path: string, kind: string }>, expired: boolean, dirSearched: string[] }>}
    */
   const relatedWorkersOf = (reusable, inputPaths) => {
     const out = []
@@ -2672,12 +2773,16 @@ export function apply(ctx, config) {
       for (const item of items) {
         if (typeof item?.path !== 'string') continue
         if (typeof item?.kind !== 'string' || item.kind === '') continue
-        if (!inputPaths.some((inputPath) => queryPathsRelated(inputPath, item.path))) continue
+        if (!inputPaths.some((inputPath) => recordHitsInput(inputPath, item))) continue
         hits.push({ path: item.path, kind: item.kind })
         if (typeof item.at === 'number' && now - item.at > QUERY_PATH_TTL_MS) expired = true
       }
-      if (hits.length === 0) continue
-      out.push({ id: childId, hits, expired })
+      // 只搜过 INPUT 所在目录（search + 目录形态）且没进 hits：弱信号，单列不硬拦。
+      const dirSearched = items
+        .filter((item) => inputPaths.some((inputPath) => queryDirSearchHits(inputPath, item)))
+        .map((item) => item.path)
+      if (hits.length === 0 && dirSearched.length === 0) continue
+      out.push({ id: childId, hits, expired, dirSearched })
     }
     return out
   }
@@ -2834,6 +2939,13 @@ export function apply(ctx, config) {
     // 才要求显式选择；没有可续 worker 时保持原行为，零 friction。绝不判断 desc 相似
     // （I7：上下文重叠 ≠ 任务相似；I3：验证必须独立——新实例正好用来独立核对）。
     const reusable = await reusableChildrenOf(parent, exec?.signal)
+    /**
+     * 「只搜过 INPUT 上级目录」的弱信号文案（null = 没有）。
+     *
+     * 在 `if (reusable...)` 块内赋值、在该块之后的新建成功回执里使用，所以必须声明在外层 ——
+     * 声明在块内会让新建路径抛 `dirSearchHint is not defined`（2026-12-06 首次 E2E 实测）。
+     */
+    let dirSearchHint = null
     if (reusable !== null && reusable.length > 0) {
       const reuseId = typeof args?.reuseId === 'string' ? args.reuseId.trim() : ''
       const fresh = args?.fresh === true
@@ -2849,7 +2961,10 @@ export function apply(ctx, config) {
       //     reuseId 也无 fresh ⇒ 仍拒，但文案写明「共 N 可续，其中 M 碰过 INPUT 路径」
       //     并列出候选 id8 + 命中路径 + kind（本次用户明确要推送候选）。
       // 必须在下面的二选一硬拒**之前**算，否则 stop:true 直接返回，路径信号永远用不上。
-      const related = inputPaths.length > 0 ? relatedWorkersOf(reusable, inputPaths) : []
+      const touched = inputPaths.length > 0 ? relatedWorkersOf(reusable, inputPaths) : []
+      // 只有**真命中**（hits 非空）才算「碰过 INPUT 路径」；只搜过所在目录 = 弱信号，不硬拦。
+      const related = touched.filter((item) => item.hits.length > 0)
+      const dirSearchedOnly = touched.filter((item) => item.hits.length === 0)
       // 只有「有 INPUT 路径且确实有 worker 碰过」才强制二选一；否则新建默认放行。
       const forceReuseChoice = inputPaths.length === 0 || related.length > 0
 
@@ -2901,6 +3016,12 @@ export function apply(ctx, config) {
         const matched = [...relatedIds].some((id) => id === reuseId || id.startsWith(reuseId))
         if (!matched) reusePathUnrelated = true
       }
+      // 「只搜过 INPUT 所在目录」的弱信号：不放行也不拦截的依据，只作为一行提示随回执带出，
+      // 让大脑知道「这些 worker 搜过该目录、但没搜到文件本身」，而不是当成碰过该文件。
+      dirSearchHint = dirSearchedOnly.length === 0
+        ? null
+        : `另有 ${dirSearchedOnly.length} 个可续 worker 只在目录级 search 里出现过该 INPUT 的上级目录` +
+          `（如 ${dirSearchedOnly[0].dirSearched[0]}），不算碰过该文件；若怀疑它其实找过，用 blackpig_query({near:"<path>"}) 复核。`
 
       if (hasReuse) {
         // 冷恢复：解析 reuseId（完整 id 直通 / 唯一前缀命中），再走 compat.callSendMessage
@@ -3316,6 +3437,8 @@ export function apply(ctx, config) {
           'what you dispatched, ' +
           'then either end your turn (its completion notice will wake you) or do independent work ' +
           'that writes different files (a peer write to a file another worker holds is rejected).' +
+          // 弱信号提示（不拦、不参与强制选择）：只有真的存在「只搜过上级目录」的 worker 才追加。
+          (dirSearchHint === null ? '' : '\n' + dirSearchHint) +
           // 未闭合清单**只有真的有**才追加；正常态逐字节与改动前一致（零输出）。
           (unclosed === '' ? '' : '\n' + unclosed),
         evidence: {
