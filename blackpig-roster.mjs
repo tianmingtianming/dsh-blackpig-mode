@@ -56,7 +56,7 @@ import { closeMission, parseCloseDirective, recordDispatch, unclosedBlock } from
 // 以及改动 14 的 `recordCtxPct` 写入口），不调用它的 `apply()` —— 本模块自己仍从
 // `readWorklogOf()` 的本地副本读（见该函数注释，preset 层不要跨层挂载 profile 层的监听器；
 // 那条纪律针对的是 `apply()`，不是这几个纯函数）。
-import { readWorklogOf as readWorklogRecord, recordCtxPct, WORKLOG_ITEMS_MAX, WORKLOG_TTL_MS } from './blackpig-worklog.mjs'
+import { absolutePath, readWorklogOf as readWorklogRecord, recordCtxPct, WORKLOG_ITEMS_MAX, WORKLOG_TTL_MS } from './blackpig-worklog.mjs'
 
 
 /**
@@ -1105,6 +1105,100 @@ export function briefGaps(text) {
   return BRIEF_LABELS.filter(([, pattern]) => !pattern.test(text)).map(([label]) => label)
 }
 
+// ── 按 INPUT 路径相关性的复用闸（2026-12-06）─────────────────────────────────
+//
+// `briefGaps()` 故意宽（只查三个标签词在不在，不约束 INPUT 格式）—— 这里**不改它**，
+// 只在旁边加一条机器可解析的 INPUT 路径抽取：把 INPUT/INPUTS 段里写出来的绝对路径
+// 解析出来，供 `relatedWorkersOf()` 与 worklog 的路径历史做双向目录前缀匹配。
+// 段里有内容却一条合法绝对路径都抽不到 ⇒ 调用方给出结构化拒 `input-paths-unparseable`
+// （worker 看不到本对话，含糊的「见上」派出去就是白烧一轮）；空 INPUT 段（只有标签、
+// 没内容）或整段没写路径 ⇒ 返回 `[]`，视为空集、放行、走旧闸 —— 不误伤描述类 brief。
+
+/** INPUT 标签行：`^\s*(?:[-*#]+\s*)?INPUTS?\s*[:：]?`（大小写不敏感）。 */
+const BRIEF_INPUT_LABEL_RE = /^\s*(?:[-*#]+\s*)?INPUTS?\s*[:：]?/i
+/** 下一个 TASK / OUT 标签行（INPUT 段到此为止）。 */
+const BRIEF_SECTION_END_RE = /^\s*(?:[-*#]+\s*)?(?:TASKS?|OUT(?:PUT)?S?)\s*[:：]?/i
+/**
+ * 一条行里出现的绝对路径：`X:\...` 或 `/...`，可带引号 / 反引号包裹，行内可多条。
+ * 只认绝对路径（相对路径在 brief 里没有可信 cwd，猜比不记糟）。
+ */
+const BRIEF_ABS_PATH_RE = /(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([^\s`"',;]+))/g
+
+/**
+ * 从 brief 的 INPUT 段抽取绝对路径（规范化 + 小写去重）。
+ *
+ * @param brief - 完整未截断的 brief 原文。
+ * @returns {string[]} 绝对路径数组（小写、去重）；解析不到返回 `[]`。
+ */
+export function inputPathsOf(brief) {
+  if (typeof brief !== 'string' || brief === '') return []
+  const lines = brief.split(/\r?\n/)
+  const inSection = []
+  let collecting = false
+  for (const line of lines) {
+    if (BRIEF_INPUT_LABEL_RE.test(line)) {
+      collecting = true
+      // 标签行冒号后面若还有内容，也算段内（INPUT: C:\a\file.md 这种一行写法）。
+      inSection.push(line.replace(BRIEF_INPUT_LABEL_RE, ''))
+      continue
+    }
+    if (collecting && BRIEF_SECTION_END_RE.test(line)) break
+    if (collecting) inSection.push(line)
+  }
+  if (inSection.length === 0) return []
+  const seen = new Set()
+  const out = []
+  for (const text of inSection) {
+    BRIEF_ABS_PATH_RE.lastIndex = 0
+    for (const match of text.matchAll(BRIEF_ABS_PATH_RE)) {
+      const raw = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? '').trim()
+      if (raw === '') continue
+      if (!/^[A-Za-z]:[\\/]|^\//.test(raw)) continue
+      const normalized = absolutePath(raw, '')
+      if (normalized === '') continue
+      const key = normalized.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(key)
+    }
+  }
+  return out
+}
+
+/** INPUT 段里表示「没有输入文件」的占位词（视为空集，放行）。 */
+const BRIEF_INPUT_NONE_RE = /^\s*(?:none|no\s*input|n\/?a|无(?:输入)?|没有|不涉及|-+)\s*[。.!！]?\s*$/i
+/**
+ * INPUT 段是否有实质内容（非空、且不是「无输入」占位词）。
+ *
+ * 与 `inputPathsOf()` 配套：段为空 / 只写 `none` / `无` 之类占位词 ⇒ false（空集放行）；
+ * 段里有实质内容却解析不出绝对路径 ⇒ true，调用方出 `input-paths-unparseable`。
+ * 「纯描述类 brief」由空 INPUT 段 / none 占位词放行，不在这里开口子。
+ *
+ * @param brief - 完整 brief 原文。
+ * @returns {boolean}
+ */
+export function hasInputSectionWithContent(brief) {
+  if (typeof brief !== 'string' || brief === '') return false
+  const content = []
+  let collecting = false
+  for (const line of brief.split(/\r?\n/)) {
+    if (BRIEF_INPUT_LABEL_RE.test(line)) {
+      collecting = true
+      const rest = line.replace(BRIEF_INPUT_LABEL_RE, '').trim()
+      if (rest !== '') content.push(rest)
+      continue
+    }
+    if (collecting && BRIEF_SECTION_END_RE.test(line)) break
+    if (collecting && line.trim() !== '') content.push(line.trim())
+  }
+  if (content.length === 0) return false
+  // 全是「无输入」占位词 ⇒ 没有路径意图，放行。
+  if (content.every((line) => BRIEF_INPUT_NONE_RE.test(line))) return false
+  // INPUT 段有实质内容就算「有路径意图」：一条绝对路径都抽不到 ⇒ input-paths-unparseable。
+  // 「纯描述类 brief」由空 INPUT 段 / none 占位词放行，不在这里开口子。
+  return true
+}
+
 /**
  * 三段校验的拒绝文案 + **可执行**修法（两处调用点共用，避免文案漂移）。
  *
@@ -1794,7 +1888,7 @@ async function queryWorkerList(ctx, sender, near) {
   }
   const now = Date.now()
   const wildcard = near === '*'
-  /** @type {Array<{ row: object, status: string, pct: string, expired: boolean }>} */
+  /** @type {Array<{ row: object, status: string, pct: string, expired: boolean, hitKinds: string }>} */
   const kept = []
   let matchedByPath = 0
   for (const row of listed.rows) {
@@ -1810,19 +1904,29 @@ async function queryWorkerList(ctx, sender, near) {
     // 我们无法区分「从没碰过」与「碰过但被 50 条上限挤掉」，所以按「路径历史可能过期」处理。
     const historySaturated = items.length >= WORKLOG_ITEMS_MAX
     let expired = recordExpired || historySaturated
+    // 命中分类计数（2026-12-06）：按 worker 汇总 hits 的 kind；弱命中（write / shell-write）
+    // 统一归到 `write`，强命中保留原 kind（read / shell-read / search）。
+    let hitKinds = ''
     if (!wildcard) {
       const hits = items.filter((item) => typeof item?.path === 'string' && queryPathsRelated(near, item.path))
       if (hits.length === 0) continue
       matchedByPath += 1
       // 命中来自过期快照 ⇒ 照样列出，但打上「可能不准」的标。
       expired = expired || hits.some((item) => typeof item?.at === 'number' && now - item.at > QUERY_PATH_TTL_MS)
+      const counts = new Map()
+      for (const hit of hits) {
+        const raw = typeof hit?.kind === 'string' && hit.kind !== '' ? hit.kind : 'unknown'
+        const kind = raw === 'shell-write' ? 'write' : raw
+        counts.set(kind, (counts.get(kind) ?? 0) + 1)
+      }
+      hitKinds = [...counts.entries()].map(([kind, n]) => `${kind}×${n}`).join(', ')
     }
     // 改动 11：活投影 → worklog 的 dispose 快照；都没有才是 unknown（不按 0 处理）。
     const occupancy = ctxOccupancyForQuery(ctx, childId, record)
     const pct = describeCtx(occupancy)
     // 过滤规则（改动 11 写死）：已知且 >= 65% 不列；未知照样列（读不到 ≠ 不合格）。
     if (typeof occupancy?.percent === 'number' && occupancy.percent >= QUERY_CTX_MAX_PCT) continue
-    kept.push({ row, status: queryStatusOf(row, ctx, childId), pct, expired })
+    kept.push({ row, status: queryStatusOf(row, ctx, childId), pct, expired, hitKinds })
   }
   // 排序（改动 11 写死）：`status === 'running'` 在前，其余保持 `listDescendants()` 的稳定
   // pre-order（比较函数只区分 running / 非 running，同段内由 `Array#sort` 的稳定性保序）。
@@ -1850,6 +1954,7 @@ async function queryWorkerList(ctx, sender, near) {
     const name = typeof item.row?.name === 'string' && item.row.name !== '' ? `name=${item.row.name}` : 'name=-'
     lines.push(
       `- ${name} id8=${id8Of(item.row.id)} label=${label} status=${item.status} ctx=${item.pct}` +
+        (item.hitKinds !== '' ? ` hits: ${item.hitKinds}` : '') +
         (item.expired ? QUERY_EXPIRED_SUFFIX : ''),
     )
   }
@@ -2534,6 +2639,49 @@ export function apply(ctx, config) {
     return catalog.rows.filter((row) => row?.mode === 'continuable')
   }
 
+  /**
+   * 按 INPUT 路径相关性筛可续 worker（2026-12-06「按 INPUT 路径相关性的复用闸」）。
+   *
+   * 对每个可续 worker 读它的 worklog 本地只读副本（`readWorklogOf()`），对每条 INPUT
+   * 路径做 `queryPathsRelated()` 双向目录前缀匹配；保留命中项的 `kind`。TTL 过期 /
+   * 50 条饱和的命中打 `expired` 标（照旧列出、只提示「可能不准」）。分类：
+   *   · 强（读过 / 找过）：`read` / `shell-read` / `search`；
+   *   · 弱（写过，未必读过原文）：`write` / `shell-write`。
+   *
+   * 失败安全：单条读不到 / 解析失败一律当「没碰过」，绝不让记账故障变成拒活。
+   *
+   * @param reusable - `reusableChildrenOf()` 的可续 worker 行数组。
+   * @param inputPaths - `inputPathsOf()` 的绝对路径数组（已规范化 / 小写）。
+   * @returns {Array<{ id: string, hits: Array<{ path: string, kind: string }>, expired: boolean }>}
+   */
+  const relatedWorkersOf = (reusable, inputPaths) => {
+    const out = []
+    if (!Array.isArray(reusable) || !Array.isArray(inputPaths) || inputPaths.length === 0) return out
+    const now = Date.now()
+    for (const row of reusable) {
+      const childId = typeof row?.id === 'string' ? row.id : ''
+      if (childId === '') continue
+      const record = readWorklogOf(childId) ?? readWorklogRecord(childId)
+      const items = Array.isArray(record?.items) ? record.items : []
+      if (items.length === 0) continue
+      const updatedAt = typeof record?.updatedAt === 'number' ? record.updatedAt : 0
+      const recordExpired = record !== null && now - updatedAt > QUERY_PATH_TTL_MS
+      const historySaturated = items.length >= WORKLOG_ITEMS_MAX
+      const hits = []
+      let expired = recordExpired || historySaturated
+      for (const item of items) {
+        if (typeof item?.path !== 'string') continue
+        if (typeof item?.kind !== 'string' || item.kind === '') continue
+        if (!inputPaths.some((inputPath) => queryPathsRelated(inputPath, item.path))) continue
+        hits.push({ path: item.path, kind: item.kind })
+        if (typeof item.at === 'number' && now - item.at > QUERY_PATH_TTL_MS) expired = true
+      }
+      if (hits.length === 0) continue
+      out.push({ id: childId, hits, expired })
+    }
+    return out
+  }
+
   // 批次 2（改动 12/13）：`renderReuseCandidates()` 已删除 —— 拒绝回执不再给候选，只给数量
   // 并指路 `blackpig_query({near})`。留着这个函数会让下一个人以为「候选还能给、只是当前关掉了」。
 
@@ -2640,6 +2788,23 @@ export function apply(ctx, config) {
       })
     }
 
+    // ── 按 INPUT 路径相关性的复用闸①：INPUT 段格式强制（2026-12-06）───────────
+    // 只在「INPUT 段存在且有内容、但一条合法绝对路径都抽不到」时拒（worker 看不到本
+    // 对话，含糊路径派出去白烧一轮）；空 INPUT 段 / 整段没写路径 ⇒ inputPaths=[]，
+    // 空集放行、走旧闸，不误伤描述类 brief。CLOSE 分支在 prompt 之前已短路，不受影响。
+    const inputPaths = inputPathsOf(prompt)
+    if (inputPaths.length === 0 && hasInputSectionWithContent(prompt)) {
+      return failure(
+        'input-paths-unparseable',
+        'INPUT 段存在但一条合法绝对路径都解析不到，请把路径一行一个写成绝对路径；worker 看不到本对话。',
+        {
+          stop: false,
+          nextAction: '把要读的文件路径一行一个写进 INPUT 段，用绝对路径（Windows 如 C:\\dir\\file.md，POSIX 如 /dir/file.md），然后原样重发这次调用。',
+          degraded: ['input-paths-unparseable'],
+        },
+      )
+    }
+
     // ── 批二②：`task` 必填 + 归一化 ────────────────────────────────────────────
     // `task` 是**调用方**给这件事起的唯一标签，同一件事必须用同一个标签 —— 去重键就
     // 建立在它上面。归一化不合法（空 / 全非法字符）时明确拒绝，而不是猜一个标签。
@@ -2675,16 +2840,49 @@ export function apply(ctx, config) {
       const hasReuse = reuseId !== ''
       const hasFresh = fresh
 
-      // 两者都不传 → 硬拒。批次 2（改动 12）：**不再给候选 id / name / mode**，只给数量
-      // 并指路 `blackpig_query({near})` —— 回执里塞完整 id 会跳过「想一想哪个 worker 干过这件事」。
-      if (!hasReuse && !hasFresh) {
+      // ── 按 INPUT 路径相关性的复用闸②（2026-12-06）───────────────────────────
+      // 一闸两分支：
+      //   · inputPaths.length === 0（无 INPUT 路径）⇒ 完全维持旧行为：有可续 worker
+      //     就照旧二选一硬拒；
+      //   · inputPaths.length > 0 ⇒ 先按 worklog 路径历史筛出 related。related 为空 ⇒
+      //     **不强迫二选一**，允许直接新建（等同 fresh 默认放行）；related 非空且既无
+      //     reuseId 也无 fresh ⇒ 仍拒，但文案写明「共 N 可续，其中 M 碰过 INPUT 路径」
+      //     并列出候选 id8 + 命中路径 + kind（本次用户明确要推送候选）。
+      // 必须在下面的二选一硬拒**之前**算，否则 stop:true 直接返回，路径信号永远用不上。
+      const related = inputPaths.length > 0 ? relatedWorkersOf(reusable, inputPaths) : []
+      // 只有「有 INPUT 路径且确实有 worker 碰过」才强制二选一；否则新建默认放行。
+      const forceReuseChoice = inputPaths.length === 0 || related.length > 0
+
+      if (forceReuseChoice && !hasReuse && !hasFresh) {
+        if (inputPaths.length === 0) {
+          // 旧闸原文逐字保留：无 INPUT 路径 ⇒ 完全维持现有行为。
+          return failure(
+            'reusable-worker-exists',
+            `${reusable.length} reusable worker(s) exist. Think about which one, if any, did related work. ` +
+              'If you do not remember, call blackpig_query with near:"<path>". Pass reuseId or fresh.',
+            { stop: true, degraded: ['reuse-choice-required'] },
+          )
+        }
+        // related.length > 0：写明分类并列出候选（id8 + 命中路径 + kind），指路 blackpig_query。
+        const STRONG_KINDS = new Set(['read', 'shell-read', 'search'])
+        const lines = related.map((item) => {
+          const hitText = item.hits
+            .map((hit) => `${hit.path} [${STRONG_KINDS.has(hit.kind) ? hit.kind : hit.kind + '(产出过此文件，未必读过原文)'}]`)
+            .join(', ')
+          return `  - ${id8Of(item.id)}: ${hitText}${item.expired ? ' (path history expired)' : ''}`
+        })
+        const strongCount = related.filter((item) => item.hits.some((hit) => STRONG_KINDS.has(hit.kind))).length
+        const weakOnlyCount = related.length - strongCount
         return failure(
           'reusable-worker-exists',
-          `${reusable.length} reusable worker(s) exist. Think about which one, if any, did related work. ` +
-            'If you do not remember, call blackpig_query with near:"<path>". Pass reuseId or fresh.',
+          `共 ${reusable.length} 个可续 worker，其中 ${related.length} 个碰过 INPUT 路径` +
+            `（其中 ${strongCount} 个读过/找过，${weakOnlyCount} 个仅写过此文件）。` +
+            '碰过 INPUT 路径的候选（id8 + 命中路径 + 种类）：\n' + lines.join('\n') + '\n' +
+            '若都不合适，传 `fresh: true` 新开；要确认哪个 worker 干过这件事用 `blackpig_query({near:"<path>"})`。',
           { stop: true, degraded: ['reuse-choice-required'] },
         )
       }
+      // related.length === 0 且传了 neither ⇒ 不硬拒，直接落到下面的新建逻辑（等同 fresh）。
       // 两者都传 → 同样拒绝（不猜用户意图）。
       if (hasReuse && hasFresh) {
         return failure(
@@ -2692,6 +2890,16 @@ export function apply(ctx, config) {
           'Pass either `reuseId` or `fresh: true`, not both.',
           { stop: true },
         )
+      }
+
+      // 传了 reuseId 但其 worker 不在 related 集合 ⇒ 只加软提示，不硬拒。
+      // related 为空（没有任何 worker 碰过 INPUT 路径）也算不在集合里，照样提示。
+      let reusePathUnrelated = false
+      if (inputPaths.length > 0 && hasReuse) {
+        const relatedIds = new Set(related.map((item) => item.id))
+        // 用 reuseId 前缀匹配（完整 id 或唯一前缀命中 related 中的任一个）。
+        const matched = [...relatedIds].some((id) => id === reuseId || id.startsWith(reuseId))
+        if (!matched) reusePathUnrelated = true
       }
 
       if (hasReuse) {
@@ -2902,8 +3110,11 @@ export function apply(ctx, config) {
             message:
               `Reused existing ${presetId} worker ${resolved.id} (cold resume; no new worker started). ` +
               `The brief was delivered to its next turn; messageId=${sent.messageId}. ` +
-              'Continue with `blackpig_send_to_subagent` using this childSessionId.',
+              'Continue with `blackpig_send_to_subagent` using this childSessionId.' +
+              // 软提示：复用的 worker 不在 INPUT 路径相关集合里 —— 不硬拒，只提醒。
+              (reusePathUnrelated ? ' 注意：这个 worker 的 worklog 未碰过本次 INPUT 路径（reuse-path-unrelated）。' : ''),
             evidence: { broken: null, presetId, childSessionId: resolved.id, level: 'resumed' },
+            ...(reusePathUnrelated ? { degraded: ['reuse-path-unrelated'] } : {}),
           }
         } catch (error) {
           return failure(

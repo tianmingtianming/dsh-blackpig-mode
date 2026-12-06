@@ -275,7 +275,7 @@ function cwdOf(session) {
  * @param cwd - 会话 cwd（可能为空串）。
  * @returns {string} 绝对路径；无法确定时为空串。
  */
-function absolutePath(raw, cwd) {
+export function absolutePath(raw, cwd) {
   if (typeof raw !== 'string') return ''
   let text = raw.trim()
   if (text === '') return ''

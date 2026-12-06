@@ -1,6 +1,6 @@
 # 黑猪模式（Black Pig Mode）— DSH agent preset
 
-本卡最近全文复核：2026-12-01
+本卡最近全文复核：2026-12-06
 
 > **本插件只作用于 `blackpigmodel`。** 用其它模式（DSH 内置的 `minimal` / `standard`，或别的部署自己的 preset）派出的代理，**不受本插件任何约束** —— 本包不改别人模式的语义。
 
@@ -43,7 +43,14 @@
 | 验证必须独立 | 主对话只剩 `blackpig_file_info` / `read_image`：`blackpig_file_info` 列有哪些名字（`list: true`）并验大小与存在性、`read_image` 看图；`job_output` 自 v1.0.10（2026-11-22）起已不在保留集；三者全都证明不了「文件里写了什么」。要问内容，只能再派一个人去看 | 自己验自己会互相印证错误；独立验证要求换人 |
 | 汇报必须带证据 | 大脑在派活的 brief 里要求回报四段：结论 / 依据（路径+行号、命令+输出、SHA256 或计数）/ 范围与限制 / 不确定。缺依据的结论，主对话不得转述为事实 | 防止把推测升级成事实汇报给用户 |
 
-派活只有一个入口：`blackpig_subagent_preset`（由 `blackpig-roster.mjs` 注册），`preset` 参数必填，无默认值。当本会话已有可续（`continuable`）worker 时，还必须显式二选一：`reuseId`（冷恢复既有 worker，不新建）或 `fresh: true`（明确新开）；都不传会被拒并提示用 `blackpig_query({near:"<path>"})` 自己查名单（回执里不再给候选、也不再列 id —— 2026-11-30 起）。没有可续 worker 时无需传这两个参数。`subagent` / `subagent_fork` 在主对话上被 `extraDeny` 摘掉——因为前者会固定回落到 `agentPreset: "standard"`，后者压根不支持选模式，两条旧路径都会让活派错人且**不报错**。
+派活只有一个入口：`blackpig_subagent_preset`（由 `blackpig-roster.mjs` 注册），`preset` 参数必填，无默认值。复用闸在 2026-12-06 升级为 **INPUT 路径相关性一闸两分支**（本离线副本已实现并 E2E，生产包本次不动、等发版同步）：
+
+- **brief 有可解析 INPUT 绝对路径**：只有碰过该路径的可续 worker 才逼二选一——`reuseId`（冷恢复既有 worker，不新建）或 `fresh: true`（明确新开）；拒活文案列「共 N 可续，其中 M 碰过 INPUT 路径（X 读过/找过、Y 仅写过）」+ id8 + 命中路径 + kind（**这推翻了 2026-11-30「拒活不列 id / 不给候选」旧口径**，按用户要求主动推候选）。无相关 worker 时直接新建放行；`reuseId` 指向不相关 worker 不硬拒，只回 `degraded: ['reuse-path-unrelated']` 软提示。
+- **brief 无 INPUT 路径**（空段 / `none`）：维持旧兜底——有可续 worker 就二选一，不误伤纯描述类 brief。
+- **INPUT 格式强制**：段有实质内容却解析不到绝对路径 → 拒 `input-paths-unparseable`（空段 / `none` 放行；路径一行一个、绝对路径）。
+- kind 分层：强=`read`/`shell-read`/`search`（读过/找过），弱=`write`/`shell-write`（只写过，标「产出过此文件，未必读过原文」）；`blackpig_query({near})` 按 worker 汇总成 `hits: read×2, write×1`。
+
+端到端证据见 `_bp-vhome\evidence\_inputgate-20261206\`（7 项 case A–G+GQ 全过）。`subagent` / `subagent_fork` 在主对话上被 `extraDeny` 摘掉——因为前者会固定回落到 `agentPreset: "standard"`，后者压根不支持选模式，两条旧路径都会让活派错人且**不报错**。 〔2026-12-06 改·事实〕
 
 锚点提醒模块的 L2/L3/L3+ 每轮/周期机器注入已于 2026-11-24 下架（`blackpig-anchor.mjs` 删除），复用纪律改由上面的工具侧硬判据强制；L1 静态人格句 `**Reuse by default.**` 保留。
 
@@ -463,7 +470,7 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 > **已移除**：回执末尾那行 `Reuse candidate: <id8> …` 已删（真实回执里 **0 次触发**），连带 `reuseCandidateFor()` 一并删除。理由不只是「没用」：它把完整 `childSessionId` 与真实 mode 名直接塞回模型面前，跳过了「想一想哪个 worker 干过这件事」这一步。
 
-> **现在的做法**：想不起来就去 `blackpig_query({near:"<path>"})` 查名单、`blackpig_query({detail:"<id>"})` 看某个 worker 的最后一份报告。`reuseId` / `fresh` 的硬判据（`reusable-worker-exists`）不变，**但拒绝回执不再给候选、也不再列 id**。
+> **现在的做法**：想不起来就去 `blackpig_query({near:"<path>"})` 查名单、`blackpig_query({detail:"<id>"})` 看某个 worker 的最后一份报告。⚠️ **2026-12-06 已推翻「拒绝回执不给候选 / 不列 id」这条**：INPUT 路径相关性闸现在在有碰过 INPUT 路径的相关 worker 时，拒活（`reusable-worker-exists`）会主动列 id8 + 命中路径 + kind；只有「brief 无 INPUT 路径」走旧兜底分支、或「无相关 worker 直接新建」时才不给候选。权威全文见本篇「为什么做这个」之后的派活入口段。 〔2026-12-06 改·事实〕
 
 > 下面四段是历史文案（含旧行格式 `Reuse candidate: <id 前 8 位> (<idle|running>, ctx <pct>%) …`），保留只为追溯；阈值口径 `QUERY_CTX_MAX_PCT = 65` 仍被 `blackpig_query` 的名单过滤与诊断函数使用： 〔2026-12-01 改·事实〕
 
