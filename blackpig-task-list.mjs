@@ -92,23 +92,44 @@ const OUTPUT_SCHEMA = {
  * 只追加、不 JSON 倒全量 —— 两个工具每次都被调用（闸门逼着），回执必须便宜。
  */
 function render(_args, value) {
+  const lines = taskListReceiptLines(value)
+  return [{ type: 'text', text: lines.filter((line) => line !== '').join('\n') }]
+}
+
+/**
+ * 回执正文的行（渲染的纯逻辑，导出给离线单测直接调；`render()` 只是包成协议要求的形状）。
+ *
+ * 带 worker 的行，报告状态只在「台账里这条 childId 还在」时出现：
+ *   · 在、且 `reportAt > 0` ⇒ `已报告`；
+ *   · 在、但没有 `reportAt` ⇒ `报告未到`；
+ *   · 不在（条目已被 CLOSE 删掉）或台账读不到 ⇒ 只印 `worker <id8>`，**不印任何报告字样**。
+ *
+ * @param value - 工具输出值（`message` / `reason` / `kept` / `items` / `sessionId`）。
+ * @returns {string[]} 行数组（含可能的空串，调用方负责过滤）。
+ */
+export function taskListReceiptLines(value) {
   const lines = [String(value?.message ?? '')]
   if (typeof value?.reason === 'string' && value.reason !== '') lines.push('reason: ' + value.reason)
   const kept = Array.isArray(value?.kept) ? value.kept.map((item) => String(item)) : []
   if (kept.length > 0) lines.push(`kept (not dropped by this call): ${kept.join(', ')}`)
   const items = Array.isArray(value?.items) ? value.items : []
   if (items.length > 0) {
-    const reportAtOfChild = reportAtByChildOf(value?.sessionId)
+    const workerState = missionsOfWorkers(value?.sessionId)
     lines.push(items.map((item) => {
       const line = `${String(item?.id)} [${String(item?.status)}] ${String(item?.text ?? '')}`
       const worker = typeof item?.worker === 'string' ? item.worker : ''
       if (worker === '') return line
-      const reportAt = reportAtOfChild.get(worker)
+      const id8 = worker.slice(0, 8)
+      // 条目结案（CLOSE）会把它从台账里删掉，此后 worker 只剩一个历史 id；
+      // 此时再印「报告未到」是误导（那件事已经结束了，不是还没来）。
+      // 只有「台账可读且该 childId 仍在」才显示报告状态；读不到同样按「不知道」处理，宁可不印。
+      if (!workerState.readable || !workerState.byChild.has(worker)) return `${line} worker ${id8}`
+      const reportAt = workerState.byChild.get(worker)
       const reported = Number.isFinite(reportAt) && reportAt > 0
-      return `${line} worker ${worker.slice(0, 8)} ${reported ? '已报告' : '报告未到'}`
+      return `${line} worker ${id8} ${reported ? '已报告' : '报告未到'}`
     }).join('\n'))
   }
-  return [{ type: 'text', text: lines.filter((line) => line !== '').join('\n') }]
+  return lines
 }
 
 /**
@@ -385,28 +406,36 @@ export function mergeItems(existing, incoming) {
 }
 
 /**
- * 当前 missions 台账里每个 `childId` 的 `reportAt`（渲染层用，读不到就返回空 Map）。
+ * 本会话 missions 台账里「还挂着」的 worker（渲染层用）。
  *
  * 清单先标 `checking`、报告稍后才由看门狗写进台账；渲染时现取，才能从「报告未到」翻成「已报告」。
  *
+ * 返回值刻意区分两件事：
+ *   · `readable=false` —— 台账读不到（或会话 id 为空）：**不知道**，不是「没有 worker」；
+ *   · `byChild` 里没有某个 childId —— 那条已被 `task: <slug> CLOSE` 从台账删掉（结案了）。
+ * 两种情况渲染层都**不印报告状态**：`reportAt` 缺失只能是「报告未到」，可条目已不在台账里时
+ * 这句话本身就是误导（活已经结了，不是还没交报告）。
+ *
+ * 值 `0` = 条目在台账里、但还没有 `reportAt` ⇒ 渲染成「报告未到」。
+ *
  * @param sessionId - 协调者会话 id。
- * @returns {Map<string, number>} childId → reportAt(ms)。
+ * @returns {{ readable: boolean, byChild: Map<string, number> }} childId → reportAt(ms；未报告为 0)。
  */
-function reportAtByChildOf(sessionId) {
-  const map = new Map()
-  if (typeof sessionId !== 'string' || sessionId === '') return map
+function missionsOfWorkers(sessionId) {
+  const byChild = new Map()
+  if (typeof sessionId !== 'string' || sessionId === '') return { readable: false, byChild }
   try {
     const ledger = readMissions(sessionId)
-    if (ledger.readable !== true) return map
+    if (ledger.readable !== true) return { readable: false, byChild }
     for (const entry of ledger.items) {
       if (typeof entry?.childId !== 'string' || entry.childId === '') continue
-      if (!Number.isFinite(entry.reportAt) || entry.reportAt <= 0) continue
-      map.set(entry.childId, entry.reportAt)
+      byChild.set(entry.childId, Number.isFinite(entry.reportAt) && entry.reportAt > 0 ? entry.reportAt : 0)
     }
+    return { readable: true, byChild }
   } catch {
-    // 显示层不因台账读失败而报错：没有 reportAt 就显示「报告未到」。
+    // 显示层不因台账读失败而报错：读不到就当「不知道」，一律不印报告状态。
+    return { readable: false, byChild }
   }
-  return map
 }
 
 /**

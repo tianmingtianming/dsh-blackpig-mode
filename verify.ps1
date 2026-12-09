@@ -121,24 +121,32 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    'cordis.patch.yml'    = 42790  # 2026-12-01 收尾实测（不参与严格字节校验；5/5 用段数+needle 断言）：撤掉 1,702 B / 514 B 旧口径注释
-    'guard-v10.mjs'       = 221931  # 2026-12-01 收尾实测：团队工具「7 个名字、实际可见 6（interrupt_agent 因 interrupt:false 不注册）」口径注释；原 220935
-    'blackpig-roster.mjs' = 174759  # 2026-12-05 实测：复用两道闸（provider 闸 / 投递后回读闸）+ detail 的 last turn 行（原 166566）
+    # 覆盖口径（2026-12-09 对齐）：package.json 的 files[] 共 22 项，**全部**在这张表里；
+    # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
+    # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
+    # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
+    'cordis.patch.yml'    = 50046  # 2026-12-09 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
+    'guard-v10.mjs'       = 231069  # 2026-12-09 实测（原 221931：团队工具口径注释等后续改动）
+    'blackpig-roster.mjs' = 194995  # 2026-12-09 实测（原 174759：复用两道闸 + last turn 行之后又改过）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
-    'blackpig-missions.mjs' = 27776  # 2026-12-01 收尾实测：台账降级文案 settled … no report metadata, unconfirmed（原 24790）
-    'blackpig-worklog.mjs' = 29110  # 2026-12-01 收尾实测：ctxPct 连同 ctxPctWindow / ctxPctAt 一起落盘（原 25783）
-    'blackpig-ctx-reminder.mjs' = 0  # 2026-12-02 新增：上下文/压缩提醒（在 $skipSizeCheck 里，不参与字节比对）
+    'blackpig-missions.mjs' = 29923  # 2026-12-09 实测（原 27776：markReported / 台账降级文案后续改动）
+    'blackpig-worklog.mjs' = 29117  # 2026-12-09 实测（原 29110：ctxPct 三件套之后再有小改）
+    'blackpig-ctx-reminder.mjs' = 16271  # 2026-12-09 实测（仍在 $skipSizeCheck：阈值运行时读，允许编辑）
+    'blackpig-task-list.mjs' = 33511  # 2026-12-09 新增：worker 报告状态只在台账仍有该 childId 时显示
+    'blackpig-coverage-gate.mjs' = 11412  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
+    'blackpig-msg-ack.mjs' = 33738  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
+    'blackpig-crash-reconcile.mjs' = 52667  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
     'blackpig-file-guard.mjs' = 80979   # 2026-12-06 离线修复实测：旧版本层（内容哈希历史）+ read 热路径指纹短路（原 58366；2026-11-30 批次 2：仅注释里的工具名）
-    'blackpig-watchdog.mjs'   = 123418  # 2026-11-30 批次 2：提示文案里的工具名（原 117369；2026-11-29：留存参数改引用 RETAIN + 启动清理 + 剔除 gave-up + [SETTLE-STUCK]（原 107902）
+    'blackpig-watchdog.mjs'   = 131344  # 2026-12-09 实测（原 123418：快照化 + 结算对账后续改动）
     'subtalk.mjs'         = 65332  # 2026-12-05 实测：send_to_subagent 加投递后回读闸（原 60934）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface
     'compat.mjs'          = 75265   # 2026-12-05 实测：复用闸共用判据（providerAvailabilityOf / resumeProviderGate / turnEndAfterSend）（原 57627）
-    'package.json'        = 1016   # 2026-12-04 实测：files[] 21 项（1,016 B）；无 BOM
-    'README.md'           = 92107  # 记录值（2026-12-01 收尾实测）；仍在 skipSizeCheck（随文档编辑变化）
-    'CHANGELOG.md'        = 75283  # 记录值（2026-12-01 收尾实测）；仍在 skipSizeCheck（随文档编辑变化）
+    'package.json'        = 1031   # 2026-12-09 实测：files[] 22 项（1,031 B）；无 BOM
+    'README.md'           = 95551  # 记录值（2026-12-09 实测）；仍在 skipSizeCheck（随文档编辑变化）
+    'CHANGELOG.md'        = 75283  # 记录值（2026-12-01 实测）；仍在 skipSizeCheck（随文档编辑变化）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
-    'check.ps1'           = 0       # 在 $skipSizeCheck 里，不参与比对
+    'check.ps1'           = 28528  # 记录值（2026-12-09 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
 }
 
