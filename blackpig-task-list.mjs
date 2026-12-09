@@ -19,6 +19,8 @@
  * @module blackpig-model/blackpig-task-list
  */
 
+import { readMissions } from './blackpig-missions.mjs'
+
 /** 问题清单表的进程内键（与 `DISPATCH_CLAIMS_KEY` 同型：`Symbol.for` 不进 JSON、不与别家撞键）。 */
 export const TASK_LIST_KEY = Symbol.for('dsh-blackpig-mode:task-list:v1')
 
@@ -66,6 +68,7 @@ const OUTPUT_SCHEMA = {
           text: { type: 'string' },
           status: { type: 'string' },
           note: { type: 'string' },
+          worker: { type: 'string', description: 'The childSessionId this item is waiting on.' },
         },
         required: ['id', 'text', 'status'],
       },
@@ -95,7 +98,15 @@ function render(_args, value) {
   if (kept.length > 0) lines.push(`kept (not dropped by this call): ${kept.join(', ')}`)
   const items = Array.isArray(value?.items) ? value.items : []
   if (items.length > 0) {
-    lines.push(items.map((item) => `${String(item?.id)} [${String(item?.status)}] ${String(item?.text ?? '')}`).join('\n'))
+    const reportAtOfChild = reportAtByChildOf(value?.sessionId)
+    lines.push(items.map((item) => {
+      const line = `${String(item?.id)} [${String(item?.status)}] ${String(item?.text ?? '')}`
+      const worker = typeof item?.worker === 'string' ? item.worker : ''
+      if (worker === '') return line
+      const reportAt = reportAtOfChild.get(worker)
+      const reported = Number.isFinite(reportAt) && reportAt > 0
+      return `${line} worker ${worker.slice(0, 8)} ${reported ? '已报告' : '报告未到'}`
+    }).join('\n'))
   }
   return [{ type: 'text', text: lines.filter((line) => line !== '').join('\n') }]
 }
@@ -317,7 +328,27 @@ export function validateUpdates(raw) {
     if (note.length > TASK_TEXT_MAX) {
       return { ok: false, reason: 'updates-invalid', message: `updates[${i}].note is ${note.length} chars; the cap is ${TASK_TEXT_MAX}.` }
     }
-    updates.push({ id, status: entry.status, ...note === '' ? {} : { note } })
+    const childSessionId = typeof entry.childSessionId === 'string' ? entry.childSessionId.trim() : ''
+    if (entry.status === 'checking' && childSessionId === '') {
+      return {
+        ok: false,
+        reason: 'checking-needs-worker',
+        message: '标进行中必须带派活回执里的 childSessionId，且该 id 必须在本会话派活台账里；没有 worker 的这一条等于没派活。',
+      }
+    }
+    if (entry.status === 'answered' && note === '') {
+      return {
+        ok: false,
+        reason: 'answered-needs-basis',
+        message: '标完成必须给一句依据（哪个 worker / 哪个文件哪行 / 哪条命令输出）。',
+      }
+    }
+    updates.push({
+      id,
+      status: entry.status,
+      ...note === '' ? {} : { note },
+      ...childSessionId === '' ? {} : { childSessionId },
+    })
   }
   return { ok: true, updates }
 }
@@ -354,15 +385,43 @@ export function mergeItems(existing, incoming) {
 }
 
 /**
- * 把内部清单项投影成**工具输出形状**（只留 `OUTPUT_SCHEMA.properties.items.properties` 里的四个键）。
+ * 当前 missions 台账里每个 `childId` 的 `reportAt`（渲染层用，读不到就返回空 Map）。
+ *
+ * 清单先标 `checking`、报告稍后才由看门狗写进台账；渲染时现取，才能从「报告未到」翻成「已报告」。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @returns {Map<string, number>} childId → reportAt(ms)。
+ */
+function reportAtByChildOf(sessionId) {
+  const map = new Map()
+  if (typeof sessionId !== 'string' || sessionId === '') return map
+  try {
+    const ledger = readMissions(sessionId)
+    if (ledger.readable !== true) return map
+    for (const entry of ledger.items) {
+      if (typeof entry?.childId !== 'string' || entry.childId === '') continue
+      if (!Number.isFinite(entry.reportAt) || entry.reportAt <= 0) continue
+      map.set(entry.childId, entry.reportAt)
+    }
+  } catch {
+    // 显示层不因台账读失败而报错：没有 reportAt 就显示「报告未到」。
+  }
+  return map
+}
+
+/**
+ * 把内部清单项投影成**工具输出形状**（只留 `OUTPUT_SCHEMA.properties.items.properties` 里的键）。
  *
  * 为什么必须投影：内部 `TaskItem` 带 `updatedAt`（记账用，闸门不读），而 `items[]` 的 schema 是
  * `additionalProperties: false` —— 直接把内部对象吐给宿主会被 strict schema 拒掉
  * （2026-12-02：宿主报「返回值多了 updatedAt 字段，无法更新任务状态」，两个工具连报三次）。
  * `updatedAt` 对外无价值，故按契约裁剪返回值，不改 schema。
  *
+ * `worker` 只在任务项真的带过 `childSessionId` 时出现（存字符串 childId）；旧条目没有这个键，
+ * 投影时自然不带。`reportAt` 不进输出项 —— 渲染时按 `sessionId` 现读 missions 台账。
+ *
  * @param items - 内部清单项。
- * @returns 只含 `id` / `text` / `status`（有 `note` 时再加 `note`）的新对象。
+ * @returns 只含 `id` / `text` / `status`（有 `note` 时再加 `note`、有 worker 时再加 `worker`）的新对象。
  */
 function toOutputItems(items) {
   if (!Array.isArray(items)) return []
@@ -371,6 +430,7 @@ function toOutputItems(items) {
     text: String(item?.text ?? ''),
     status: String(item?.status ?? 'open'),
     ...typeof item?.note === 'string' && item.note !== '' ? { note: item.note } : {},
+    ...typeof item?.worker === 'string' && item.worker !== '' ? { worker: item.worker } : {},
   }))
 }
 
@@ -416,7 +476,8 @@ const UPDATE_TOOL_DESCRIPTION =
   'Move entries of this turn\'s task list to a new status: `answered` (you have the answer), `checking` (a worker is ' +
   'verifying), `needs_user` (blocked on the user), `dropped` (no longer asked). Call it before answering when this ' +
   'turn CONTINUES work already listed. `id` must be an id from `blackpig_new_task_list` or a previous receipt; ' +
-  'an unknown id is refused and the receipt names the ids that exist. Use `note` for the one-line why (optional).'
+  'an unknown id is refused and the receipt names the ids that exist. Use `note` for the one-line why (optional). ' +
+  'A `checking` update must carry `childSessionId` from the dispatch receipt.'
 
 /**
  * 注册两个清单工具。
@@ -493,6 +554,10 @@ export function registerTaskListTools(ctx, warn = () => {}) {
                   description: 'answered | checking | needs_user | dropped.',
                 },
                 note: { type: 'string', description: 'Optional one-line reason.' },
+                childSessionId: {
+                  type: 'string',
+                  description: 'The childSessionId from the dispatch receipt; required when status is checking.',
+                },
               },
               required: ['id', 'status'],
             },
@@ -603,6 +668,48 @@ export function applyUpdates(sessionId, updates, turn) {
       { items: toOutputItems(existing.items) },
     )
   }
+  for (const entry of updates) {
+    const childSessionId = typeof entry?.childSessionId === 'string' ? entry.childSessionId.trim() : ''
+    if (entry?.status === 'checking' && childSessionId === '') {
+      return refuse(
+        'checking-needs-worker',
+        '标进行中必须带派活回执里的 childSessionId，且该 id 必须在本会话派活台账里；没有 worker 的这一条等于没派活。',
+      )
+    }
+    if (entry?.status === 'answered' && (typeof entry?.note !== 'string' || entry.note.trim() === '')) {
+      return refuse('answered-needs-basis', '标完成必须给一句依据（哪个 worker / 哪个文件哪行 / 哪条命令输出）。')
+    }
+  }
+  const workerIds = [...new Set(updates
+    .map((entry) => typeof entry?.childSessionId === 'string' ? entry.childSessionId.trim() : '')
+    .filter((id) => id !== ''))]
+  let ledgerItems = new Map()
+  if (workerIds.length > 0) {
+    let ledger
+    try {
+      ledger = readMissions(sessionId)
+    } catch {
+      ledger = undefined
+    }
+    if (ledger === undefined || ledger.readable !== true) {
+      return refuse(
+        'checking-needs-worker',
+        '本会话派活台账不存在或不可读，无法核对 childSessionId，已按 fail-closed 拒绝（checking-needs-worker）。',
+      )
+    }
+    ledgerItems = new Map(
+      ledger.items
+        .filter((item) => typeof item?.childId === 'string' && item.childId !== '')
+        .map((item) => [item.childId, item]),
+    )
+    const missing = workerIds.filter((id) => !ledgerItems.has(id))
+    if (missing.length > 0) {
+      return refuse(
+        'checking-needs-worker',
+        `childSessionId ${missing.join(', ')} 不在本会话派活台账里，等于没有真实 worker（checking-needs-worker）。`,
+      )
+    }
+  }
   const bucket = ensureBucket(sessionId, turn)
   const at = new Map(bucket.items.map((item, index) => [item.id, index]))
   let movedCount = 0
@@ -610,10 +717,12 @@ export function applyUpdates(sessionId, updates, turn) {
     const index = at.get(entry.id)
     if (index === undefined) continue
     if (bucket.items[index]?.status !== entry.status) movedCount += 1
+    const childSessionId = typeof entry?.childSessionId === 'string' ? entry.childSessionId.trim() : ''
     bucket.items[index] = {
       ...bucket.items[index],
       status: entry.status,
       ...entry.note === undefined ? {} : { note: entry.note },
+      ...childSessionId === '' ? {} : { worker: childSessionId },
       updatedAt: Date.now(),
     }
   }

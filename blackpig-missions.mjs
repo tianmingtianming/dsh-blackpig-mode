@@ -139,6 +139,8 @@ function normalizeItem(raw) {
     brief: typeof raw.brief === 'string' ? raw.brief : '',
     dispatchedAt: Number.isFinite(raw.dispatchedAt) ? raw.dispatchedAt : 0,
     state: STATE_OPEN,
+    ...Number.isFinite(raw.reportAt) && raw.reportAt > 0 ? { reportAt: raw.reportAt } : {},
+    ...Number.isFinite(raw.reportBytes) && raw.reportBytes > 0 ? { reportBytes: raw.reportBytes } : {},
     ...typeof raw.note === 'string' && raw.note !== '' ? { note: raw.note } : {},
   }
 }
@@ -251,6 +253,43 @@ export function writeMissions(callerSessionId, items, warn) {
     return { evicted, written: 0 }
   }
   return { evicted, written: list.length }
+}
+
+/**
+ * 给一条已派出的 missions 记录补「报告已到」元数据（旁路，不改 `state`、不新增条目）。
+ *
+ * 只按 `childId` 找现有条目：找不到 / 台账读不到 / 写盘失败都静默返回 `false`，绝不抛
+ * —— 它是看门狗的旁路证据，不能反过来影响结算流程。
+ *
+ * @param {object} input
+ * @param {string} input.callerSessionId - 协调者会话 id。
+ * @param {string} input.childId - 子会话 id。
+ * @param {number} [input.at] - 报告到达时刻（ms）；非法时用当前时间。
+ * @param {number} [input.bytes] - 最后一条 assistant 消息的 UTF-8 字节数。
+ * @param {Function} [input.warn] - warn。
+ * @returns {boolean} 是否真的写进了现有条目。
+ */
+export function markReported({ callerSessionId, childId, at, bytes, warn } = {}) {
+  try {
+    if (typeof callerSessionId !== 'string' || callerSessionId === '') return false
+    if (typeof childId !== 'string' || childId === '') return false
+    const current = readMissions(callerSessionId, warn)
+    if (current.readable !== true) return false
+    const index = current.items.findIndex((item) => item.childId === childId)
+    if (index === -1) return false
+    const next = current.items.map((item, i) => {
+      if (i !== index) return item
+      return {
+        ...item,
+        reportAt: Number.isFinite(at) && at > 0 ? at : Date.now(),
+        ...Number.isFinite(bytes) && bytes > 0 ? { reportBytes: bytes } : {},
+      }
+    })
+    const result = writeMissions(callerSessionId, next, warn)
+    return result.written > 0
+  } catch {
+    return false
+  }
 }
 
 /** brief 摘录：压成一行 + 截到 80 字（记录不该把整份 brief 抄进盘）。 */
@@ -506,8 +545,11 @@ export function missionStatusOf(item, ctx, settled, now) {
         if (record === undefined) return 'worker died'
         const reason = typeof record.stopReason === 'string' && record.stopReason !== '' ? record.stopReason : 'unknown'
         const age = formatAgo(Number.isFinite(record.at) && record.at > 0 ? at - record.at : NaN)
-        const reportAgo = formatAgo(Number.isFinite(record.reportAt) && record.reportAt > 0 ? at - record.reportAt : NaN)
-        const kb = kbOf(record.reportBytes)
+        // 报告元数据优先取 missions 条目本身（`markReported` 写在这里）；没有才回落结算台账。
+        const reportAt = Number.isFinite(item?.reportAt) && item.reportAt > 0 ? item.reportAt : record.reportAt
+        const reportBytes = Number.isFinite(item?.reportBytes) && item.reportBytes > 0 ? item.reportBytes : record.reportBytes
+        const reportAgo = formatAgo(Number.isFinite(reportAt) && reportAt > 0 ? at - reportAt : NaN)
+        const kb = kbOf(reportBytes)
         if (reportAgo !== '') return `reported ${reportAgo} (${reason}${kb === '' ? '' : ', ' + kb}), unconfirmed`
         if (reason === 'completed') return `settled${age === '' ? '' : ' ' + age} (completed), no report metadata, unconfirmed`
         return `worker died (${reason}${age === '' ? '' : ', settled ' + age})`

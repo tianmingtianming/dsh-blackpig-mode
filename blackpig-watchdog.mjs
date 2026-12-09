@@ -178,6 +178,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { markReported } from './blackpig-missions.mjs'
 import { bootSweep, RETAIN } from './blackpig-retention.mjs'
 
 /** 全局状态键。`Symbol.for` 让同进程多份副本/多次 apply 共享同一份事实。 */
@@ -1358,6 +1359,72 @@ function recordReceivable(warn, parentId, childId, stopReason, at) {
 }
 
 /**
+ * 从会话事件里取最后一条 `assistant/message` 的全部 text 块（按原序拼接）。
+ *
+ * 与 `blackpig-roster.mjs` 的同名函数同形；那个函数没有导出，这里保留一份本地实现，
+ * 避免为了一个旁路读把 roster 的导出面改大。
+ *
+ * @param events - `readSession()` 的事件数组。
+ * @returns {{ text: string, found: boolean }}。
+ */
+function lastAssistantTextOf(events) {
+  const list = Array.isArray(events) ? events : []
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const event = list[i]
+    if (event?.type !== 'assistant/message') continue
+    const content = event?.data?.message?.content
+    const blocks = Array.isArray(content) ? content : []
+    const texts = []
+    for (const block of blocks) {
+      if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text)
+    }
+    return { text: texts.join('\n'), found: true }
+  }
+  return { text: '', found: false }
+}
+
+/**
+ * 旁路：子会话结算后，把它最后一条 assistant 产出记到 missions 台账的「报告已到」。
+ *
+ * **不 await、不抛**：调用方用 `void` 触发；任何失败只 warn。`aborted` / 报错 / 没回话
+ * （最后一条 assistant 消息没有 text）都不写。读日志优先活 agent 的 `snapshotEvents()`，
+ * 拿不到再冷读 `ctx.sessionQuery.readSession()`。
+ *
+ * @param ctx - 插件上下文。
+ * @param warn - warn。
+ * @param parentId - 父会话 id。
+ * @param childId - 子会话 id。
+ * @param stopReason - 宿主给的结算原因。
+ * @param at - 报告到达时刻（ms）。
+ */
+async function captureLastReport(ctx, warn, parentId, childId, stopReason, at) {
+  try {
+    if (typeof stopReason === 'string' && /abort|error|fail/i.test(stopReason)) return
+    let events
+    const live = agentById(ctx, childId)
+    if (live.ok) {
+      try {
+        events = live.agent?.session?.snapshotEvents?.()
+      } catch {
+        events = undefined
+      }
+    }
+    if (!Array.isArray(events)) {
+      const query = serviceNoInject(ctx, 'sessionQuery')
+      const read = await query?.readSession?.(childId)
+      if (read !== null && read !== undefined && typeof read === 'object') events = read.events
+    }
+    const last = lastAssistantTextOf(events)
+    if (!last.found || last.text.trim() === '') return
+    const bytes = Buffer.byteLength(last.text, 'utf8')
+    if (bytes <= 0) return
+    markReported({ callerSessionId: parentId, childId, at, bytes, warn })
+  } catch (error) {
+    warn(`capturing the last report of child=${String(childId).slice(0, 8)} failed: ${messageOf(error)}`)
+  }
+}
+
+/**
  * 读父会话「已经收到了什么」。
  *
  * 两类事实，一次扫完：
@@ -2453,7 +2520,10 @@ export function apply(ctx, config) {
         if (typeof parentId !== 'string' || parentId === '') return
         if (typeof childId !== 'string' || childId === '') return
         const stopReason = typeof info?.stopReason === 'string' ? info.stopReason : ''
-        recordReceivable(warn, parentId, childId, stopReason, clock())
+        const at = clock()
+        recordReceivable(warn, parentId, childId, stopReason, at)
+        // 旁路：不 await，失败只 warn；不动上面的结算台账写入。
+        void captureLastReport(ctx, warn, parentId, childId, stopReason, at)
       } catch (error) {
         warn(`handling subagent/end failed: ${messageOf(error)}`)
       }
