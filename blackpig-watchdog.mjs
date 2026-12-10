@@ -111,6 +111,23 @@
  *     时读回，仍按上面同一套差集判据补发。**不靠 `globalThis` 内存**——重启即失
  *     正是要修的根因。
  *
+ *   **C（A 的第二个入口：宿主永远不结算）**——2026-12-10 补的缺陷：
+ *     宿主的结算判据 `settlementState()` 在 `inbox.nextTurn/nextStep` **非空**时
+ *     返回 `'wait'`（`dsh-subagent/lib/index.js:2112-2117`），而
+ *     `observeLocalFailure()` 会在**同一个 turn 的 `turn/end`** 上把 `failureAt`
+ *     清掉（同文件 `:1212-1221`）⇒ 该回合之后活性判据一直 `wait`，
+ *     `finishDisposal()` 永不到达 ⇒ `subagent/end` **永不发出** ⇒ A 的第一入口
+ *     （`subagent/end` 订阅）永远收不到这条账，B 的台账里也没有它，
+ *     `[SETTLE-MISSED]` / `[SETTLE-STUCK]` 全线漏报。
+ *     所以补**第二个应收来源**：直接听子会话的 `session/event`，判据三条都成立才记账：
+ *       ① `event.type === 'turn/end'`；② `event.data.reason.kind !== 'completed'`；
+ *       ③ 该子会话收件箱**仍有没被领取的消息**（`nextStep + nextTurn > 0`）——
+ *          这正是宿主 `wait` 的唯一前提；收件箱空时宿主照常结算，记账只会制造
+ *          10 分钟后才响的 `[SETTLE-STUCK]` 假警报。
+ *     读不到收件箱（服务缺失 / agent 已摘）时**按记账处理**：宁可多报，不能漏报。
+ *     同一个 `childId` 幂等（`recordReceivable()` 的既有语义），与 `subagent/end`
+ *     不会记成两笔；正常结算的工人会由 tick 的 ①「父日志已有 `subagent-settled`」清账。
+ *
  * ── 上下文阈值提醒 ───────────────────────────────────────────────────────────
  *
  * 同一个 tick 里对**本会话派出、仍在跑**的工人查一次上下文占用，`pct >= 65` 就把
@@ -492,6 +509,9 @@ function installCtxHighSnapshot(ctx, agent) {
 // that sweepContext() writes, without faking the host's runtime-context assembly.
 export const __testCtxHighSnapshotText = ctxHighSnapshotText
 export const __testUpdateCtxHigh = updateCtxHigh
+// 2026-12-10：结算对账的两个入口导出给离线回放（与上面两条 `__test*` 同款；生产无调用方）。
+export const __testReconcileParent = reconcileParent
+export const __testHandleChildTurnEnd = handleChildTurnEnd
 
 /** `contextPressure` 投影键（`dsh-token-meter/src/projection.ts` 的 `SessionProjectionMap` 成员）。 */
 const CONTEXT_PRESSURE_KEY = 'contextPressure'
@@ -1356,6 +1376,87 @@ function recordReceivable(warn, parentId, childId, stopReason, at) {
   }
   bag.settleWrites.count += 1
   if (bag.settleWrites.count % SETTLE_SWEEP_EVERY === 0) sweepSettleRecords(warn)
+}
+
+/**
+ * 子会话收件箱里还有没有**没被领取**的消息（`inbox.nextStep + inbox.nextTurn`）。
+ *
+ * 为什么必须查：`turn/end` 以非 completed 结束时**并不必然**卡住宿主 —— 宿主只在
+ * 收件箱非空时才 `wait`（`dsh-subagent/lib/index.js:2112-2117`），空的就照常结算、
+ * 照常发 `subagent/end`。把「收件箱空」也记成应收，会给正常结算的工人留一条
+ * 10 分钟后才响的 `[SETTLE-STUCK]` 假警报。
+ *
+ * 三态（与 `parentWakeability()` 同款口径）：
+ *   `'pending'` —— 读到了，还有没被领取的消息（宿主 `wait` 的那条路）；
+ *   `'empty'`   —— 读到了，收件箱空（宿主会正常结算，不用记账）；
+ *   `'unknown'` —— 读不到（服务缺失 / agent 已不在注册表 / 形状不对）⇒ 调用方**记账**，
+ *                  宁可多报也不漏报（漏报正是这次要修的缺陷）。
+ *
+ * @param ctx - 插件上下文。
+ * @param childId - 子会话 id。
+ * @returns `'pending' | 'empty' | 'unknown'`
+ */
+function inboxPendingOf(ctx, childId) {
+  const resolved = agentById(ctx, childId)
+  if (resolved.ok !== true) return 'unknown'
+  const agent = resolved.agent
+  if (agent === undefined || agent === null) return 'unknown'
+  let inbox
+  try {
+    inbox = agent.inbox
+  } catch {
+    return 'unknown'
+  }
+  if (inbox === null || typeof inbox !== 'object') return 'unknown'
+  let pending = 0
+  for (const key of ['nextStep', 'nextTurn']) {
+    const list = inbox[key]
+    if (!Array.isArray(list)) return 'unknown'
+    pending += list.length
+  }
+  return pending > 0 ? 'pending' : 'empty'
+}
+
+/**
+ * 「应收」的第二个入口：子会话的 `turn/end` 以非 `completed` 结束（文件头 C 节）。
+ *
+ * 只做判定与记账，不碰投递 —— 投递仍由 tick 的 {@link reconcileParent} 统一负责
+ * （谁死了、父能不能唤醒、有没有凭据，全在那一条路径上，不许在这里另开一份）。
+ *
+ * @param ctx - 插件上下文。
+ * @param warn - 一次性的 warn。
+ * @param session - `session/event` 的第一个参数（宿主 Session 对象，带 `header`）。
+ * @param event - `session/event` 的第二个参数。
+ * @param at - 记账时刻（`apply()` 里的 `clock()`；测试注入假时间）。
+ */
+function handleChildTurnEnd(ctx, warn, session, event, at) {
+  if (event === null || typeof event !== 'object') return
+  if (event.type !== 'turn/end') return
+  const kind = typeof event?.data?.reason?.kind === 'string' ? event.data.reason.kind : ''
+  if (kind === '' || kind === 'completed') return
+  // 只认**子会话**：父会话自己的 turn/end 也走这条总线，`parentSession` 为空即排除。
+  let header
+  try {
+    header = session?.header
+  } catch {
+    return
+  }
+  const parentId = typeof header?.parentSession === 'string' ? header.parentSession : ''
+  if (parentId === '') return
+  let childId
+  try {
+    childId = session?.id
+  } catch {
+    return
+  }
+  if (typeof childId !== 'string' || childId === '') return
+  // 宿主卡死的唯一前提：收件箱还有没被领取的消息（见 inboxPendingOf 注释）。
+  if (inboxPendingOf(ctx, childId) === 'empty') return
+  recordReceivable(warn, parentId, childId, kind, at)
+  warn(
+    `turn/end kind=${kind} on child=${childId} with unclaimed inbox messages: `
+      + `recorded a receivable for parent=${parentId} (the host will keep waiting, so subagent/end may never fire)`,
+  )
 }
 
 /**
@@ -2530,6 +2631,24 @@ export function apply(ctx, config) {
     }, { global: true })
   } catch (error) {
     warn(`could not subscribe to subagent/end: ${messageOf(error)}`)
+  }
+
+  // ── 「应收」入口 ②：子会话 turn 以非 completed 结束（文件头 C 节）──
+  // `session/event` 是宿主会话追加事件的唯一发布通道（`dsh-session` 的 `commit()`/
+  // `#appendEvents()` 都只发它）。本行装在**大脑 preset 的作用域**上，不写
+  // `{ global: true }` 会被 scope 过滤挡掉（过滤按 `dsh-scope` 的 `scopeTarget()`
+  // 走，与上面 `subagent/end` 同源）；profile 层才不需要那个选项（`blackpig-worklog.mjs`
+  // 头注释实测过这一点：同一份监听在 profile 层收全量事件，塞进 preset 就残缺）。
+  try {
+    ctx.on('session/event', (session, event) => {
+      try {
+        handleChildTurnEnd(ctx, warn, session, event, clock())
+      } catch (error) {
+        warn(`handling a child turn/end failed: ${messageOf(error)}`)
+      }
+    }, { global: true })
+  } catch (error) {
+    warn(`could not subscribe to session/event: ${messageOf(error)}`)
   }
 
   // ── 证据 ①：模型在生成（start 之后、end 之前）──

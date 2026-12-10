@@ -1600,6 +1600,14 @@ function liveAgentOf(ctx, childSessionId) {
  *   也**不是合格**（不能当成『已验过低于阈值』）；展示时只能写 `ctx unknown`。
  *   所以判断只能是**三态穷举**：`skip` / `percent === undefined` / `typeof percent === 'number'`。
  *
+ * ⚠️ 2026-12-10 补：分子为 0 而 `surfaceTokens > 0` 时**不能报 0%**。
+ *   宿主 `contextPressure` 视图的 `projectedTokens = max(0, pressureTokens + surfaceTokens -
+ *   sampledSurfaceTokens)`（`dsh-token-meter` 的 `contextPressureProjectionDefinition`），
+ *   压缩后 / 尚未回报 usage 时会被钳成 0，而真实 surface 明明还有几万 token
+ *   （实测 `c8c12361` 那一份：pressureTokens=0、surfaceTokens=76565、sampled=76565
+ *   ⇒ 旧算法显示 `0%`）。现在的口径：分子为 0 且有 surface ⇒ 按 surface 算百分比；
+ *   连 surface 都读不到 ⇒ `percent: undefined`（显示 `unknown`）。**绝不显示 0%**。
+ *
  * @param ctx - 插件上下文。
  * @param childSessionId - 候选 worker 的会话 id。
  * @returns {{ skip: boolean, percent?: number, window?: number, reason?: string }}
@@ -1620,10 +1628,20 @@ function contextOccupancyOfSession(ctx, session) {
     if (typeof window !== 'number' || !Number.isFinite(window) || window <= 0) {
       return { skip: true, reason: 'contextWindow missing' }
     }
-    const tokens = typeof pressure.projectedTokens === 'number'
+    // `surfaceTokens`：会话当前 surface 的真实 token 量（视图恒有，缺失/非法按未知处理）。
+    const surfaceTokens = typeof pressure.surfaceTokens === 'number'
+      && Number.isFinite(pressure.surfaceTokens) && pressure.surfaceTokens > 0
+      ? pressure.surfaceTokens
+      : undefined
+    let tokens = typeof pressure.projectedTokens === 'number'
       ? pressure.projectedTokens
       : (typeof pressure.pressureTokens === 'number' ? pressure.pressureTokens : undefined)
     if (tokens === undefined || !Number.isFinite(tokens) || tokens < 0) return { skip: false, window, percent: undefined }
+    if (tokens === 0) {
+      // 0 token 的分子 = 没有可用样本 / 被钳到 0；有 surface 就按 surface 算，没 surface 就报未知。
+      if (surfaceTokens === undefined) return { skip: false, window, percent: undefined }
+      tokens = surfaceTokens
+    }
     return { skip: false, window, percent: Math.min(100, Math.round((tokens / window) * 100)) }
   } catch (error) {
     return { skip: true, reason: error instanceof Error ? error.message : String(error) }
@@ -1642,6 +1660,10 @@ function contextOccupancyOf(ctx, childSessionId) {
   if (session === undefined || session === null) return { skip: true, reason: 'candidate session unavailable' }
   return contextOccupancyOfSession(ctx, session)
 }
+
+// 2026-12-10：上下文占比的唯一算法导出给离线回放（与 `blackpig-watchdog.mjs` 的 `__test*` 同款；
+// 生产无调用方，只为「0% 假读数」这条修复留一个可复跑的判据）。
+export const __testContextOccupancyOfSession = contextOccupancyOfSession
 
 /**
  * 改动 11：`blackpig_query` 报 ctx 的三级优先级的**前两级**。

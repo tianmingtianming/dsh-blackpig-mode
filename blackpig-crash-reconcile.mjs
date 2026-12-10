@@ -18,8 +18,28 @@
  *   B = 父会话日志里 `user/message.source.kind === 'subagent-settled'` 的
  *       `source.senderSessionId` 集合。
  *   C = 当前活注册表里仍存在的子 agent 会话 id（`agents.list()` 的 id 集合）。
- *   差集 = A − B − C，且该子会话**没有闭合的 turn**。
- *   「有闭合 turn 但父日志没结算」属于 watchdog 已覆盖的 SETTLE-MISSED，本模块**不重复报**。
+ *   差集 = A − B − C。子会话**没有闭合的 turn** ⇒ 报（崩溃留下的形态）。
+ *   子会话**有闭合的 turn**：默认不报（闭合 ⇒ 该由 watchdog 的结算对账负责），
+ *   但**闭合不等于结算**——见下节「闭合但最后一轮失败」那条例外。
+ *
+ * ── 闭合但最后一轮失败（2026-12-10 补的第二个漏报面）────────────────────────────
+ * 宿主 `settlementState()` 在 `inbox.nextTurn/nextStep` 非空时返回 `'wait'`
+ * （`dsh-subagent/lib/index.js:2112-2117`），而 `observeLocalFailure()` 会在**同一个
+ * turn 的 `turn/end`** 上清掉 `failureAt`（同文件 `:1212-1221`）⇒ 那一轮之后永远等，
+ * `finishDisposal()` 到不了 ⇒ `subagent/end` 永不发出。
+ * 这种子会话的日志形状**恰好是「已闭合」**：`turn/start` 与 `turn/end` 一对齐全
+ * （`turn/end` 的 `reason.kind` 是 `error` 一类），projcache 的 `openTurnStartSeq`
+ * 为 null、`active` 不存在 —— 于是旧实现的两处「闭合 ⇒ 跳过」把它整个漏掉：
+ *   · 第 2 层缓存判 `'closed'`（原 `:810`）；
+ *   · 第 3 层全量读判 `unclosed <= 0`（原 `:897`）。
+ * 现在的判据（**两处同一条**）：最后一轮 `kind !== 'completed'`
+ * （缓存字段 `subagentTiming.val.lastTurnCompleted === false`；全量读取最后一条
+ * `turn/end` 的 `data.reason.kind`）**且**父日志无该 child 的 `subagent-settled`
+ * （第 1 层 A−B 已保证）**且** watchdog 的应收台账
+ * （`$DSH_HOME/blackpig-settle-ledger/<sha256(parent)[0:16]>.json` 的 `items[].childId`）
+ * **没有**这个 childId ⇒ 仍要报。台账里已有 ⇒ watchdog 已在管这件事，本模块不重复报。
+ * 为什么用 `lastTurnCompleted === false` 而不是「只要不是 completed」：该字段缺省
+ * （undefined）意味着这缓存里根本没有过闭合回合的样本，不能当成「失败」。
  *
  * ── 判定架构（三层，2026-12-04 改）─────────────────────────────────────────────
  * 旧实现是「每个候选都全量 `readFileSync` + 逐帧解压」，96 个候选 / 32.7 MB 子日志实测 1614 ms
@@ -34,7 +54,8 @@
  *     两个字段直接回答「有没有未闭合回合」：
  *       · `record.rows.turnBoundary.val.openTurnStartSeq` —— 非 null = 回合开了没关；
  *       · `record.rows.subagentTiming.val.active`      —— 存在   = 还在跑。
- *     两者都空 / 不存在 ⇒ 判「已闭合」，计入「不应报」并直接跳过（**不读日志**）。
+ *     两者都空 / 不存在 ⇒ 判「已闭合」。闭合的**先看 `lastTurnCompleted`**：
+ *     是 `false` 且台账无记录 ⇒ 报（见上一节）；否则计入「不应报」并跳过（**不读日志**）。
  *     任一非空 ⇒ 判「疑似未闭合」，交给第 3 层确认。
  *     文件不存在 / JSON 解析失败 / 投影行缺失 ⇒ 记一条 warn 并**回退第 3 层全量读**。
  *     路径由 `DSH_HOME` 或 `os.homedir()` 拼，绝不硬编码用户名（否则离线 HOME 跑不了）。
@@ -326,6 +347,47 @@ function writeNotified(parentId, ids) {
 }
 
 /**
+ * watchdog 的「应收」台账目录（**只读，本模块绝不写**）。
+ * 与 `blackpig-watchdog.mjs` 的 `settleDir()` 同一份约定：env
+ * `DSH_BLACKPIG_SETTLE_LEDGER_DIR` 覆盖优先，否则 `$DSH_HOME/blackpig-settle-ledger`。
+ */
+export const SETTLE_LEDGER_DIR_ENV = 'DSH_BLACKPIG_SETTLE_LEDGER_DIR'
+
+/** watchdog 的台账目录名（与 `blackpig-watchdog.mjs` 的 `SETTLE_DIR_NAME` 同值）。 */
+export const SETTLE_LEDGER_DIR_NAME = 'blackpig-settle-ledger'
+
+function settleLedgerDir() {
+  try {
+    const override = process.env?.[SETTLE_LEDGER_DIR_ENV]
+    if (typeof override === 'string' && override.trim() !== '') return path.resolve(override.trim())
+  } catch { /* ignore */ }
+  const home = dshHome()
+  return home === undefined ? undefined : path.join(home, SETTLE_LEDGER_DIR_NAME)
+}
+
+/**
+ * watchdog 的应收台账里**是否已经有这个 childId**（跨模块只读）。
+ *
+ * 用途：闭合 turn 的两处跳过（缓存层 / 全量层）都改成「最后一轮失败也要报」之后，
+ * 必须排除「watchdog 已经替它对过账」的情形，否则同一件事报两条。
+ * 读法照抄 watchdog 的 `settleRecordPath()`：文件名 = `sha256(parentId)` 前 16 位 + `.json`，
+ * 内容 `{ parentId, items: [{ childId, ... }] }`。任何读失败都返回 false
+ * （= 台账里没有 ⇒ 按「要报」处理，宁可多报一次也不漏）。
+ */
+export function settleLedgerHasChild(parentId, childId, opts = {}) {
+  if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return false
+  const dir = typeof opts.dir === 'string' && opts.dir !== '' ? opts.dir : settleLedgerDir()
+  if (dir === undefined) return false
+  const hash = createHash('sha256').update(parentId, 'utf8').digest('hex').slice(0, 16)
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, `${hash}.json`), 'utf8'))
+    if (typeof parsed?.parentId === 'string' && parsed.parentId !== parentId) return false
+    const items = Array.isArray(parsed?.items) ? parsed.items : []
+    return items.some((item) => item?.childId === childId)
+  } catch { return false }
+}
+
+/**
  * A 集：durable 子会话目录。
  * 优先 `sessionQuery.observeSession(parentId)` 的 `subagentCatalog` 投影；
  * 退路：直接读父会话日志里 `subagent/catalog` 事件的 `data.childId`
@@ -427,11 +489,11 @@ function liveAgentIds(ctx) {
  *
  * @param {string} childId
  * @param {{dir?:string, readFile?:typeof fs.readFileSync}} [opts] 测试钩子（生产不传）
- * @returns {{state:'closed'|'open'|'unknown', openTurnStartSeq:number|null, active:boolean, bytes:number, reason?:string, file?:string}}
+ * @returns {{state:'closed'|'open'|'unknown', openTurnStartSeq:number|null, active:boolean, lastTurnCompleted:boolean|undefined, bytes:number, reason?:string, file?:string}}
  */
 export function projCacheFactsOf(childId, opts = {}) {
   const dir = typeof opts.dir === 'string' && opts.dir !== '' ? opts.dir : projCacheDir()
-  const result = { state: 'unknown', openTurnStartSeq: null, active: false, bytes: 0 }
+  const result = { state: 'unknown', openTurnStartSeq: null, active: false, lastTurnCompleted: undefined, bytes: 0 }
   if (dir === undefined) return { ...result, reason: 'no-home' }
   if (typeof childId !== 'string' || childId === '') return { ...result, reason: 'no-child-id' }
   const file = path.join(dir, childId + '.json')
@@ -465,10 +527,17 @@ export function projCacheFactsOf(childId, opts = {}) {
   const activeRaw = timingRow.val.active
   const active = activeRaw !== undefined && activeRaw !== null
   const open = openTurnStartSeq !== undefined && openTurnStartSeq !== null
+  // `lastTurnCompleted`：宿主 `subagentTiming` 投影在每一条 `turn/end` 上写的一次性事实
+  // （`0` = 最后一轮 kind≠completed）。**缺省 ≠ false**：没有过闭合回合的样本时它是
+  // undefined，调用方必须按「不能判失败」处理（见文件头「闭合但最后一轮失败」）。
+  const lastTurnCompleted = typeof timingRow.val.lastTurnCompleted === 'boolean'
+    ? timingRow.val.lastTurnCompleted
+    : undefined
   return {
     state: open || active ? 'open' : 'closed',
     openTurnStartSeq: open ? openTurnStartSeq : null,
     active,
+    lastTurnCompleted,
     bytes: result.bytes,
     file,
   }
@@ -679,7 +748,9 @@ function readRawSessionEvents(childId, limits = {}) {
 
 /** 全量兜底路径的 turn 统计（`turn/start` 数 > `turn/end` 数 = 未闭合）。 */
 async function turnStateOf(ctx, childId, limits = {}) {
-  const result = { unclosed: 0, lastEventAt: null, unknown: true, bytes: 0, skipped: null }
+  // `lastTurnKind`：最后一条 `turn/end` 的 `data.reason.kind`（没闭合回合时为 undefined）。
+  // 闭合但有失败 round 的判定要用它（见文件头「闭合但最后一轮失败」），两处读法都填。
+  const result = { unclosed: 0, lastEventAt: null, lastTurnKind: undefined, unknown: true, bytes: 0, skipped: null }
   // ① 原始磁盘日志（不被冷读的合成闭包污染）。
   const raw = readRawSessionEvents(childId, limits)
   if (raw !== undefined && raw !== null && raw.skipped !== undefined) {
@@ -690,15 +761,20 @@ async function turnStateOf(ctx, childId, limits = {}) {
   }
   if (raw !== undefined && Array.isArray(raw.events)) {
     result.bytes = Number.isFinite(raw.bytes) ? raw.bytes : 0
-    let starts = 0, ends = 0, lastAt = null
+    let starts = 0, ends = 0, lastAt = null, lastKind
     for (const event of raw.events) {
       if (event?.type === 'turn/start') starts += 1
-      else if (event?.type === 'turn/end') ends += 1
+      else if (event?.type === 'turn/end') {
+        ends += 1
+        const kind = event?.data?.reason?.kind
+        if (typeof kind === 'string' && kind !== '') lastKind = kind
+      }
       const at = event?.time ?? event?.data?.at ?? event?.at
       if (typeof at === 'number' && Number.isFinite(at)) lastAt = new Date(at).toISOString()
     }
     result.unclosed = Math.max(0, starts - ends)
     result.lastEventAt = lastAt
+    result.lastTurnKind = lastKind
     result.unknown = false
     return result
   }
@@ -712,15 +788,21 @@ async function turnStateOf(ctx, childId, limits = {}) {
     let starts = 0
     let ends = 0
     let lastAt = null
+    let lastKind
     for (const event of events) {
       if (event?.type === 'turn/start') starts += 1
-      else if (event?.type === 'turn/end') ends += 1
+      else if (event?.type === 'turn/end') {
+        ends += 1
+        const kind = event?.data?.reason?.kind
+        if (typeof kind === 'string' && kind !== '') lastKind = kind
+      }
       const at = event?.data?.at ?? event?.at ?? event?.data?.timestamp
       if (typeof at === 'number' && Number.isFinite(at)) lastAt = new Date(at).toISOString()
       else if (typeof at === 'string' && at !== '') lastAt = at
     }
     result.unclosed = Math.max(0, starts - ends)
     result.lastEventAt = lastAt
+    result.lastTurnKind = lastKind
     result.unknown = false
     return result
   } catch { return result }
@@ -742,7 +824,8 @@ function noticeMessage(text, messageId) {
  * 执行一次差集扫描 + 补通知。导出供离线探针直接驱动（端到端验证用）。
  *
  * 三层分工见文件头。循环里的顺序就是优先级：
- *   读缓存（不限次）→ 已闭合就跳过 → 疑似未闭合做 64 KB 尾部确认（只受单文件 8 MB 限）
+ *   读缓存（不限次）→ 已闭合的看 `lastTurnCompleted`（`false` 且台账无记录 ⇒ 报；
+ *   否则跳过）→ 疑似未闭合做 64 KB 尾部确认（只受单文件 8 MB 限）
  *   → 缓存不可用才走全量兜底（受三项旧上限）。
  *
  * @param {object} [opts] 生产不传；下列键只给离线验证用（与旧 maxChildren/maxBytes/maxMs 同源）
@@ -787,7 +870,8 @@ export async function scanOnce(ctx, agent, opts = {}) {
   // ── 分层计数：每个候选最终落在哪一层，是「快不快、准不准」的唯一直接判据 ──
   const stats = {
     candidates: 0,     // 差集 A−B−C−notified，第 1 层剩下多少
-    cacheClosed: 0,    // 第 2 层：两字段都空 ⇒ 已闭合，「不应报」，没读日志
+    cacheClosed: 0,    // 第 2 层：两字段都空且最后一轮正常 ⇒ 已闭合，「不应报」，没读日志
+    cacheClosedFailed: 0, // 第 2 层：闭合但最后一轮 kind≠completed 且台账无记录 ⇒ 报
     cacheOpen: 0,      // 第 2 层：疑似未闭合，交第 3 层确认
     cacheUnknown: 0,   // 第 2 层：缓存缺失/坏 ⇒ 回退全量
     tailConfirmed: 0,  // 第 3 层：尾部确认未闭合（真阳性）
@@ -795,19 +879,35 @@ export async function scanOnce(ctx, agent, opts = {}) {
     tailSkipped: 0,    // 第 3 层：单文件超大，未做尾部确认，采信缓存
     tailUnknown: 0,    // 第 3 层：尾部读不可信 ⇒ 回退全量
     fullRead: 0,       // 第 3 层：真的走了全量兜底
+    fullClosedFailed: 0, // 全量层：闭合但最后一轮 kind≠completed 且台账无记录 ⇒ 报
     fullUnknown: 0,    // 全量兜底也没读出来（宁可漏报）
   }
 
   // ── 第 1 层：候选集，并按缓存把候选分成「不必读日志 / 需确认 / 需兜底」──
   const needConfirm = []
   const needFull = []
+  // 报出清单在第 1 层就可能追加（闭合但最后一轮失败），所以声明提到循环之前。
+  const unclosed = []
   for (const row of catalog) {
     if (settled.has(row.id)) continue
     if (live.has(row.id)) continue
     if (notified.has(row.id)) continue
     stats.candidates += 1
     const facts = projCacheFactsOf(row.id, { dir: debug.projCacheDir })
-    if (facts.state === 'closed') { stats.cacheClosed += 1; continue }
+    if (facts.state === 'closed') {
+      // 闭合 ≠ 结算：最后一轮 kind≠completed 且 watchdog 台账没有它 ⇒ 仍要报
+      // （宿主 settlementState 的 wait 死锁，见文件头「闭合但最后一轮失败」）。
+      if (facts.lastTurnCompleted === false && !settleLedgerHasChild(parentId, row.id)) {
+        stats.cacheClosedFailed += 1
+        unclosed.push({
+          id: row.id, label: row.label, unclosedTurns: 0, turnKind: 'not-completed',
+          lastEventAt: null, via: 'cache-closed-failed-turn',
+        })
+        continue
+      }
+      stats.cacheClosed += 1
+      continue
+    }
     if (facts.state === 'open') { stats.cacheOpen += 1; needConfirm.push({ row, facts }); continue }
     stats.cacheUnknown += 1
     // 缓存不可用（文件没有 / JSON 坏 / 投影行缺失）：必须留痕，否则「主路径悄悄退化成
@@ -836,7 +936,6 @@ export async function scanOnce(ctx, agent, opts = {}) {
     fullReadList = []
   }
 
-  const unclosed = []
   let totalBytes = 0
 
   // ── 第 3 层之 A：阳性确认（只读 64 KB 尾部，只受单文件 8 MB 限）──
@@ -894,7 +993,20 @@ export async function scanOnce(ctx, agent, opts = {}) {
       continue
     }
     if (turn.unknown) { stats.fullUnknown += 1; continue }
-    if (turn.unclosed <= 0) continue // 有闭合 turn ⇒ watchdog SETTLE-MISSED，不重复报
+    if (turn.unclosed <= 0) {
+      // 闭合的最后一轮若是失败的（kind≠completed），宿主同样可能永远不结算
+      // （同一个 wait 死锁）。判据与第 2 层逐字同源：最后一轮 kind≠completed +
+      // 父日志无 subagent-settled（A−B 保证）+ watchdog 台账无记录。
+      if (typeof turn.lastTurnKind === 'string' && turn.lastTurnKind !== 'completed'
+        && !settleLedgerHasChild(parentId, item.row.id)) {
+        stats.fullClosedFailed += 1
+        unclosed.push({
+          id: item.row.id, label: item.row.label, unclosedTurns: 0, turnKind: turn.lastTurnKind,
+          lastEventAt: turn.lastEventAt ?? null, via: 'full-read-closed-failed-turn',
+        })
+      }
+      continue // 闭合且正常 ⇒ watchdog SETTLE-MISSED 负责，不重复报
+    }
     unclosed.push({ id: item.row.id, label: item.row.label, unclosedTurns: turn.unclosed,
       lastEventAt: turn.lastEventAt, via: 'full-read' })
   }
@@ -908,7 +1020,12 @@ export async function scanOnce(ctx, agent, opts = {}) {
   for (const item of unclosed) {
     if (diff.length >= MAX_LISTED) break
     const label = item.label ?? id8(item.id)
-    const line = `- ${id8(item.id)} label=${label} lastEvent=${item.lastEventAt ?? 'unknown'} unclosedTurns=${item.unclosedTurns}`
+    // 两种形态分别写清楚：`unclosedTurns>0` = 回合开了没关（崩溃痕迹）；
+    // `unclosedTurns=0` = 回合闭合但最后一轮失败（宿主 wait 死锁，见文件头）。
+    const turnText = item.unclosedTurns > 0
+      ? `unclosedTurns=${item.unclosedTurns}`
+      : `closedTurn=${item.turnKind ?? 'not-completed'} (last turn ended without settlement)`
+    const line = `- ${id8(item.id)} label=${label} lastEvent=${item.lastEventAt ?? 'unknown'} ${turnText}`
     if ([...lines.join('\n'), line].join('\n').length > NOTICE_MAX_CHARS) break
     lines.push(line)
     diff.push(item.id)
@@ -922,7 +1039,7 @@ export async function scanOnce(ctx, agent, opts = {}) {
     return result
   }
 
-  const text = `${NOTICE_MARKER} DSH 崩溃/被杀后检测到 ${diff.length} 个子代理未结算且日志有未闭合 turn：\n${lines.join('\n')}\n请复查并决定重派 / 放弃。`
+  const text = `${NOTICE_MARKER} DSH 崩溃/被杀后检测到 ${diff.length} 个子代理未结算（父日志无 subagent-settled、watchdog 台账无记录），且日志显示回合未闭合或最后一轮失败：\n${lines.join('\n')}\n请复查并决定重派 / 放弃。`
   let delivered = false
   try {
     if (typeof agent.followup === 'function') {
