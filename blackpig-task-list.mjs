@@ -129,7 +129,7 @@ export function taskListReceiptLines(value) {
       // 2026-12-11（C3）：用量行跟在条目下面 —— 数字与括号注解必须同一行，取不到就整行不出现。
       const metricLines = missionMetricsLines(entry, workerState.settled, Date.now())
       return [
-        `${line} worker ${id8} ${reported ? '已报告' : '报告未到'}`,
+        `${line} worker ${id8} ${reported ? 'reported' : 'no report yet'}`,
         ...metricLines.map((m) => '  ' + m),
       ].join('\n')
     }).join('\n'))
@@ -359,14 +359,14 @@ export function validateUpdates(raw) {
       return {
         ok: false,
         reason: 'checking-needs-worker',
-        message: '标进行中必须带派活回执里的 childSessionId，且该 id 必须在本会话派活台账里；没有 worker 的这一条等于没派活。',
+        message: 'marking a task in progress requires a childSessionId from a dispatch receipt, and that id must be in this conversation\'s dispatch ledger; without a worker the entry is not a dispatch.',
       }
     }
     if (entry.status === 'answered' && note === '') {
       return {
         ok: false,
         reason: 'answered-needs-basis',
-        message: '标完成必须给一句依据（哪个 worker / 哪个文件哪行 / 哪条命令输出）。',
+        message: 'marking a task answered requires a basis (which worker / which file and line / which command output).',
       }
     }
     updates.push({
@@ -708,11 +708,11 @@ export function applyUpdates(sessionId, updates, turn) {
     if (entry?.status === 'checking' && childSessionId === '') {
       return refuse(
         'checking-needs-worker',
-        '标进行中必须带派活回执里的 childSessionId，且该 id 必须在本会话派活台账里；没有 worker 的这一条等于没派活。',
+        'marking a task in progress requires a childSessionId from a dispatch receipt, and that id must be in this conversation\'s dispatch ledger; without a worker the entry is not a dispatch.',
       )
     }
     if (entry?.status === 'answered' && (typeof entry?.note !== 'string' || entry.note.trim() === '')) {
-      return refuse('answered-needs-basis', '标完成必须给一句依据（哪个 worker / 哪个文件哪行 / 哪条命令输出）。')
+      return refuse('answered-needs-basis', 'marking a task answered requires a basis (which worker / which file and line / which command output).')
     }
   }
   const workerIds = [...new Set(updates
@@ -729,7 +729,7 @@ export function applyUpdates(sessionId, updates, turn) {
     if (ledger === undefined || ledger.readable !== true) {
       return refuse(
         'checking-needs-worker',
-        '本会话派活台账不存在或不可读，无法核对 childSessionId，已按 fail-closed 拒绝（checking-needs-worker）。',
+        'this conversation\'s dispatch ledger is missing or unreadable, so the childSessionId cannot be verified; refused fail-closed (checking-needs-worker).',
       )
     }
     ledgerItems = new Map(
@@ -741,7 +741,7 @@ export function applyUpdates(sessionId, updates, turn) {
     if (missing.length > 0) {
       return refuse(
         'checking-needs-worker',
-        `childSessionId ${missing.join(', ')} 不在本会话派活台账里，等于没有真实 worker（checking-needs-worker）。`,
+        `childSessionId ${missing.join(', ')} is not in this conversation's dispatch ledger, i.e. no real worker (checking-needs-worker).`,
       )
     }
   }

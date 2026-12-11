@@ -788,7 +788,7 @@ export function apply(ctx, config) {
           return {
             ok: false,
             refused: true,
-            reason: `${refusal.code}: ${refusal.message} 修法：${refusal.nextAction}`,
+            reason: `${refusal.code}: ${refusal.message} fix: ${refusal.nextAction}`,
             interruptRequested: false,
             interruptVerified: false,
             targetState: target.state,

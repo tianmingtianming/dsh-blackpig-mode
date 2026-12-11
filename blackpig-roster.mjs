@@ -1211,13 +1211,13 @@ export function briefRefusal(missing) {
   return {
     code: 'brief-not-structured',
     message:
-      `你的 brief 缺 ${list}。worker 看不到本对话，补三行：` +
-      '`TASK:` 干什么 / `INPUT:` 读哪些文件（绝对路径）/ ' +
-      '`OUT:` 要什么回来（写明「回 RESULT / EVIDENCE / FILES，EVIDENCE 给 path:line 或字节数」）。',
+      `your brief is missing ${list}. The worker cannot see this conversation; add three lines:` +
+      '`TASK:` what to do / `INPUT:` which files to read (absolute paths) / ' +
+      '`OUT:` what to return (state RESULT / EVIDENCE / FILES; EVIDENCE with path:line or byte counts).',
     nextAction:
-      `把缺的 ${list} 段补进原 brief（一行一段），然后原样重发这次调用：` +
-      '`TASK: <这件活要干什么>` / `INPUT: <要读的文件绝对路径，一行一个>` / ' +
-      '`OUT: 回 RESULT / EVIDENCE / FILES，EVIDENCE 给 path:line 或字节数`。',
+      `add the missing ${list} section(s) to the same brief (one per line), then resend this exact call:` +
+      '`TASK: <what this job must do>` / `INPUT: <absolute file paths to read, one per line>` / ' +
+      '`OUT: return RESULT / EVIDENCE / FILES; EVIDENCE with path:line or byte counts`.',
   }
 }
 
@@ -2429,9 +2429,9 @@ function duplicateTaskMessage(claim, slug, now) {
   const at = typeof claim?.at === 'number' ? claim.at : now
   const seconds = Math.round(Math.max(0, now - at) / 100) / 10
   return (
-    `\`task=${slug}\` 已由 worker ${id.slice(0, 8)} 在做（${seconds}s）。` +
-    `要补充要求就 \`blackpig_send_to_subagent(agent_id=${id})\`；` +
-    '确实要另起一件不同的活，就换一个 task 标签。'
+    `\`task=${slug}\` is already running on worker ${id.slice(0, 8)} (${seconds}s).` +
+    `to add requirements use \`blackpig_send_to_subagent(agent_id=${id})\`;` +
+    'for a genuinely different job, use a different task label.'
   )
 }
 
@@ -2908,17 +2908,17 @@ export function apply(ctx, config) {
           return {
             ok: true,
             message:
-              `任务台账里没有 \`${closeSlug}\` 这条未闭合记录（可能已被重派接手，或已经关过）。` +
-              ' `dispatched: false` —— 没有派任何 worker。',
+              `the task ledger has no unclosed entry \`${closeSlug}\` (it may have been re-dispatched or already closed).` +
+              ' `dispatched: false` - no worker was dispatched.',
             evidence: { broken: null, presetId: null, childSessionId: null, level: null },
           }
         }
         return {
           ok: true,
           message:
-            `已关闭 ${closeSlug}（closedBy=explicit）。` +
-            ` 它不再出现在未闭合清单里。\`dispatched: false\` —— 没有派任何 worker。` +
-            (removed.childId === '' ? '' : ` 原 worker ${removed.childId} 不受影响：它若还在跑，你可以继续用 \`blackpig_send_to_subagent\` 追问。`),
+            `closed ${closeSlug} (closedBy=explicit).` +
+            ` it no longer appears in the unclosed list. \`dispatched: false\` - no worker was dispatched.` +
+            (removed.childId === '' ? '' : ` the original worker ${removed.childId} is unaffected: if it is still running you can follow up with \`blackpig_send_to_subagent\`.`),
           evidence: { broken: null, presetId: null, childSessionId: null, level: null },
         }
       }
@@ -2982,10 +2982,10 @@ export function apply(ctx, config) {
     if (inputPaths.length === 0 && hasInputSectionWithContent(prompt)) {
       return failure(
         'input-paths-unparseable',
-        'INPUT 段存在但一条合法绝对路径都解析不到，请把路径一行一个写成绝对路径；worker 看不到本对话。',
+        'the INPUT section exists but no valid absolute path could be parsed; put one absolute path per line - the worker cannot see this conversation.',
         {
           stop: false,
-          nextAction: '把要读的文件路径一行一个写进 INPUT 段，用绝对路径（Windows 如 C:\\dir\\file.md，POSIX 如 /dir/file.md），然后原样重发这次调用。',
+          nextAction: 'write the file paths into the INPUT section, one absolute path per line (Windows: C:\\dir\\file.md; POSIX: /dir/file.md), then resend this exact call.',
           degraded: ['input-paths-unparseable'],
         },
       )
@@ -2998,13 +2998,13 @@ export function apply(ctx, config) {
     if (taskSlug === '') {
       return failure(
         'task-invalid',
-        `\`task\` 必须是可用标签（收到 ${JSON.stringify(args?.task ?? null)}，归一化后为空）。` +
-          `规则：小写、空格换成 \`-\`、只留 [a-z0-9._-]、最多 ${TASK_SLUG_MAX} 字符，` +
-          '例如 `fix-parser` / `batch2.brief-check`。同一件事每次都用同一个标签。',
+        `\`task\` must be a usable label (received ${JSON.stringify(args?.task ?? null)}, empty after normalization).` +
+          `rules: lowercase, spaces become \`-\`, only [a-z0-9._-], at most ${TASK_SLUG_MAX} characters,` +
+          'e.g. `fix-parser` / `batch2.brief-check`. One label per job, every time.',
         {
           stop: false,
           presetId,
-          nextAction: '给这次派活起一个稳定标签（只含 a-z 0-9 . _ -，≤64 字符，例如 `fix-parser`），填进 `task` 后原样重发。',
+          nextAction: 'give this dispatch a stable label (a-z 0-9 . _ - only, <=64 chars, e.g. `fix-parser`), fill it into `task`, then resend.',
           degraded: ['task-invalid'],
         },
       )
@@ -3075,7 +3075,7 @@ export function apply(ctx, config) {
         const STRONG_KINDS = new Set(['read', 'shell-read', 'search'])
         const lines = related.map((item) => {
           const hitText = item.hits
-            .map((hit) => `${hit.path} [${STRONG_KINDS.has(hit.kind) ? hit.kind : hit.kind + '(产出过此文件，未必读过原文)'}]`)
+            .map((hit) => `${hit.path} [${STRONG_KINDS.has(hit.kind) ? hit.kind : hit.kind + ' (produced this file, may not have read it)'}]`)
             .join(', ')
           return `  - ${id8Of(item.id)}: ${hitText}${item.expired ? ' (path history expired)' : ''}`
         })
@@ -3083,10 +3083,10 @@ export function apply(ctx, config) {
         const weakOnlyCount = related.length - strongCount
         return failure(
           'reusable-worker-exists',
-          `共 ${reusable.length} 个可续 worker，其中 ${related.length} 个碰过 INPUT 路径` +
-            `（其中 ${strongCount} 个读过/找过，${weakOnlyCount} 个仅写过此文件）。` +
-            '碰过 INPUT 路径的候选（id8 + 命中路径 + 种类）：\n' + lines.join('\n') + '\n' +
-            '若都不合适，传 `fresh: true` 新开；要确认哪个 worker 干过这件事用 `blackpig_query({near:"<path>"})`。',
+          `${reusable.length} reusable worker(s) exist, ${related.length} of which touched this brief's INPUT` +
+            ` (${strongCount} read/searched it, ${weakOnlyCount} only wrote it).` +
+            '\ncandidates that touched the INPUT path (id8 + hit path + kind):\n' + lines.join('\n') + '\n' +
+            'if none fit, pass `fresh: true`; to check which worker did this job use `blackpig_query({near:"<path>"})`.',
           { stop: true, degraded: ['reuse-choice-required'] },
         )
       }
@@ -3113,8 +3113,8 @@ export function apply(ctx, config) {
       // 让大脑知道「这些 worker 搜过该目录、但没搜到文件本身」，而不是当成碰过该文件。
       dirSearchHint = dirSearchedOnly.length === 0
         ? null
-        : `另有 ${dirSearchedOnly.length} 个可续 worker 只在目录级 search 里出现过该 INPUT 的上级目录` +
-          `（如 ${dirSearchedOnly[0].dirSearched[0]}），不算碰过该文件；若怀疑它其实找过，用 blackpig_query({near:"<path>"}) 复核。`
+        : `${dirSearchedOnly.length} more reusable worker(s) only saw a parent directory of this INPUT in a directory-level search` +
+          ` (e.g. ${dirSearchedOnly[0].dirSearched[0]}); the file itself does not count. If you suspect it did search it, re-check with blackpig_query({near:"<path>"}).`
 
       // ── 2026-12-11（离线 reusegate）：`fresh: true` + 确有 worker 碰过 INPUT 时的软提示 ──
       // 为什么英文：回执与宿主其它工具输出都是英文，中英混排会让大脑分不清哪句是系统话。
@@ -3194,15 +3194,15 @@ export function apply(ctx, config) {
             const workerModeLabel = shortCode(workerMode)
             return failure(
               'reuse-mode-mismatch',
-              `worker ${resolved.id} 的模式是 ${workerModeLabel}，你传的是 ${requestedModeLabel}。` +
-                '`blackpig_send_to_subagent` 不能改模式：要么 reuseId 指向 ' +
-                `${workerModeLabel} 的 worker，要么 \`fresh:true\` 新开一个 ${requestedModeLabel}。`,
+              `worker ${resolved.id} is ${workerModeLabel}; you passed ${requestedModeLabel}.` +
+                '`blackpig_send_to_subagent` cannot change mode: either point reuseId at ' +
+                `a ${workerModeLabel} worker, or start a new ${requestedModeLabel} with \`fresh:true\`.`,
               {
                 stop: false,
                 presetId: presetIdRaw,
                 nextAction:
-                  `二选一：① 把 reuseId 指向 ${workerModeLabel} 模式的 worker；` +
-                  `② 传 \`fresh: true\` 新开一个 ${requestedModeLabel} 的 worker（不要同时传 reuseId）。`,
+                  `pick one: (1) point reuseId at a ${workerModeLabel} worker;` +
+                  `(2) pass \`fresh: true\` to start a new ${requestedModeLabel} worker (do not also pass reuseId).`,
                 degraded: ['reuse-mode-mismatch'],
               },
             )
@@ -3258,17 +3258,17 @@ export function apply(ctx, config) {
             : '(none)'
           return failure(
             'reuse-provider-unavailable',
-            `worker ${resolved.id} 冻结的 provider "${providerLabel}" / model "${modelLabel}" ` +
-              '在当前宿主里没有注册 adapter（当前注册的 provider：' +
+            `the provider "${providerLabel}" / model "${modelLabel}" frozen on worker ${resolved.id} ` +
+              'has no registered adapter in this host (currently registered providers: ' +
               registered +
-              '）。冷恢复会用它，因此这一轮必定以 `NO_ADAPTER` 结束；**一条消息都没发**，' +
-              'worker 也没被唤醒。' +
-              '改派建议：**传 `fresh: true` 新开一个 worker**（新 worker 会继承你此刻的 provider）；' +
-              '若确实想沿用这个 worker 的上下文，先让它换到当前可用的 provider（在它自己的会话里重选模型），再复用。',
+              '). Cold-resume would use it, so this turn would end in `NO_ADAPTER`; **no message was sent** and ' +
+              'the worker was not woken.' +
+              'suggested action: **pass `fresh: true` to start a new worker** (it inherits your current provider);' +
+              "to keep this worker's context, first switch it to a currently available provider (reselect the model in its own session), then reuse it.",
             {
               stop: false,
               presetId,
-              nextAction: '传 `fresh: true` 重派（不要同时传 `reuseId`）；或在原 worker 会话里重选一个当前注册的 provider 后再 `reuseId` 复用。',
+              nextAction: 'pass `fresh: true` to dispatch again (do not also pass `reuseId`); or reselect a currently registered provider in the original worker\'s session, then reuse it with `reuseId`.',
               degraded: ['reuse-provider-unavailable'],
             },
           )
@@ -3330,14 +3330,14 @@ export function apply(ctx, config) {
             const messageLabel = typeof end.message === 'string' && end.message !== '' ? end.message : '(no message)'
             return failure(
               'reuse-turn-failed',
-              `目标 worker ${resolved.id} 在 ${watched.waitedMs} 毫秒内结束且报错：` +
+              `target worker ${resolved.id} ended with an error within ${watched.waitedMs} ms: ` +
                 `${codeLabel} ${messageLabel}；` +
-                `messageId=${sent.messageId} 只证明消息进了收件箱，不证明这一轮跑起来了。` +
-                '建议改用 `fresh: true`（或先修好该 provider 的额度 / 凭据）再派。',
+                `messageId=${sent.messageId} only proves the message reached the inbox, not that a turn ran.` +
+                "use `fresh: true` instead (or fix that provider's quota / credentials) and dispatch again.",
               {
                 stop: false,
                 presetId,
-                nextAction: '传 `fresh: true` 重派；或先修好该 provider 的凭据 / 额度，再 `reuseId` 复用它。',
+                nextAction: 'pass `fresh: true` to dispatch again; or fix that provider\'s credentials / quota first, then reuse it with `reuseId`.',
                 degraded: ['reuse-turn-errored'],
               },
             )
@@ -3393,7 +3393,7 @@ export function apply(ctx, config) {
               `The brief was delivered to its next turn; messageId=${sent.messageId}. ` +
               'Continue with `blackpig_send_to_subagent` using this childSessionId.' +
               // 软提示：复用的 worker 不在 INPUT 路径相关集合里 —— 不硬拒，只提醒。
-              (reusePathUnrelated ? ' 注意：这个 worker 的 worklog 未碰过本次 INPUT 路径（reuse-path-unrelated）。' : '') +
+              (reusePathUnrelated ? ' note: this worker\'s worklog has not touched this brief\'s INPUT (reuse-path-unrelated).' : '') +
               reuseCtxLine,
             evidence: { broken: null, presetId, childSessionId: resolved.id, level: 'resumed' },
             ...(reusePathUnrelated ? { degraded: ['reuse-path-unrelated'] } : {}),
@@ -3483,8 +3483,8 @@ export function apply(ctx, config) {
             stop: false,
             presetId,
             nextAction:
-              `要给同一个工人补要求就用 \`blackpig_send_to_subagent(agent_id=${existing.childSessionId})\`；` +
-              '确实要另起一件不同的活，就换一个 `task` 标签。',
+              `to add requirements to the same worker use \`blackpig_send_to_subagent(agent_id=${existing.childSessionId})\`;` +
+              'for a genuinely different job, use a different `task` label.',
             degraded: ['dispatch-deduped'],
           })
         }
@@ -3847,10 +3847,10 @@ export function apply(ctx, config) {
           task: {
             type: 'string',
             description:
-              '这件事的唯一标签：同一件事用同一个标签（派过一次就别换写法），换一件事才换标签。' +
-              '小写字母/数字/点/下划线/连字符，不超过 64 字符，例如 `fix-parser`。同一标签在同一个调用方下只允许一个活着的工人。' +
-              '关掉一条未闭合记录：写成 `<slug> CLOSE`（例：`t-fix-parser CLOSE`）—— 该调用不派活，' +
-              '也不需要 `preset` / 结构化 brief；或在 brief 里写一行 `task: <slug> CLOSE`。',
+              'the job\'s unique label: one label per job (do not rename after dispatching); a different job needs a different label.' +
+              'lowercase letters/digits/dot/underscore/hyphen, at most 64 chars, e.g. `fix-parser`. One live worker per label per caller.' +
+              'close an unclosed entry: write `<slug> CLOSE` (e.g. `t-fix-parser CLOSE`) - this call dispatches nothing,' +
+              'and needs no `preset` / structured brief; or put one line `task: <slug> CLOSE` in the brief.',
           },
           // 2026-12-01：删除 blackpig_subagent_preset 的 list 兼容参数；模式名册唯一入口是 blackpig_query({})。
           reuseId: {

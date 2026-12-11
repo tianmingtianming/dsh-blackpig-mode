@@ -515,9 +515,9 @@ function staleRetryDue(record) {
 /** `[STALE-GUARD-OFF]` 文案（固定模板，≤220 字符；不含时间戳/随机量）。 */
 function staleDegradedMessage(code) {
   return (
-    `${STALE_DEGRADED_MARKER} 写前版本比对已降级失效：基线文件写不进去` +
-    `（${code}，连续 ${STALE_DEGRADED_THRESHOLD} 次）。当前所有写入不再做版本校验。` +
-    '可选：检查 ~\\.dsh\\blackpig-stale-guard\\ 的写权限，或忽略（写入功能本身不受影响）。'
+    `${STALE_DEGRADED_MARKER} the write-time baseline check is degraded: the baseline file is not writable` +
+    ` (${code}, ${STALE_DEGRADED_THRESHOLD} times in a row). No write is version-checked right now.` +
+    'Optional: check write permission on ~\\.dsh\\blackpig-stale-guard\\, or ignore it (writing itself is unaffected).'
   )
 }
 
@@ -615,8 +615,8 @@ function noticeMessage(text) {
  */
 function staleWakeMessage() {
   return (
-    'blackpig-file-guard: 请查看本轮 runtime context 里的当前快照 ' +
-    '（`blackpig-stale-guard` 一栏）。本消息只负责唤醒，不代表当前状态。'
+    'blackpig-file-guard: read the current snapshot in this turn\'s runtime context ' +
+    '(the `blackpig-stale-guard` entry). This notice only wakes you; it is not the current state.'
   )
 }
 
@@ -809,18 +809,18 @@ function readableDiff(baseline, current) {
     const b = Number(before.size)
     const a = Number(after.size)
     if (Number.isFinite(b) && Number.isFinite(a)) {
-      notes.push(`size ${b} → ${a}（${a - b >= 0 ? '+' : ''}${a - b} 字节）`)
+      notes.push(`size ${b} -> ${a} (${a - b >= 0 ? '+' : ''}${a - b} bytes)`)
     } else {
       notes.push(`size ${before.size} → ${after.size}`)
     }
   }
-  if (before.mtimeNs !== after.mtimeNs) notes.push(`mtime 变了（${before.mtimeNs} → ${after.mtimeNs}）`)
+  if (before.mtimeNs !== after.mtimeNs) notes.push(`mtime changed (${before.mtimeNs} -> ${after.mtimeNs})`)
   if (before.ctimeNs !== after.ctimeNs && before.mtimeNs === after.mtimeNs) {
-    notes.push(`ctime 变了（${before.ctimeNs} → ${after.ctimeNs}）`)
+    notes.push(`ctime changed (${before.ctimeNs} -> ${after.ctimeNs})`)
   }
-  if (before.ino !== after.ino) notes.push(`inode 变了（${before.ino} → ${after.ino}，文件被替换而非原地改写）`)
-  if (notes.length === 0) notes.push(`指纹 ${baseline} → ${current}`)
-  return notes.join('；')
+  if (before.ino !== after.ino) notes.push(`inode changed (${before.ino} -> ${after.ino}; file was replaced, not rewritten in place)`)
+  if (notes.length === 0) notes.push(`fingerprint ${baseline} -> ${current}`)
+  return notes.join('; ')
 }
 
 /** 相对秒数（文案要素 b）。 */
@@ -841,9 +841,9 @@ function staleRefusalMessage(target, baseline, current, now) {
   const age = ageSeconds(baseline.at, now)
   return (
     `cannot write "${displayPath}": stale write baseline (FS_STALE_WRITE_BASELINE). ` +
-    `你在 ${age} 秒前拿到的是旧版本，此后它被改过：${readableDiff(baseline.fingerprint, current)}。 ` +
-    `下一步二选一：① 重新 read 这个文件（拿到新内容）再改，read 会把基线更新到当前版本；` +
-    `② 如果确实要用整文件内容覆盖别人的改动，在 brief 里明确声明「整文件替换」并说明理由。`
+    `you read an older version ${age} seconds ago; the file changed since: ${readableDiff(baseline.fingerprint, current)}. ` +
+    `next step, pick one: (1) read this file again (get the new content) and then edit - read refreshes the baseline to the current version; ` +
+    `(2) if you really must replace the whole file over someone else's change, state "whole-file replace" in the brief and say why.`
   )
 }
 
@@ -852,8 +852,8 @@ function noBaselineMessage(target) {
   const displayPath = target?.displayPath ?? target?.targetKey ?? '<unknown>'
   return (
     `cannot write "${displayPath}": no write baseline for this file (FS_STALE_NO_BASELINE). ` +
-    `本机制还没有这个文件的上次读写指纹（首次写或宿主刚重启），无法判断你手里是不是旧版本。 ` +
-    `下一步：先 read 一次这个文件，它会建立基线；然后重试本次写入即可放行。`
+    `this guard has no previous fingerprint for this file yet (first write, or the host just restarted), so it cannot tell whether your copy is stale. ` +
+    `next step: read this file once - that creates the baseline - then retry this write and it will pass.`
   )
 }
 
@@ -873,9 +873,9 @@ function oldVersionMessage(target, hash, baseline) {
   const latest8 = String(baseline?.latestHash ?? '').slice(0, 8)
   return (
     `cannot write "${displayPath}": you are writing an OLD version of this file (FS_STALE_OLD_VERSION_WRITE). ` +
-    `你要写的是旧版本（内容哈希 h8=${h8}）；当前文件是更新版本（h8=${latest8}）。` +
-    `如果你确实要整份回退，请先用 read 看最新内容再合并，不要直接覆盖。` +
-    `正确做法：read 最新内容 → 基于它写出**新内容**（新哈希不在历史里）→ 自然放行。`
+    `you are writing an old version (content hash h8=${h8}); the file on disk is newer (h8=${latest8}). ` +
+    `if you really want to roll the whole file back, read the latest content first and merge; do not overwrite it directly. ` +
+    `the right way: read the latest content, write **new** content based on it (a hash not in the history), and it passes.`
   )
 }
 
@@ -1110,9 +1110,9 @@ function refusalMessage(target, claim, now) {
   return (
     `cannot write "${displayPath}": file is claimed by another worker ` +
     `(${ownerIdentity(claim)}, holding for ${seconds}s). ` +
-    `这个文件已被另一个 worker 占用：不要另派工人写同一文件，也不要覆盖它。` +
-    `下一步二选一：① 用 blackpig_send_to_subagent 把这次修改交给同一个 worker` +
-    `（agent_id=${claim.ownerSessionId}）；② 等它结束后重试本次写入。`
+    `this file is claimed by another worker: do not dispatch a second writer and do not overwrite it. ` +
+    `next step, pick one: (1) hand this change to the same worker with blackpig_send_to_subagent` +
+    ` (agent_id=${claim.ownerSessionId}); (2) wait for it to finish, then retry this write.`
   )
 }
 

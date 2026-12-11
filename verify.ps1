@@ -126,19 +126,19 @@ $expected = [ordered]@{
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    = 50046  # 2026-12-09 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
-    'guard-v10.mjs'       = 231069  # 2026-12-09 实测（原 221931：团队工具口径注释等后续改动）
-    'blackpig-roster.mjs' = 206724  # 2026-12-11 实测（原 206722：kind 与计数之间补空格，readx1 -> read x1）
+    'guard-v10.mjs'       = 231297  # 2026-12-09 实测（原 221931：团队工具口径注释等后续改动）
+    'blackpig-roster.mjs' = 206655  # 2026-12-11 实测（原 206724：面向大脑文案改英文，第一批）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
-    'blackpig-missions.mjs' = 38694  # 2026-12-11 实测（原 29923：markCtxAtStart + 用量指标行 + 白名单三字段）
+    'blackpig-missions.mjs' = 38724  # 2026-12-11 实测（原 29923：markCtxAtStart + 用量指标行 + 白名单三字段）
     'blackpig-worklog.mjs' = 30932  # 2026-12-11 实测（原 29117：write 精确字节 + read sizeMax）
     'blackpig-ctx-reminder.mjs' = 16271  # 2026-12-09 实测（仍在 $skipSizeCheck：阈值运行时读，允许编辑）
-    'blackpig-task-list.mjs' = 33941  # 2026-12-11 实测（原 33511：清单行追加用量指标四行）
+    'blackpig-task-list.mjs' = 34051  # 2026-12-11 实测（原 33511：清单行追加用量指标四行）
     'blackpig-coverage-gate.mjs' = 11412  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
-    'blackpig-msg-ack.mjs' = 33738  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
-    'blackpig-crash-reconcile.mjs' = 60087  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
-    'blackpig-file-guard.mjs' = 80979   # 2026-12-06 离线修复实测：旧版本层（内容哈希历史）+ read 热路径指纹短路（原 58366；2026-11-30 批次 2：仅注释里的工具名）
-    'blackpig-watchdog.mjs'   = 137545  # 2026-12-11 实测（原 131344：2026-12-10 结算漏报第二应收来源之后过期）
-    'subtalk.mjs'         = 65332  # 2026-12-05 实测：send_to_subagent 加投递后回读闸（原 60934）
+    'blackpig-msg-ack.mjs' = 33748  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
+    'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
+    'blackpig-file-guard.mjs' = 81054   # 2026-12-06 离线修复实测：旧版本层（内容哈希历史）+ read 热路径指纹短路（原 58366；2026-11-30 批次 2：仅注释里的工具名）
+    'blackpig-watchdog.mjs'   = 137693  # 2026-12-11 实测（原 131344：2026-12-10 结算漏报第二应收来源之后过期）
+    'subtalk.mjs'         = 65328  # 2026-12-05 实测：send_to_subagent 加投递后回读闸（原 60934）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    = 2537    # 2026-11-24 新增：空文本段遮蔽 harness:source / app:web-surface
     'compat.mjs'          = 75265   # 2026-12-05 实测：复用闸共用判据（providerAvailabilityOf / resumeProviderGate / turnEndAfterSend）（原 57627）
@@ -1277,7 +1277,7 @@ process.exit(failures === 0 ? 0 : 1)
             [void]$worklogProblems.Add('blackpig-watchdog.mjs 的 sweep 未剔除 gave-up 条目')
         }
         # 报警文案的四要素必须在代码里逐字可验
-        foreach ($needle in @('已结束 ', ' 分钟仍未送达结算通知', 'stopReason=', '已重试 ', ' 次）。可选：忽略 / 检查父会话是否可唤醒。')) {
+        foreach ($needle in @('has finished ', ' minutes without a settlement notice', 'stopReason=', 'retried ', ' time(s)). Optional: ignore / check whether the parent can be woken.')) {
             if (-not $wdText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-watchdog.mjs 的 [SETTLE-STUCK] 文案缺 $needle") }
         }
     }

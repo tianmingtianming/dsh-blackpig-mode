@@ -1039,7 +1039,7 @@ export async function scanOnce(ctx, agent, opts = {}) {
     return result
   }
 
-  const text = `${NOTICE_MARKER} DSH 崩溃/被杀后检测到 ${diff.length} 个子代理未结算（父日志无 subagent-settled、watchdog 台账无记录），且日志显示回合未闭合或最后一轮失败：\n${lines.join('\n')}\n请复查并决定重派 / 放弃。`
+  const text = `${NOTICE_MARKER} after a DSH crash/kill, ${diff.length} subagent(s) were left unsettled (no subagent-settled in the parent log, no watchdog ledger entry), and their logs show an unclosed turn or a failed last turn:\n${lines.join('\n')}\nReview these and decide: re-dispatch / give up.`
   let delivered = false
   try {
     if (typeof agent.followup === 'function') {

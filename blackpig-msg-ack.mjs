@@ -187,9 +187,9 @@ export const MSG_ACK_WAKE_MARKER = '[MSG-ACK-WAKE]'
  */
 export function wakeTextOf(label, timeoutMs) {
   const minutes = Math.max(1, Math.round((Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 60_000))
-  return `${MSG_ACK_WAKE_MARKER} 消息 ${label} 已超过 ${minutes} 分钟没有被目标认领。`
-    + '这只是提示，不是失败；**不要重发这条消息**。要确认状态用 blackpig_query({near:"*"})。'
-    + '本消息只负责唤醒，当前状态以 runtime context 里的快照为准。'
+  return `${MSG_ACK_WAKE_MARKER} message ${label} has been unclaimed by the target for over ${minutes} minute(s).`
+    + 'this is a hint, not a failure; **do not resend this message**. To confirm state use blackpig_query({near:"*"}).'
+    + 'this notice only wakes you; current state is the runtime-context snapshot.'
 }
 
 /**
@@ -360,7 +360,7 @@ export function renderSenderText(bucket, now, opts = {}) {
       rows.push({
         seq: record.seq,
         state: 'pending',
-        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} 未认领`,
+        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} unclaimed`,
       })
       continue
     }
@@ -368,7 +368,7 @@ export function renderSenderText(bucket, now, opts = {}) {
       rows.push({
         seq: record.seq,
         state: 'timeout',
-        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} 未认领（超时告警）`,
+        text: `${MSG_ACK_MARKER} ${labels.get(record.messageId)} unclaimed (overdue alert)`,
       })
       continue
     }
@@ -386,7 +386,7 @@ export function renderSenderText(bucket, now, opts = {}) {
   // N = rows.length - maxListed 会随桶长度抖动 ⇒ 每变一次就新增一条快照；写成
   // `前 5 条` 也一样（maxListed 可配）。这一行不带 [MSG-STATE] 前缀：它不是某条消息的状态，
   // 带上会被探针/正则当成一条消息计数。
-  if (rows.length > maxListed) listed.push('（另有未认领的消息，未逐条列出）')
+  if (rows.length > maxListed) listed.push(' (more unclaimed messages, not listed)')
   // 一块文本、`\n` 分隔：快照只会「整体替换」，永远不会累积成 1/2/3 块。
   // legend 也必须是**固定字节**：旧版把 `alert after ${timeoutMs/1000}s` 写进来，虽然只在
   // 配置变化时才变，但它把「阈值」这件会变的事钉进了文案；现在阈值只由状态词体现。
@@ -394,7 +394,7 @@ export function renderSenderText(bucket, now, opts = {}) {
   // `text.includes('超时告警')` 判「这一条是不是告警」，legend 里带同一个词会让每一次
   // 请求都被判成告警（2026-12-04 实测踩到）。
   const legend = rows.some((r) => r.state === 'pending' || r.state === 'timeout')
-    ? `\n${MSG_ACK_MARKER} legend: 未认领 = 目标尚未开始处理你的消息；带「告警」字样的行表示已过告警线，其余无需行动。`
+    ? `\n${MSG_ACK_MARKER} legend: unclaimed = the target has not started on your message; a line marked "alert" is past the alert threshold, everything else needs no action.`
     : ''
   return listed.join('\n') + legend
 }

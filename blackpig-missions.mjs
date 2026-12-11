@@ -227,8 +227,8 @@ export function writeMissions(callerSessionId, items, warn) {
   }
   if (evicted > 0 && typeof warn === 'function') {
     warn(
-      `任务台账超过 ${MISSIONS_ITEMS_MAX} 条，淘汰了最旧的 ${evicted} 条` +
-        `（caller=${String(callerSessionId).slice(0, 8)}，未闭合项多说明有活派出去一直没关）`,
+      `the task ledger exceeded ${MISSIONS_ITEMS_MAX} entries; evicted the ${evicted} oldest` +
+        ` (caller=${String(callerSessionId).slice(0, 8)}; many unclosed entries usually mean dispatched jobs were never closed)`,
     )
   }
   try {
@@ -470,7 +470,7 @@ export function recordDispatch({ callerSessionId, task, childId, brief, note, no
     if (typeof warn === 'function') {
       warn(
         `task ledger is unreadable, so the dispatch of task=${slug} was NOT recorded ` +
-          '(不覆盖历史欠账；readable=false)',
+          '(not overwriting past entries; readable=false)',
       )
     }
     return { replaced: false, evicted: 0, persisted: false }
@@ -748,7 +748,7 @@ export function unclosedBlock(callerSessionId, options = {}) {
       : formatAgo(Number.isFinite(item.dispatchedAt) && item.dispatchedAt > 0 ? at - item.dispatchedAt : NaN)
     // 括号里只有「确定知道的那几样」，逗号拼接；两样都没有就写 `?`（不好看，但诚实）。
     const detail = [status, ago].filter((part) => part !== '').join(', ')
-    lines.push(`UNCLOSED: ${item.task} (${detail === '' ? '?' : detail}) — 重派或 \`task: ${item.task} CLOSE\``)
+    lines.push(`UNCLOSED: ${item.task} (${detail === '' ? '?' : detail}) - re-dispatch or \`task: ${item.task} CLOSE\``)
     // 2026-12-11（C3）：用量行紧跟在它自己那条 UNCLOSED 下面（数字与括号注解同一行）。
     for (const metricLine of missionMetricsLines(item, settled, at)) lines.push('  ' + metricLine)
   }

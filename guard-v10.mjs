@@ -663,17 +663,17 @@ const TRIM_EXEMPT_TOOLS = new Set([
 function buildTrimNotice(toolName, totalChars, maxChars, spillHandled, teamMode = false) {
   // ⚠️ 默认 false（solo）：漏传时「派代理」在两种模式都成立，是安全侧。
   const head =
-    `\n\n[blackpig-guard] 该 ${toolName} 结果共 ${totalChars} 字符，超过兜底上限 ${maxChars} 字符，` +
-    '中间内容已省略。'
+    `\n\n[blackpig-guard] the ${toolName} result is ${totalChars} characters, over the ${maxChars}-character fallback cap; ` +
+    'the middle was omitted.'
   const why = spillHandled
-    ? '（上游 spill-policy 已经处理过一次，这是它之后的第二次裁剪。）'
-    : '（这是 spill-policy 之后的第二道保险：这条结果的体量仍超过兜底上限。）'
+    ? '(the upstream spill-policy already trimmed once; this is the second trim after it.)'
+    :'(this is the second safety net after spill-policy: the result is still over the fallback cap.)'
   // ⚠️ 2026-11-03：原来的 `read` + `contentLooksLikeFile` 分支已删（`read` 不在保留集，
   // 那段是死代码）。现在只有一种文案：指向工具自己的过滤参数 / 派代理。
   const how =
-    '要继续取，请用该工具自己的过滤参数单取（按 id / 按 path / 缩窄范围），或者把这件事写成任务书' +
-    (teamMode ? '派队友去取。' : '派给代理去取。') +
-    '这类结构化结果**没有 offset 可以续读**。'
+    'to get more, narrow it with the tool\'s own filters (by id / by path / smaller range), or write this as a brief ' +
+    (teamMode ? 'for a teammate to fetch.' : 'for a subagent to fetch.') +
+    'such structured results have **no offset to continue from**.'
   return `${head}${why}${how}\n\n`
 }
 
@@ -876,7 +876,7 @@ function trimContent(content, toolName, maxChars, teamMode = false) {
       const block = content[i]
       if (block !== null && typeof block === 'object' && typeof block.text === 'string') textIndexes.push(i)
     }
-    if (textIndexes.length === 0) return { skipped: '结果里没有可裁剪的文本块' }
+    if (textIndexes.length === 0) return { skipped: 'result has no trimmable text block' }
 
     const mixedJoined = textIndexes.map((i) => content[i].text).join('')
     const mixedSpillHandled = looksSpilled(mixedJoined)
@@ -916,8 +916,8 @@ function trimContent(content, toolName, maxChars, teamMode = false) {
     // 明确说明。文本总量 = 说明长度 ≤ maxChars，非文本块全部原样保留。
     if (mixedNotice.length >= limit) {
       const brief = safePrefix(
-        `[blackpig-guard] 该 ${toolName} 结果共 ${total} 字符，超过 ${limit} 字符上限；` +
-          '正文已省略，非文本块（如图片）原样保留。',
+        `[blackpig-guard] the ${toolName} result is ${total} characters, over the ${limit}-character cap; ` +
+          'body omitted; non-text blocks (e.g. images) are kept as-is.',
         limit,
       )
       const keptBlocks = content.map((block) =>
@@ -975,7 +975,7 @@ function trimContent(content, toolName, maxChars, teamMode = false) {
   }
 
   const texts = content.filter((b) => b !== null && typeof b === 'object' && typeof b.text === 'string')
-  if (texts.length === 0) return { skipped: '结果里没有可裁剪的文本块' }
+  if (texts.length === 0) return { skipped: 'result has no trimmable text block' }
 
   const joined = texts.map((b) => b.text).join('')
   const buf = Buffer.from(joined, 'utf8')
@@ -1008,7 +1008,7 @@ function trimContent(content, toolName, maxChars, teamMode = false) {
     const tinyBudget = Math.max(0, Math.floor(maxChars))
     if (tinyBudget < 1) {
       return {
-        skipped: `兜底上限 ${maxChars} 字符连一个字符都放不下，本次不做替换（原文超出硬顶 ${totalChars - maxChars} 字符）`,
+        skipped: `the ${maxChars}-character fallback cap cannot hold a single character, so no replacement this time (over the hard cap by ${totalChars - maxChars} characters)`,
         spillHandled,
       }
     }
@@ -1028,8 +1028,8 @@ function trimContent(content, toolName, maxChars, teamMode = false) {
     if (tinyText.length >= totalChars) {
       return {
         skipped:
-          `裁剪说明本身就有 ${noticeChars} 字符，连 ${maxChars} 字符的兜底上限都装不下；` +
-          '且极简裁剪也无法满足硬顶/变小不变量，本次不做替换',
+          `the trim notice alone is ${noticeChars} characters and does not fit the ${maxChars}-character fallback cap; ` +
+          'and even a minimal trim cannot satisfy the hard-cap/shrink invariants, so no replacement this time',
         spillHandled,
       }
     }
@@ -1052,8 +1052,8 @@ function trimContent(content, toolName, maxChars, teamMode = false) {
     // 连"变小"都做不到 —— 说明结果本来就在上限附近且说明文字把它撑回去了。
     return {
       skipped:
-        `按 ${maxChars} 字符上限裁出来的结果（${out.chars}）并不比原文（${totalChars}）小，` +
-        '为不制造"看起来裁过其实是全文"的假象，本次放行原文',
+        `a result trimmed to the ${maxChars}-character cap (${out.chars}) is not smaller than the original (${totalChars}), ` +
+        'so to avoid the illusion of trimming while shipping the full text, the original is passed through',
       spillHandled,
     }
   }
@@ -1073,7 +1073,7 @@ function trimContent(content, toolName, maxChars, teamMode = false) {
     if (best < searchFloor) {
       return {
         skipped:
-          `把正文压到 ${searchFloor} 字符预算仍然超过 ${maxChars} 字符上限（说明文字占 ${noticeChars} 字符）`,
+          `even trimmed to the ${searchFloor}-character budget the body exceeds the ${maxChars}-character cap (the notice takes ${noticeChars})`,
         spillHandled,
       }
     }
@@ -1084,7 +1084,7 @@ function trimContent(content, toolName, maxChars, teamMode = false) {
   // 硬不变量（此前一直是"若违反就整块放行"，现在是"若违反就是真 bug，必须留痕"）。
   if (out.chars > maxChars || out.chars >= totalChars) {
     return {
-      skipped: `收紧后仍无法满足不变量（kept=${out.chars} chars, 上限=${maxChars}, 原文=${totalChars}）`,
+      skipped: `tightening still cannot satisfy the invariants (kept=${out.chars} chars, cap=${maxChars}, original=${totalChars})`,
       spillHandled,
     }
   }
@@ -1902,13 +1902,13 @@ function failureMentionedIn(brief, entry) {
  * ② 说清拦的是本次调用、触发原因来自上一步；③ 保留原错误串（错误码）供排查。
  */
 function failedStepDenialReason(entry) {
-  const tool = typeof entry?.tool === 'string' && entry.tool !== '' ? entry.tool.slice(0, 24) : '上一个工具'
+  const tool = typeof entry?.tool === 'string' && entry.tool !== '' ? entry.tool.slice(0, 24) : 'the previous tool'
   const code = typeof entry?.code === 'string' && entry.code !== '' ? entry.code.slice(0, 60) : 'unknown-failure'
   return (
-    `本次派活已被拒绝：未创建任何 worker（0 个）。` +
-    `上一步 \`${tool}\` 失败（\`${code}\`）导致拦截，被拦的是**本次**调用。` +
-    '修法：把错误原文抄进 brief 的 INPUT 交给能处理的 worker 重试；' +
-    '做不到就停下向用户报『未完成 + 证据』。只贴原文、不派活等于没处理。'
+    `this dispatch was refused: no worker was created (0). ` +
+    `the failed \`${tool}\` step (\`${code}\`) blocked it; what was blocked is **this** call. ` +
+    'fix: copy the raw error into the brief\'s INPUT and have a capable worker retry; ' +
+    'if you cannot, stop and report "unfinished + evidence" to the user. Pasted text without a dispatch is not handling it.'
   )
 }
 
@@ -3057,10 +3057,10 @@ export function apply(ctx, config) {
           // （第 1 轮代码审计 2026-10-30 B-4，已核实：代码里没有任何一层会拦它。）
           if (toolName === 'run_code') {
             return (
-              'blackpig mode: "run_code" 是 PTC 保留传输名，大脑模式下**永久禁止**。' +
+              'blackpig mode: "run_code" is a PTC transport name; it is **permanently forbidden** in brain mode. ' +
               (teamMode
-                ? '要执行代码请写成任务书交给队友（代理有完整工具面）。'
-                : '要执行代码请写成任务书派给代理（blackpig_subagent_preset，代理有完整工具面）。')
+                ? 'to run code, write it as a brief for a teammate (subagents have the full tool surface).'
+                : 'to run code, write it as a brief and dispatch it (blackpig_subagent_preset; subagents have the full tool surface).')
             )
           }
           // ① 不在保留集 → 拒。
@@ -3141,14 +3141,14 @@ export function apply(ctx, config) {
                 // team_task_get，团队分支的文案不能指引 solo 模型去调不存在的工具。
                 return teamMode
                   ? (
-                      `blackpig mode: ${Math.round(sinceMs / 100) / 10} 秒前你刚用完全相同的参数查过 ${toolName}，` +
-                      '这中间没有任何变化，重查不会得到新信息。等队友的结算通知即可（会自动到）；' +
-                      '要查某个任务就用 team_task_get 按 id 单取。'
+                      `blackpig mode: ${Math.round(sinceMs / 100) / 10} seconds ago you queried ${toolName} with exactly the same arguments; ` +
+                      'nothing changed in between, so re-querying yields nothing new. Just wait for the settlement notice (it arrives on its own); ' +
+                      'to check one task, fetch it by id with team_task_get.'
                     )
                   : (
-                      `blackpig mode: ${Math.round(sinceMs / 100) / 10} 秒前你刚用完全相同的参数查过 ${toolName}，` +
-                      '这中间没有任何变化，重查不会得到新信息。本会话没有任务板、也没有团队工具（team_task_* 与 send_message 都不在工具面上）：' +
-                      '要等代理就用它的结算通知（会自动到），要更多信息就用 blackpig_send_to_subagent 追问它。'
+                      `blackpig mode: ${Math.round(sinceMs / 100) / 10} seconds ago you queried ${toolName} with exactly the same arguments; ` +
+                      'nothing changed in between, so re-querying yields nothing new. This session has no task board and no team tools (team_task_* and send_message are not on the tool surface): ' +
+                      'to wait for a subagent, rely on its settlement notice (it arrives on its own); for more, follow up with blackpig_send_to_subagent.'
                     )
               }
             }
@@ -3171,14 +3171,14 @@ export function apply(ctx, config) {
               // ⚠️ 同上：solo 模式不得提 team_task_get。
               return teamMode
                 ? (
-                    `blackpig mode: 本会话你已经调了 ${used} 次 ${toolName}（上限 ${pollingBudget}）。` +
-                    '查列表不是等待，也不该是主要工作 —— 用 team_task_get 按 id 单取，' +
-                    '或等队友的结算通知（会自动到），把剩下的活写成任务书。'
+                    `blackpig mode: this session you already ran ${used} calls of ${toolName} (budget ${pollingBudget}). ` +
+                    'listing is not waiting and should not be the main work - fetch by id with team_task_get, ' +
+                    'or wait for the settlement notice (it arrives on its own) and write the rest as briefs.'
                   )
                 : (
-                    `blackpig mode: 本会话你已经调了 ${used} 次 ${toolName}（上限 ${pollingBudget}）。` +
-                    '查列表不是等待，也不该是主要工作 —— 本会话没有队友可等：' +
-                    '把剩下的活写成任务书派给代理，或者直接结束这一轮等它的结算通知。'
+                    `blackpig mode: this session you already ran ${used} calls of ${toolName} (budget ${pollingBudget}). ` +
+                    'listing is not waiting and should not be the main work - this session has no teammate to wait for: ' +
+                    'write the rest as briefs and dispatch them, or end this turn and wait for the settlement notice.'
                   )
             }
           }
@@ -3714,7 +3714,7 @@ export function apply(ctx, config) {
         'blackpig-guard: syncing agent "' + agentId + '" threw — ' +
           'this agent tool surface was NOT narrowed. ' +
           'Contained here on purpose: agent/created is dispatched with ctx.serial(), which has no per-listener ' +
-          'try/catch, so letting this escape would also skip every later listener (including 旧人格模块). ' +
+          'try/catch, so letting this escape would also skip every later listener (including legacy persona modules). ' +
           'Underlying error: ' + detail,
       )
     }

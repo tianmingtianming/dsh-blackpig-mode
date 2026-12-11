@@ -453,7 +453,7 @@ function ctxHighSnapshotText(parentId) {
   const sorted = [...rows.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0])))
   const shown = sorted.slice(0, CTX_HIGH_MAX_LINES)
   const lines = shown.map(([childId, item]) =>
-    `${CTX_NOTICE_MARKER} 工人 ${noticeLabelOf(childId)} 上下文 ${item.pct}% / 窗口 ${item.window}`)
+    `${CTX_NOTICE_MARKER} worker ${noticeLabelOf(childId)} context ${item.pct}% / window ${item.window}`)
   const extra = sorted.length - shown.length
   if (extra > 0) lines.push(`+${extra} more`)
   return lines.join('\n')
@@ -992,16 +992,16 @@ function probe(ctx, childId, entry) {
  */
 function noticeText(childId, silentMs) {
   const secs = Math.round(silentMs / 1000)
-  const head = `${NOTICE_MARKER} 工人 ${childId} 静默 ${secs}s`
+  const head = `${NOTICE_MARKER} worker ${childId} silent for ${secs}s`
   // 一级：四证明细 + 三个完整选项（常规 id 都能进这一档）。
-  const full = `${head}，四证全空(无生成/无在飞工具/无job/无审批)。可继续等/blackpig_send_to_subagent 追问/blackpig_stop_subagent 放弃。`
+  const full = `${head}: all four liveness proofs empty (no generation / no tool in flight / no job / no approval). Keep waiting / follow up with blackpig_send_to_subagent / give up with blackpig_stop_subagent.`
   if (full.length <= NOTICE_MAX_CHARS) return full
   // 二级：砍掉四证明细，保留结论与三个完整选项（id 很长时用这一档）。
-  const compact = `${head}，四证全空。可继续等/blackpig_send_to_subagent 追问/blackpig_stop_subagent 放弃。`
+  const compact = `${head}: all four liveness proofs empty. Keep waiting / follow up with blackpig_send_to_subagent / give up with blackpig_stop_subagent.`
   if (compact.length <= NOTICE_MAX_CHARS) return compact
   // 三级：只剩标记 + id + 秒数 + 三个动作（仍然可执行，只是没了工具名）。
   // 到这一档说明 childSessionId 本身已经几十个字符，任何写法都塞不进 120 字。
-  return `${NOTICE_MARKER} 工人 ${childId} 静默 ${secs}s，四证全空。等/追问/放弃。`
+  return `${NOTICE_MARKER} worker ${childId} silent for ${secs}s; all four liveness proofs empty. Wait / follow up / give up.`
 }
 
 /**
@@ -1773,13 +1773,13 @@ function settleStuckText(childId, stopReason, attempts) {
   const minutes = Math.round(SETTLE_STUCK_MS / 60000)
   const reason = stopReason === '' ? 'unknown' : stopReason
   const full =
-    `${SETTLE_STUCK_MARKER} 工人 ${short} 已结束 ${minutes} 分钟仍未送达结算通知` +
-    `（stopReason=${reason}，已重试 ${attempts} 次）。可选：忽略 / 检查父会话是否可唤醒。`
+    `${SETTLE_STUCK_MARKER} worker ${short} has finished ${minutes} minutes without a settlement notice` +
+    `(stopReason=${reason}, retried ${attempts} time(s)). Optional: ignore / check whether the parent can be woken.`
   if (full.length <= SETTLE_STUCK_MAX_CHARS) return full
   const shortReason = reason.length > 32 ? `${reason.slice(0, 32)}…` : reason
   const tight =
-    `${SETTLE_STUCK_MARKER} 工人 ${short} 已结束 ${minutes} 分钟仍未送达结算通知` +
-    `（stopReason=${shortReason}，已重试 ${attempts} 次）。可选：忽略 / 检查父会话是否可唤醒。`
+    `${SETTLE_STUCK_MARKER} worker ${short} has finished ${minutes} minutes without a settlement notice` +
+    `(stopReason=${shortReason}, retried ${attempts} time(s)). Optional: ignore / check whether the parent can be woken.`
   return tight.length <= SETTLE_STUCK_MAX_CHARS ? tight : tight.slice(0, SETTLE_STUCK_MAX_CHARS)
 }
 
@@ -1826,17 +1826,17 @@ function settleNoticeText(childId, stopReason) {
   const short = noticeLabelOf(childId)
   const reason = stopReason === '' ? 'unknown' : stopReason
   const full =
-    `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（stopReason=${reason}），` +
-    '该工人已结束但结算通知缺失。可选：重派 / blackpig_send_to_subagent 追问 / 放弃。'
+    `${SETTLE_NOTICE_MARKER} worker ${short} has finished (stopReason=${reason}), ` +
+    'but the settlement notice is missing. Optional: re-dispatch / follow up with blackpig_send_to_subagent / give up.'
   if (full.length <= SETTLE_NOTICE_MAX_CHARS) return full
-  return `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（${reason}），该工人已结束但结算通知缺失。重派/追问/放弃。`
+  return `${SETTLE_NOTICE_MARKER} worker ${short} has finished (${reason}), but the settlement notice is missing. Re-dispatch / follow up / give up.`
 }
 
 /** 文案的最短版本（仍保四要素），供极长 stopReason 兜底。 */
 function settleNoticeTextShort(childId, stopReason) {
   const short = noticeLabelOf(childId)
   const reason = stopReason.slice(0, 24) === '' ? 'unknown' : stopReason.slice(0, 24)
-  return `${SETTLE_NOTICE_MARKER} 工人 ${short} 已结束（${reason}），该工人已结束但结算通知缺失。重派/追问/放弃。`
+  return `${SETTLE_NOTICE_MARKER} worker ${short} has finished (${reason}), but the settlement notice is missing. Re-dispatch / follow up / give up.`
 }
 
 /** 取一条能在上限内的补发正文。 */
