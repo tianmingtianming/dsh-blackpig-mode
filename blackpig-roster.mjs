@@ -2968,6 +2968,18 @@ export function apply(ctx, config) {
      * 声明在块内会让新建路径抛 `dirSearchHint is not defined`（2026-12-06 首次 E2E 实测）。
      */
     let dirSearchHint = null
+    /**
+     * 2026-12-11（离线 reusegate 批次）：两条**软**行为 —— 只加回执提示与理由留痕，
+     * 绝不改任何拒绝语义（`reusable-worker-exists` / `reuse-choice-conflict` /
+     * `reuse-path-unrelated` 逐字保持原样）。
+     *   · `reuseMissedHint`：传了 `fresh: true` 且**确有** worker 碰过本次 INPUT 时，成功回执追一行；
+     *   · `freshNeedsReason` / `freshReasonEcho`：同一条件下没给理由 → `degraded:['fresh-needs-reason']`，
+     *     给了 → 写进现有派活台账（missions）并回显。
+     * 只认真命中：`related` 已把「只搜过上级目录」的 dirSearchedOnly 排除在外。
+     */
+    let reuseMissedHint = null
+    let freshNeedsReason = false
+    let freshReasonEcho = ''
     if (reusable !== null && reusable.length > 0) {
       const reuseId = typeof args?.reuseId === 'string' ? args.reuseId.trim() : ''
       const fresh = args?.fresh === true
@@ -3044,6 +3056,30 @@ export function apply(ctx, config) {
         ? null
         : `另有 ${dirSearchedOnly.length} 个可续 worker 只在目录级 search 里出现过该 INPUT 的上级目录` +
           `（如 ${dirSearchedOnly[0].dirSearched[0]}），不算碰过该文件；若怀疑它其实找过，用 blackpig_query({near:"<path>"}) 复核。`
+
+      // ── 2026-12-11（离线 reusegate）：`fresh: true` + 确有 worker 碰过 INPUT 时的软提示 ──
+      // 只影响**成功回执文案**与 `degraded` 标注，不改变任何拒绝分支；`fresh` 仍然是合法选择。
+      const freshReasonRaw = typeof args?.freshReason === 'string' ? args.freshReason.trim() : ''
+      const freshReasonText = freshReasonRaw.slice(0, 40)
+      if (freshReasonText !== '') {
+        freshReasonEcho = freshReasonRaw.length > 40
+          ? `${freshReasonText}（原 ${freshReasonRaw.length} 字，已截断至 40）`
+          : freshReasonText
+      }
+      if (hasFresh && related.length > 0) {
+        reuseMissedHint = related.map((item) => {
+          const counts = new Map()
+          for (const hit of item.hits) {
+            const kind = hit.kind === 'shell-write' ? 'write' : hit.kind
+            counts.set(kind, (counts.get(kind) ?? 0) + 1)
+          }
+          const summary = [...counts.entries()].map(([kind, n]) => `${kind}×${n}`).join(', ')
+          return `[REUSE-MISSED?] ${id8Of(item.id)} 碰过本次 INPUT（${summary}）` +
+            '——若还是同一件活，建议改用 reuseId 冷恢复；只认目录/只搜上级目录的不算。'
+        }).join('\n')
+        // 有理由就留痕（不降级）；没给理由照常派活，但标出来让人看见这次绕过了复用。
+        freshNeedsReason = freshReasonText === ''
+      }
 
       if (hasReuse) {
         // 冷恢复：解析 reuseId（完整 id 直通 / 唯一前缀命中），再走 compat.callSendMessage
@@ -3431,7 +3467,11 @@ export function apply(ctx, config) {
       let unclosed = ''
       if (callerSessionId !== '') {
         try {
-          recordDispatch({ callerSessionId, task: taskSlug, childId: childSessionId, brief: prompt, now: Date.now(), warn })
+          recordDispatch({
+            callerSessionId, task: taskSlug, childId: childSessionId, brief: prompt, now: Date.now(), warn,
+            // 2026-12-11：把「为什么必须新开」写进**现有**派活台账（missions）的 note 字段，不新建第二份。
+            ...(freshReasonEcho === '' ? {} : { note: 'freshReason: ' + freshReasonEcho }),
+          })
         } catch (error) {
           warn(
             'recording the task ledger entry failed; the dispatch itself succeeded. ' +
@@ -3459,6 +3499,10 @@ export function apply(ctx, config) {
           'what you dispatched, ' +
           'then either end your turn (its completion notice will wake you) or do independent work ' +
           'that writes different files (a peer write to a file another worker holds is rejected).' +
+          // 2026-12-11：传了 fresh 但确有 worker 碰过本次 INPUT —— 成功回执追一行提示（零误拦）。
+          (reuseMissedHint === null ? '' : '\n' + reuseMissedHint) +
+          // 2026-12-11：给了 freshReason 就回显原文（超长已截断并注明）。
+          (freshReasonEcho === '' ? '' : '\nfreshReason: ' + freshReasonEcho) +
           // 弱信号提示（不拦、不参与强制选择）：只有真的存在「只搜过上级目录」的 worker 才追加。
           (dirSearchHint === null ? '' : '\n' + dirSearchHint) +
           // 未闭合清单**只有真的有**才追加；正常态逐字节与改动前一致（零输出）。
@@ -3469,6 +3513,9 @@ export function apply(ctx, config) {
           childSessionId,
           level: 'mount-only',
         },
+        // 2026-12-11：只在「确有 worker 碰过 INPUT 且没给 freshReason」时标降级；
+        // 这是**标注**，不是拒绝 —— 派活已经成功（childSessionId 就在上面）。
+        ...(freshNeedsReason ? { degraded: ['fresh-needs-reason'] } : {}),
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -3713,6 +3760,14 @@ export function apply(ctx, config) {
             type: 'boolean',
             description:
               'Explicitly start a new worker even when reusable ones exist. Mutually exclusive with `reuseId`.',
+          },
+          freshReason: {
+            type: 'string',
+            description:
+              'Only when `fresh: true` and a reusable worker has actually touched one of this brief\'s INPUT paths: ' +
+              'one short line on why a new worker is required instead of cold-resuming that one (max 40 chars; ' +
+              'longer values are truncated to 40 and the receipt says so). Omitting it still dispatches, and the ' +
+              'receipt carries `degraded: ["fresh-needs-reason"]` so the bypass stays visible.',
           },
         },
         required: ['task'],

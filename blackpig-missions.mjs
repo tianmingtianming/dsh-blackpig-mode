@@ -310,11 +310,12 @@ export function briefSnippet(text) {
  * @param {string} input.task - 归一化后的 slug。
  * @param {string} input.childId - 新派出的子会话 id。
  * @param {string} input.brief - 本次 brief 原文（只留前 80 字）。
+ * @param {string} [input.note] - 可选备注（2026-12-11：`freshReason` 理由留痕，写进同一条记录，不另建台账）。
  * @param {number} [input.now] - 派发时刻。
  * @param {Function} [input.warn] - warn。
  * @returns {{ replaced: boolean, evicted: number, persisted?: boolean }} `persisted: false` = 台账读不到，这次放弃写盘。
  */
-export function recordDispatch({ callerSessionId, task, childId, brief, now, warn }) {
+export function recordDispatch({ callerSessionId, task, childId, brief, note, now, warn }) {
   const slug = typeof task === 'string' ? task.trim() : ''
   if (callerSessionId === '' || slug === '') return { replaced: false, evicted: 0 }
   const current = readMissions(callerSessionId, warn)
@@ -337,6 +338,8 @@ export function recordDispatch({ callerSessionId, task, childId, brief, now, war
     brief: briefSnippet(brief),
     dispatchedAt: Number.isFinite(now) ? now : Date.now(),
     state: STATE_OPEN,
+    // 2026-12-11：`freshReason` 留痕走同一条记录（normalizeItem 已认 note 字段），不新建第二份台账。
+    ...typeof note === 'string' && note.trim() !== '' ? { note: note.trim() } : {},
   })
   const result = writeMissions(callerSessionId, kept, warn)
   return { replaced, evicted: result.evicted, persisted: result.written > 0 || kept.length === 0 }
