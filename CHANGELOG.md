@@ -1,6 +1,15 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-01
+## 2026-12-11（版本号仍 1.1.0）：worker 用量可见 + 复用的两条软行为
+
+**版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。
+
+- **复用软行为**：`fresh: true` 且确有 worker 碰过本次 INPUT → 成功回执追一行 `[REUSE-MISSED?] <id8> touched this brief's INPUT (read x1) — if it is still the same job, prefer reuseId cold-resume; directory-only or parent-dir searches do not count.`；新增可选 `freshReason`（超 40 字符截断并注明），没给理由**照常派活**、只回 `degraded: ["fresh-needs-reason"]`，给了则写进现有派活台账的 `note`。
+- **用量可见**：派活回执新增 `ctx N% as of …`（取 worklog 顶层 `ctxPct`/`ctxPctAt`，取不到整行省略）；结算清单 / 任务清单 / `blackpig_query` detail 新增 `took` / `wrote` / `read <=` / `ctx a% -> b%` 四行，各自带括号注解。
+- **台账**：`blackpig-missions` 新增 `ctxAtStart` / `ctxAtStartWindow` / `ctxAtStartFrom`（子会话第一次 `tool/call` 抓一次），读/写白名单同步。
+- **worklog**：`write` 记精确 `bytes`（+`bytesTotal`），`read` 记 `sizeMax`（文件大小上限），shell 两类不记字节。
+- **纪律**：新增/改动的面向大脑文案一律纯 ASCII 英文（中文只在文档与源码注释）。
 ## 1.1.0（2026-12-01）：`tools/pre-execute` 监听丢了 `return next()`，全部工具调用报 `reading 'kind'`
 
 > **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加（仓库惯例）。本次只改 `guard-v10.mjs` 一处。

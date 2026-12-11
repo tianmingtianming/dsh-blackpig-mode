@@ -19,7 +19,7 @@
  * @module blackpig-model/blackpig-task-list
  */
 
-import { readMissions } from './blackpig-missions.mjs'
+import { readMissions, missionMetricsLines, settledChildRecords } from './blackpig-missions.mjs'
 
 /** 问题清单表的进程内键（与 `DISPATCH_CLAIMS_KEY` 同型：`Symbol.for` 不进 JSON、不与别家撞键）。 */
 export const TASK_LIST_KEY = Symbol.for('dsh-blackpig-mode:task-list:v1')
@@ -124,9 +124,14 @@ export function taskListReceiptLines(value) {
       // 此时再印「报告未到」是误导（那件事已经结束了，不是还没来）。
       // 只有「台账可读且该 childId 仍在」才显示报告状态；读不到同样按「不知道」处理，宁可不印。
       if (!workerState.readable || !workerState.byChild.has(worker)) return `${line} worker ${id8}`
-      const reportAt = workerState.byChild.get(worker)
-      const reported = Number.isFinite(reportAt) && reportAt > 0
-      return `${line} worker ${id8} ${reported ? '已报告' : '报告未到'}`
+      const entry = workerState.byChild.get(worker)
+      const reported = Number.isFinite(entry?.reportAt) && entry.reportAt > 0
+      // 2026-12-11（C3）：用量行跟在条目下面 —— 数字与括号注解必须同一行，取不到就整行不出现。
+      const metricLines = missionMetricsLines(entry, workerState.settled, Date.now())
+      return [
+        `${line} worker ${id8} ${reported ? '已报告' : '报告未到'}`,
+        ...metricLines.map((m) => '  ' + m),
+      ].join('\n')
     }).join('\n'))
   }
   return lines
@@ -429,9 +434,10 @@ function missionsOfWorkers(sessionId) {
     if (ledger.readable !== true) return { readable: false, byChild }
     for (const entry of ledger.items) {
       if (typeof entry?.childId !== 'string' || entry.childId === '') continue
-      byChild.set(entry.childId, Number.isFinite(entry.reportAt) && entry.reportAt > 0 ? entry.reportAt : 0)
+      byChild.set(entry.childId, entry)
     }
-    return { readable: true, byChild }
+    // 结算明细（stopReason/at）只服务 C3 的 took：拿不到就是 null，用量行自动省略。
+    return { readable: true, byChild, settled: settledChildRecords(sessionId) }
   } catch {
     // 显示层不因台账读失败而报错：读不到就当「不知道」，一律不印报告状态。
     return { readable: false, byChild }

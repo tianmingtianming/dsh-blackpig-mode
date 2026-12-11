@@ -50,7 +50,7 @@ import {
   TURN_END_WATCH_MS,
   turnEndAfterSend,
 } from './compat.mjs'
-import { closeMission, parseCloseDirective, recordDispatch, unclosedBlock } from './blackpig-missions.mjs'
+import { closeMission, formatAgo, markCtxAtStart, missionMetricsLines, parseCloseDirective, readMissions, recordDispatch, unclosedBlock } from './blackpig-missions.mjs'
 // 批次 2（改动 11）：`blackpig_query` 的 `near` 模式直接读记账员的记录。
 // 这里 import 的是**叶子式**函数（`readWorklogOf` / `WORKLOG_TTL_MS` / `WORKLOG_ITEMS_MAX`，
 // 以及改动 14 的 `recordCtxPct` 写入口），不调用它的 `apply()` —— 本模块自己仍从
@@ -2033,7 +2033,7 @@ async function queryWorkerList(ctx, sender, near) {
         const kind = raw === 'shell-write' ? 'write' : raw
         counts.set(kind, (counts.get(kind) ?? 0) + 1)
       }
-      hitKinds = [...counts.entries()].map(([kind, n]) => `${kind}×${n}`).join(', ')
+      hitKinds = [...counts.entries()].map(([kind, n]) => `${kind}x${n}`).join(', ')
     }
     // 改动 11：活投影 → worklog 的 dispose 快照；都没有才是 unknown（不按 0 处理）。
     const occupancy = ctxOccupancyForQuery(ctx, childId, record)
@@ -2246,11 +2246,26 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
   }
   if (last.skipped > 0) notes.push(`(skipped ${last.skipped} non-text block(s) in that last message)`)
   const body = last.text.trim() === '' ? '(that last message contains no text block)' : last.text
+  // 2026-12-11（C3）：台账里这条活的用量（took / wrote / read / ctx）。取不到的项不出现。
+  let metricLines = []
+  try {
+    const callerId = sessionIdOfAgent(sender)
+    if (typeof callerId === 'string' && callerId !== '') {
+      const ledger = readMissions(callerId)
+      if (ledger.readable === true) {
+        const entry = ledger.items.find((row) => row?.childId === childId)
+        if (entry !== undefined) metricLines = missionMetricsLines(entry, null, Date.now())
+      }
+    }
+  } catch {
+    // 用量行是旁路：台账读不到就只少这几行。
+  }
   const lines = [
     `Last report of ${childId}:`,
     clampDetailText(body),
     `ctx: ${ctxText}`,
     lastTurnLine,
+    ...metricLines,
   ]
   if (notes.length > 0) lines.push(notes.join(' '))
   return { ok: true, message: lines.join('\n') }
@@ -2586,6 +2601,50 @@ export function apply(ctx, config) {
     })
   } catch (error) {
     warn(`could not subscribe to agent/disposed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  // ── 2026-12-11（C2）：fresh 起点 —— 子会话「第一次 tool/call」抓一次 ctx ───────────
+  // fresh 派出去的新 worker 在派活那一刻**会话还不存在**，所以拿不到起点；退一步，在它
+  // 第一次真的动手时抓一次，写进派活台账的 `ctxAtStart`（来源标记 `first-call`）。
+  // 拿不到投影就不写、不抛、只 warn 一次 —— 实验项，宁可没有也绝不编数字。
+  const ctxStartSeen = new Set()
+  try {
+    ctx.on('session/event', (session, event) => {
+      try {
+        if (event === null || typeof event !== 'object') return
+        if (event.type !== 'tool/call') return
+        const header = session?.header
+        const isSub = header?.origin === 'subagent'
+          || (typeof header?.parentSession === 'string' && header.parentSession !== '')
+          || (typeof header?.delegationDepth === 'number' && header.delegationDepth > 0)
+        if (!isSub) return
+        const sessionId = typeof session?.id === 'string' && session.id !== ''
+          ? session.id
+          : (typeof header?.id === 'string' ? header.id : '')
+        if (sessionId === '') return
+        if (ctxStartSeen.has(sessionId)) return
+        const caller = dispatchCallersState().get(sessionId)?.callerSessionId
+        if (typeof caller !== 'string' || caller === '') return
+        ctxStartSeen.add(sessionId)
+        const occupancy = contextOccupancyOfSession(ctx, session)
+        if (occupancy?.skip === true || typeof occupancy.percent !== 'number') {
+          warn(
+            `[ctxAtStart] first tool/call of child=${sessionId.slice(0, 8)} had no readable contextPressure ` +
+              `(${occupancy?.reason ?? 'percent undefined'}); nothing written — ctx growth falls back to reuse-only.`,
+          )
+          return
+        }
+        markCtxAtStart({ callerSessionId: caller, childId: sessionId, pct: occupancy.percent, window: occupancy.window, from: 'first-call', warn })
+      } catch (error) {
+        warn('capturing ctxAtStart on the first tool/call threw; the tool call itself is unaffected. ' + (error instanceof Error ? error.message : String(error)))
+      }
+    },
+    // `{ global: true }` 是必需的：本模块挂在 preset 层（带 preset 标签），不加就收不到
+    // **别的 preset** 派出的子会话事件（记账员挂在 profile 层才是零差异）。这一点与
+    // `blackpig-worklog.mjs` 的注释互为镜像，别照抄那边的「不需要」。
+    { global: true })
+  } catch (error) {
+    warn(`could not subscribe to session/event for ctxAtStart: ${error instanceof Error ? error.message : String(error)}`)
   }
 
   /**
@@ -3058,12 +3117,13 @@ export function apply(ctx, config) {
           `（如 ${dirSearchedOnly[0].dirSearched[0]}），不算碰过该文件；若怀疑它其实找过，用 blackpig_query({near:"<path>"}) 复核。`
 
       // ── 2026-12-11（离线 reusegate）：`fresh: true` + 确有 worker 碰过 INPUT 时的软提示 ──
+      // 为什么英文：回执与宿主其它工具输出都是英文，中英混排会让大脑分不清哪句是系统话。
       // 只影响**成功回执文案**与 `degraded` 标注，不改变任何拒绝分支；`fresh` 仍然是合法选择。
       const freshReasonRaw = typeof args?.freshReason === 'string' ? args.freshReason.trim() : ''
       const freshReasonText = freshReasonRaw.slice(0, 40)
       if (freshReasonText !== '') {
         freshReasonEcho = freshReasonRaw.length > 40
-          ? `${freshReasonText}（原 ${freshReasonRaw.length} 字，已截断至 40）`
+          ? `${freshReasonText} (original ${freshReasonRaw.length} chars, truncated to 40)`
           : freshReasonText
       }
       if (hasFresh && related.length > 0) {
@@ -3073,9 +3133,9 @@ export function apply(ctx, config) {
             const kind = hit.kind === 'shell-write' ? 'write' : hit.kind
             counts.set(kind, (counts.get(kind) ?? 0) + 1)
           }
-          const summary = [...counts.entries()].map(([kind, n]) => `${kind}×${n}`).join(', ')
-          return `[REUSE-MISSED?] ${id8Of(item.id)} 碰过本次 INPUT（${summary}）` +
-            '——若还是同一件活，建议改用 reuseId 冷恢复；只认目录/只搜上级目录的不算。'
+          const summary = [...counts.entries()].map(([kind, n]) => `${kind}x${n}`).join(', ')
+          return `[REUSE-MISSED?] ${id8Of(item.id)} touched this brief's INPUT (${summary})` +
+            ' - if it is still the same job, prefer reuseId cold-resume; directory-only or parent-dir searches do not count.'
         }).join('\n')
         // 有理由就留痕（不降级）；没给理由照常派活，但标出来让人看见这次绕过了复用。
         freshNeedsReason = freshReasonText === ''
@@ -3282,6 +3342,48 @@ export function apply(ctx, config) {
               },
             )
           }
+          // 2026-12-11（C1）：回执加一行 ctx。取数顺序（2026-12-11 修正）：
+          //   ① **worklog 顶层 `ctxPct` / `ctxPctAt`** —— 它上次结算时的占用；冷恢复的目标多半已 dispose，
+          //      这条既拿得到、又正好是「它上次结算时的占用」，比活值更贴切；
+          //   ② 活值 `contextOccupancyOfSession` —— 只有目标还活着才有（插件作用域常常拿不到 agents 服务）。
+          // 两路都取不到 → **整行省略**（不写 unknown、不写 0%）。fresh 分支天然没有这一行。
+          let reuseCtxLine = ''
+          try {
+            const storedRecord = (() => {
+              try { return readWorklogRecord(resolved.id) } catch { return null }
+            })()
+            const storedPct = typeof storedRecord?.ctxPct === 'number' && Number.isFinite(storedRecord.ctxPct)
+              && storedRecord.ctxPct >= 0 && storedRecord.ctxPct <= 100 ? storedRecord.ctxPct : undefined
+            const storedAt = typeof storedRecord?.ctxPctAt === 'number' && storedRecord.ctxPctAt > 0 ? storedRecord.ctxPctAt : undefined
+            if (typeof storedPct === 'number') {
+              const pct = Math.round(storedPct)
+              // 时点只用来让人判断「这条数据有多旧」；`ctxPctAt` 缺失就只印百分比。
+              const ageText = storedAt === undefined ? '' : ' as of ' + formatAgo(Date.now() - storedAt)
+              // 注解目的：数字 = 这项任务的分量 / 换人重做的代价，不是选人排名。
+              reuseCtxLine = '\nctx ' + pct + '%' + ageText +
+                ' (context ' + pct + '% used at its last settlement; >=65% is not offered for reuse - the emptier, the more worth reusing)'
+            }
+          } catch {
+            // 读记录失败不算错：下面还有活值兜底。
+          }
+          if (reuseCtxLine === '') {
+            try {
+              let live = liveAgentOf(ctx, resolved.id)
+              if (live === undefined || live === null) {
+                try { live = ctx.get('agents')?.get?.(resolved.id) } catch { live = undefined }
+              }
+              const liveSession = live?.session
+              const occ = (liveSession === undefined || liveSession === null)
+                ? null
+                : contextOccupancyOfSession(ctx, liveSession)
+              if (occ?.skip !== true && typeof occ.percent === 'number') {
+                const pct = Math.round(occ.percent)
+                reuseCtxLine = '\nctx ' + pct + '% (context ' + pct + '% used now; >=65% is not offered for reuse - the emptier, the more worth reusing)'
+              }
+            } catch {
+              // 占用只是可选信息：读不到就不印，绝不影响这次复用。
+            }
+          }
           return {
             ok: true,
             presetId,
@@ -3291,7 +3393,8 @@ export function apply(ctx, config) {
               `The brief was delivered to its next turn; messageId=${sent.messageId}. ` +
               'Continue with `blackpig_send_to_subagent` using this childSessionId.' +
               // 软提示：复用的 worker 不在 INPUT 路径相关集合里 —— 不硬拒，只提醒。
-              (reusePathUnrelated ? ' 注意：这个 worker 的 worklog 未碰过本次 INPUT 路径（reuse-path-unrelated）。' : ''),
+              (reusePathUnrelated ? ' 注意：这个 worker 的 worklog 未碰过本次 INPUT 路径（reuse-path-unrelated）。' : '') +
+              reuseCtxLine,
             evidence: { broken: null, presetId, childSessionId: resolved.id, level: 'resumed' },
             ...(reusePathUnrelated ? { degraded: ['reuse-path-unrelated'] } : {}),
           }

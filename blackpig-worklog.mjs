@@ -385,16 +385,32 @@ export function itemsOfToolCall(toolName, rawArgs, cwd) {
   }
   if (args === null || typeof args !== 'object') return out
   const at = Date.now()
-  const push = (kind, raw) => {
+  const push = (kind, raw, extra) => {
     const resolved = absolutePath(raw, cwd)
     if (resolved === '') return
-    out.push({ kind, path: resolved, at })
+    out.push(extra === undefined ? { kind, path: resolved, at } : { kind, path: resolved, at, ...extra })
   }
 
   if (READ_TOOLS.has(toolName)) {
-    push('read', firstPathField(args))
+    const path0 = firstPathField(args)
+    // 2026-12-11（C4）：read 只能给「文件有多大」这个上限 —— read 可带 offset 续读，
+    // 文件大小 ≠ 实际读入量，所以字段名是 `sizeMax` 而不是 `bytes`。stat 失败就不带。
+    let sizeMax
+    try {
+      const resolved = absolutePath(path0, cwd)
+      if (resolved !== '') {
+        const st = fs.statSync(resolved)
+        if (st.isFile() && Number.isFinite(st.size) && st.size >= 0) sizeMax = st.size
+      }
+    } catch {
+      // 文件不存在 / 无权限 ⇒ 不写上限（未知，不当 0）。
+    }
+    push('read', path0, sizeMax === undefined ? undefined : { sizeMax })
   } else if (WRITE_TOOLS.has(toolName)) {
-    push('write', firstPathField(args))
+    // 2026-12-11（C4）：write 的正文就在 `arguments.content`（`:382` 已解析成对象），
+    // 可以精确算字节；edit / apply_patch 的参数不是整篇正文，故只对 string 型 content 记。
+    const content = typeof args?.content === 'string' ? args.content : undefined
+    push('write', firstPathField(args), content === undefined ? undefined : { bytes: Buffer.byteLength(content, 'utf8') })
   } else if (toolName === 'grep' || toolName === 'glob') {
     // 有 `path` 就信 `path`；否则看 `pattern` 本身是不是路径（是通配符就不记）。
     const explicit = firstPathField(args)
@@ -415,6 +431,14 @@ export function itemsOfToolCall(toolName, rawArgs, cwd) {
 function pushItem(record, item) {
   if (!Array.isArray(record.items)) record.items = []
   const key = `${item.kind}\u0000${String(item.path).toLowerCase()}`
+  const prev = record.items.find((old) => `${old?.kind}\u0000${String(old?.path).toLowerCase()}` === key)
+  // 2026-12-11（C4）合并口径：去重键保持 `kind\0path`（判据层只读 kind/path，不能动）。
+  //   · write：每次写的字节是真的新增，累加进 `bytesTotal`（同一文件改两次 = 两次都算）；
+  //   · read：`sizeMax` 是「这个文件多大」的上限，同一文件重复读不该翻倍 ⇒ 只保留最新值；
+  //   · 其余（search / shell-*）：不带字节，行为与改动前逐字一致。
+  if (item.kind === 'write' && typeof item.bytes === 'number') {
+    item.bytesTotal = (typeof prev?.bytesTotal === 'number' ? prev.bytesTotal : 0) + item.bytes
+  }
   const kept = record.items.filter((old) => `${old?.kind}\u0000${String(old?.path).toLowerCase()}` !== key)
   kept.push(item)
   while (kept.length > WORKLOG_ITEMS_MAX) kept.shift()

@@ -49,6 +49,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { readWorklogOf } from './blackpig-worklog.mjs'
 
 /** 台账目录名，落在 `os.homedir()/.dsh/` 下。 */
 export const MISSIONS_DIR_NAME = 'blackpig-missions'
@@ -141,6 +142,11 @@ function normalizeItem(raw) {
     state: STATE_OPEN,
     ...Number.isFinite(raw.reportAt) && raw.reportAt > 0 ? { reportAt: raw.reportAt } : {},
     ...Number.isFinite(raw.reportBytes) && raw.reportBytes > 0 ? { reportBytes: raw.reportBytes } : {},
+    // 2026-12-11（C5）：这三个是「用量可见」批次的新字段。**读白名单与写白名单必须同时加**，
+    // 否则写完读回就被这里静默丢掉（白名单是手写的，没有 schema 报错）。
+    ...Number.isFinite(raw.ctxAtStart) && raw.ctxAtStart >= 0 && raw.ctxAtStart <= 100 ? { ctxAtStart: raw.ctxAtStart } : {},
+    ...Number.isFinite(raw.ctxAtStartWindow) && raw.ctxAtStartWindow > 0 ? { ctxAtStartWindow: raw.ctxAtStartWindow } : {},
+    ...typeof raw.ctxAtStartFrom === 'string' && raw.ctxAtStartFrom !== '' ? { ctxAtStartFrom: raw.ctxAtStartFrom } : {},
     ...typeof raw.note === 'string' && raw.note !== '' ? { note: raw.note } : {},
   }
 }
@@ -290,6 +296,145 @@ export function markReported({ callerSessionId, childId, at, bytes, warn } = {})
   } catch {
     return false
   }
+}
+
+/**
+ * 2026-12-11（C2）：把子会话**第一次 `tool/call`** 时抓到的上下文占用写进现有派活条目。
+ *
+ * 语义：`ctxAtStart` = 那一刻 `contextPressure` 的百分比；`ctxAtStartWindow` = 当时的分母；
+ * `ctxAtStartFrom` = 来源标记（当前只有 `'first-call'`）。**拿不到就不写**，绝不写 0。
+ * 旁路：找不到条目 / 台账读不到 / 写盘失败都静默返回 false，不影响任何派发路径。
+ *
+ * @param {object} input
+ * @param {string} input.callerSessionId - 协调者会话 id。
+ * @param {string} input.childId - 子会话 id。
+ * @param {number} input.pct - 0–100 的占用百分比。
+ * @param {number} [input.window] - 当时的 contextWindow（分母）；非法则不写该字段。
+ * @param {string} [input.from] - 来源标记，默认 `'first-call'`。
+ * @param {Function} [input.warn] - warn。
+ * @returns {boolean} 是否真的写进了现有条目。
+ */
+export function markCtxAtStart({ callerSessionId, childId, pct, window, from, at, warn } = {}) {
+  try {
+    if (typeof callerSessionId !== 'string' || callerSessionId === '') return false
+    if (typeof childId !== 'string' || childId === '') return false
+    if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0 || pct > 100) return false
+    const current = readMissions(callerSessionId, warn)
+    if (current.readable !== true) return false
+    const index = current.items.findIndex((item) => item.childId === childId)
+    if (index === -1) return false
+    // 已经抓过就不覆盖：起点必须是**第一次** tool/call 那一刻的快照。
+    if (Number.isFinite(current.items[index]?.ctxAtStart)) return false
+    const next = current.items.map((item, i) => {
+      if (i !== index) return item
+      return {
+        ...item,
+        ctxAtStart: pct,
+        ...Number.isFinite(window) && window > 0 ? { ctxAtStartWindow: window } : {},
+        ctxAtStartFrom: typeof from === 'string' && from !== '' ? from : 'first-call',
+      }
+    })
+    const result = writeMissions(callerSessionId, next, warn)
+    return result.written > 0
+  } catch {
+    return false
+  }
+}
+
+/** 时长 → `1h02m` / `4m12s` / `37s`（拿不到就是空串）。 */
+export function formatTook(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  const sec = Math.round(ms / 1000)
+  if (sec < 60) return `${sec}s`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min}m${String(sec % 60).padStart(2, '0')}s`
+  return `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}m`
+}
+
+/** 字节 → `12.4 KB` / `980 B`（拿不到就是空串）。 */
+export function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return ''
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  return `${Math.round(bytes / 102.4) / 10} KB`
+}
+
+/**
+ * 2026-12-11（C3）：一条台账记录的「用量可见」四行。
+ *
+ * 每个数字**自带括号注解**（防止大脑自己发明用法）；取不到的项整行省略，
+ * 不写 `unknown`、不写 0。四行都由调用方原样拼进回执 / 清单，别改文案。
+ *
+ * @param item - 台账记录。
+ * @param settled - `settledChildRecords()` 的 Map（可为 null）。
+ * @param now - 当前毫秒。
+ * @returns {string[]} 0–4 行。
+ */
+export function missionMetricsLines(item, settled, now) {
+  const out = []
+  try {
+    // 注解目的（2026-12-11）：这些数告诉大脑「这项任务有多重、换个人重做要重付多少」，
+    // 用来支撑「接着用同一个 worker 还是新开」的判断；它们不是选人排名，也不能跨任务横比。
+    // 每个数字必须与它自己的括号注解同一行；取不到的项整行省略，不写 unknown、不写 0。
+    const at = Number.isFinite(now) ? now : Date.now()
+    const childId = typeof item?.childId === 'string' ? item.childId : ''
+    const record = readWorklogOf(childId) ?? null
+    // ① took：派活时刻 → 交付时刻（reportAt 优先，其次结算台账的 at；都没有 = 还没交付，省略）。
+    const start = Number.isFinite(item?.dispatchedAt) && item.dispatchedAt > 0 ? item.dispatchedAt : NaN
+    const settledRec = settled !== null && settled !== undefined && typeof settled.get === 'function'
+      ? settled.get(childId)
+      : undefined
+    const end = Number.isFinite(item?.reportAt) && item.reportAt > 0
+      ? item.reportAt
+      : (Number.isFinite(settledRec?.at) && settledRec.at > 0 ? settledRec.at : NaN)
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+      const took = formatTook(end - start)
+      if (took !== '') out.push(`took ${took} (wall-clock from dispatch to delivery, incl. queueing and model latency; NOT task weight - use it to spot a stall and to size similar jobs)`)
+    }
+    // ② wrote：只算 write 类且拿到精确字节的那些（`bytesTotal` 是同一文件多次写的累加）。
+    let wrote = 0
+    let wroteKnown = false
+    for (const it of Array.isArray(record?.items) ? record.items : []) {
+      if (it?.kind !== 'write') continue
+      if (typeof it.bytesTotal === 'number' && Number.isFinite(it.bytesTotal) && it.bytesTotal >= 0) {
+        wrote += it.bytesTotal
+        wroteKnown = true
+      }
+    }
+    if (wroteKnown) out.push(`wrote ${formatBytes(wrote)} (exact bytes written; the more, the costlier to redo elsewhere)`)
+    // ③ read：`sizeMax` 是文件大小上限，按不同路径求和（同一文件重复读不翻倍）。
+    let readMax = 0
+    let readKnown = false
+    for (const it of Array.isArray(record?.items) ? record.items : []) {
+      if (it?.kind !== 'read') continue
+      if (typeof it.sizeMax === 'number' && Number.isFinite(it.sizeMax) && it.sizeMax >= 0) {
+        readMax += it.sizeMax
+        readKnown = true
+      }
+    }
+    if (readKnown) out.push(`read <=${formatBytes(readMax)} (upper bound of bytes read - file size, not offset-limited reads, and shell-side IO not counted; the more read, the more a fresh worker would re-pay)`)
+    // ④ ctx：起点（C2 抓的）→ 终点（worklog 的 dispose 快照）。
+    //    · 任一端未知 ⇒ 整行省略（不写 unknown、不写 0）；
+    //    · 两端都在但窗口不同 ⇒ 降级成「只并列两端」，不写点差、不许当涨幅；
+    //    · 两端同窗口 ⇒ 写点差，并注明「只有①输入就是这次的②还有余量，复用才划算」。
+    const from = Number.isFinite(item?.ctxAtStart) ? item.ctxAtStart : NaN
+    const to = Number.isFinite(record?.ctxPct) ? record.ctxPct : NaN
+    const wFrom = Number.isFinite(item?.ctxAtStartWindow) ? item.ctxAtStartWindow : NaN
+    const wTo = Number.isFinite(record?.ctxPctWindow) ? record.ctxPctWindow : NaN
+    if (Number.isFinite(from) && Number.isFinite(to)) {
+      const a = Math.round(from)
+      const b = Math.round(to)
+      const sameWindow = Number.isFinite(wFrom) && Number.isFinite(wTo) && wFrom === wTo
+      if (sameWindow) {
+        const delta = b - a
+        out.push(`ctx ${a}% -> ${b}% (this job took ${delta} points of its context - the more it loaded, the more a fresh worker would have to re-read. Reuse pays only when (a) it already holds this task's INPUT and (b) it still has headroom; do NOT compare across different tasks)`)
+      } else {
+        out.push(`ctx ${a}% -> ${b}% (two different windows - both ends only, no delta; do not compare across tasks)`)
+      }
+    }
+  } catch {
+    // 用量行是旁路：读盘失败就当没有，绝不影响结算与回执。
+  }
+  return out
 }
 
 /** brief 摘录：压成一行 + 截到 80 字（记录不该把整份 brief 抄进盘）。 */
@@ -604,6 +749,8 @@ export function unclosedBlock(callerSessionId, options = {}) {
     // 括号里只有「确定知道的那几样」，逗号拼接；两样都没有就写 `?`（不好看，但诚实）。
     const detail = [status, ago].filter((part) => part !== '').join(', ')
     lines.push(`UNCLOSED: ${item.task} (${detail === '' ? '?' : detail}) — 重派或 \`task: ${item.task} CLOSE\``)
+    // 2026-12-11（C3）：用量行紧跟在它自己那条 UNCLOSED 下面（数字与括号注解同一行）。
+    for (const metricLine of missionMetricsLines(item, settled, at)) lines.push('  ' + metricLine)
   }
   const hidden = open.length - Math.min(open.length, max)
   if (hidden > 0) lines.push(`+${hidden} more`)
