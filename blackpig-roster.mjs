@@ -2033,7 +2033,7 @@ async function queryWorkerList(ctx, sender, near) {
         const kind = raw === 'shell-write' ? 'write' : raw
         counts.set(kind, (counts.get(kind) ?? 0) + 1)
       }
-      hitKinds = [...counts.entries()].map(([kind, n]) => `${kind}x${n}`).join(', ')
+      hitKinds = [...counts.entries()].map(([kind, n]) => `${kind} x${n}`).join(', ')
     }
     // 改动 11：活投影 → worklog 的 dispose 快照；都没有才是 unknown（不按 0 处理）。
     const occupancy = ctxOccupancyForQuery(ctx, childId, record)
@@ -3133,7 +3133,7 @@ export function apply(ctx, config) {
             const kind = hit.kind === 'shell-write' ? 'write' : hit.kind
             counts.set(kind, (counts.get(kind) ?? 0) + 1)
           }
-          const summary = [...counts.entries()].map(([kind, n]) => `${kind}x${n}`).join(', ')
+          const summary = [...counts.entries()].map(([kind, n]) => `${kind} x${n}`).join(', ')
           return `[REUSE-MISSED?] ${id8Of(item.id)} touched this brief's INPUT (${summary})` +
             ' - if it is still the same job, prefer reuseId cold-resume; directory-only or parent-dir searches do not count.'
         }).join('\n')

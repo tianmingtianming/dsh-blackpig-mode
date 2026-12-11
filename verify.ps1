@@ -127,7 +127,7 @@ $expected = [ordered]@{
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    = 50046  # 2026-12-09 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
     'guard-v10.mjs'       = 231069  # 2026-12-09 实测（原 221931：团队工具口径注释等后续改动）
-    'blackpig-roster.mjs' = 206722  # 2026-12-11 实测（原 194995：用量可见 C1 回执 ctx 行 + 首次 tool/call 起点）
+    'blackpig-roster.mjs' = 206724  # 2026-12-11 实测（原 206722：kind 与计数之间补空格，readx1 -> read x1）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 38694  # 2026-12-11 实测（原 29923：markCtxAtStart + 用量指标行 + 白名单三字段）
     'blackpig-worklog.mjs' = 30932  # 2026-12-11 实测（原 29117：write 精确字节 + read sizeMax）
