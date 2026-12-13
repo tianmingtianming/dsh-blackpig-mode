@@ -125,7 +125,7 @@ $expected = [ordered]@{
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    =  52252  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
+    'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
     'guard-v10.mjs'       =  228364  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
     'blackpig-roster.mjs' =   221247  # 2026-12-13 实测（问题维度：question/未齐硬闸）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
@@ -721,7 +721,7 @@ $personaNeedles = @(
     'targetState=finished'
     'A completion notice arrives on its own'
     'ask_user_question'
-    '>=2'
+    'Never answer only some'
     'no usable subagent exists'
     'based on your findings, fix it'
     'spend it sparingly'
@@ -733,6 +733,10 @@ $personaBanned = @(
     'Deliver files, not paths'
     'suitable:'
     '(N tools)'
+    'A batch reports once'
+    'All returned" means every dispatched subagent'
+    'Close a batch when every dispatched subagent'
+    'you asked these N items'
 )
 # <<< PERSONA_ASSERTIONS
 $personaProblems = New-Object System.Collections.ArrayList
@@ -757,6 +761,8 @@ try {
     $personaText = ($blockLines -join "`n")
     $personaParas = @($personaText -split "\r?\n\r?\n" | Where-Object { $_.Trim() -ne '' })
     # 2026-11-27：批四人格压缩后为 10 段（新增 "One brief, one deliverable." 段）
+    # 2026-12-13：人格精简（流程交给代码）仍 10 段；needle 去掉已删句里的 '>=2'，
+    #            反断言锁住被删的批报/清单枚举流程句，防止回灌。
     if ($personaParas.Count -ne 10) { [void]$personaProblems.Add("人格段数=$($personaParas.Count)（应为 10）") }
     foreach ($needle in $personaNeedles) {
         if (-not $cordisRaw.Contains($needle)) { [void]$personaProblems.Add("缺 needle: $needle") }
