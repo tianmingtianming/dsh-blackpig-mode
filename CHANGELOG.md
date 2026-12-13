@@ -8,6 +8,7 @@
 - **question 必填**：`blackpig_subagent_preset` 新增 `question`（清单条目 id）。root 协调者**必填**，缺 → `question-required`，不存在 → `question-unknown`；非 root worker **可继承**：省略时沿 `parentSessionId` 找最近的、带 worker 条目的问题，找到即登记，找不到仍派活（只是不登记）。成功回执末尾带 `[PENDING] <id>: N running`。
 - **未齐硬闸**：`blackpig_progress_update` 把 `checking` 变成登记 worker；该问题仍有 `running` worker 时拒绝 `answered`（`question-workers-pending`）。`reported` / `failed` / `empty-report` / `timeout` 才算结算，不拦。
 - **待齐提醒**：`blackpig-watchdog` 在「回来一个但未齐」时写 `[PENDING]` runtime-context 快照（`blackpig-ctx-reminder`），按会话去重、至少 5 分钟一条；全部结算/清空后自动撤下。watchdog 新增 `reported` / `failed` / `empty-report` 分类与 `timeout` 超时扫描。
+- **apply_patch 内容级校验**：apply_patch 补上内容级校验：delete→add / update 回写旧版本在落盘前被 `FS_STALE_OLD_VERSION_WRITE` 拒绝；解析失败保守跳过并限频告警。
 
 ## 2026-12-11（版本号仍 1.1.0）：worker 用量可见 + 复用的两条软行为
 

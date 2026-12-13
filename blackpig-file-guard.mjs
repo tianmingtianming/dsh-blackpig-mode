@@ -1264,17 +1264,23 @@ function hasRunningPeer(ctx, selfSessionId) {
  *   · `write`   —— `actor.arguments.content` 是整份新内容，零 I/O 可算；
  *   · `edit`    —— 读当前内容后按宿主 `literalEdit` 语义求 after
  *                  （`dsh-util-file-operations` 的 normalize/split/join 同款）；
- *   · `apply_patch` / 其它 —— 只有整包 patch 文本，拿不到单文件 after ⇒ 降级跳过。
+ *   · `apply_patch` —— 用 `@deepseek-ai/dsh-fs-patch` 的 `parsePatch()` 按路径
+ *                  挑出属于当前 target 的操作，再取该路径「最后一次写内容」的 after：
+ *                  `add` 直接用 `operation.content`；普通 `update` 读当前文本后用
+ *                  `applyHunks()` 求 after；`delete` / `move` 不产生本路径的新内容 ⇒
+ *                  跳过（delete 仍只由 claim 管，move 行为不变）。
  *
  * @param ctx - 插件上下文（取 fs 服务）。
  * @param target - 宿主 target。
  * @param actor - ToolExecution（`name` / `arguments` / `signal`）。
+ * @param warn - 限频 warn（解析/读盘失败时记一条，绝不因此拒绝）。
  * @returns 64 位 hex 或 undefined。
  */
-async function intentAfterHash(ctx, target, actor) {
+async function intentAfterHash(ctx, target, actor, warn = () => {}) {
   const name = actor?.name
   const args = actor?.arguments
   if (name === 'write' && typeof args?.content === 'string') return contentHash(args.content)
+  if (name === 'apply_patch') return applyPatchAfterHash(ctx, target, actor, warn)
   if (name !== 'edit') return undefined
   if (typeof args?.old_string !== 'string' || typeof args?.new_string !== 'string') return undefined
   const fsService = resolveFs(ctx)
@@ -1294,6 +1300,178 @@ async function intentAfterHash(ctx, target, actor) {
   if (matches === 0) return undefined
   if (args.replace_all !== true && matches > 1) return undefined
   return contentHash(before.split(oldString).join(normalizeCrlf(args.new_string)))
+}
+
+/** `apply_patch` 解析/读盘问题的 warn 限频窗口：同一原因最多每 5 分钟一条。 */
+const APPLY_PATCH_WARN_INTERVAL_MS = 5 * 60 * 1000
+
+/** `apply_patch` 解析/读盘问题的 warn 限频表（键 = 原因/路径，值 = 上次 warn 时刻）。 */
+const applyPatchWarnAt = new Map()
+
+/**
+ * `apply_patch` 内容校验的限频 warn。
+ *
+ * 为什么必须限频：一次 `apply_patch` 会按目标文件多次触发 intent（preflight + commit
+ * 各一轮，多文件时每个 target 一次），解析失败若无条件 warn 会在一次调用里刷出十几条。
+ * 同一键 5 分钟内只记一条；失败本身**不阻断**任何 patch（保守跳过）。
+ *
+ * @param warn - 插件实例的 warn。
+ * @param key - 限频键（`parse` / `read:<path>` / `match:<path>`）。
+ * @param text - 给日志的说明。
+ */
+function warnApplyPatchLimited(warn, key, text) {
+  const now = Date.now()
+  const last = applyPatchWarnAt.get(key)
+  if (typeof last === 'number' && now - last < APPLY_PATCH_WARN_INTERVAL_MS) return
+  if (applyPatchWarnAt.size > 256) applyPatchWarnAt.clear()
+  applyPatchWarnAt.set(key, now)
+  try {
+    warn(`apply_patch stale check skipped (conservative): ${text}`)
+  } catch {
+    // 日志通道不可用不能反过来阻断写入。
+  }
+}
+
+/** 懒加载 `@deepseek-ai/dsh-fs-patch`：解析失败只降级，绝不让插件启动即崩。 */
+let fsPatchModulePromise
+function loadFsPatchModule() {
+  if (fsPatchModulePromise === undefined) {
+    fsPatchModulePromise = import('@deepseek-ai/dsh-fs-patch').catch((error) => {
+      fsPatchModulePromise = undefined
+      throw error
+    })
+  }
+  return fsPatchModulePromise
+}
+
+/** 路径比较口径：反斜杠统一、去尾斜杠、小写（与 `staleRecordPath` 的 normalized 同口径）。 */
+function comparablePathOf(value) {
+  if (typeof value !== 'string' || value === '') return ''
+  return value.replace(/\\/g, '/').replace(/\/+$/u, '').toLowerCase()
+}
+
+/**
+ * 判断 patch 里的一个路径是否就是当前 target。
+ *
+ * 依次比对：
+ *   ① 绝对化后的路径 vs `target.targetKey`（realpath）与 `target.displayPath`；
+ *   ② （拿不到 cwd 时）相对路径 vs 显示路径的后缀 —— 只是兜底，可能嘶配，故只在
+ *      cwd 缺失时用；宁可漏判（跳过校验）也不误判到别的文件。
+ *
+ * @param rawPath - patch 里写的路径（通常相对会话 cwd）。
+ * @param target - 宿主 target。
+ * @param cwd - 会话 cwd。
+ * @returns 是否匹配。
+ */
+function patchPathMatchesTarget(rawPath, target, cwd) {
+  const raw = comparablePathOf(rawPath)
+  if (raw === '') return false
+  const aliases = new Set([
+    comparablePathOf(target?.targetKey),
+    comparablePathOf(target?.displayPath),
+  ].filter((value) => value !== ''))
+  if (cwd !== undefined && cwd !== null && cwd !== '') {
+    try {
+      const absolute = comparablePathOf(path.resolve(cwd, rawPath))
+      if (aliases.has(absolute)) return true
+    } catch {
+      // resolve 失败：退回下面的原样比较。
+    }
+  }
+  if (aliases.has(raw)) return true
+  // cwd 缺失时才允许后缀兜底（相对路径只能这样对上绝对显示路径）。
+  if (cwd === undefined || cwd === null || cwd === '') {
+    for (const alias of aliases) {
+      if (alias.endsWith('/' + raw)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * 从整包 patch 里挑出属于当前 target 的 after 内容并算哈希。
+ *
+ * @param ctx - 插件上下文。
+ * @param target - 宿主 target。
+ * @param actor - ToolExecution（`arguments.input` 是整包 patch）。
+ * @param warn - 限频 warn。
+ * @returns 64 位 hex 或 undefined（解析失败 / 读盘失败 / 没有该文件的写操作）。
+ */
+async function applyPatchAfterHash(ctx, target, actor, warn) {
+  const patch = actor?.arguments?.input
+  if (typeof patch !== 'string' || patch === '') return undefined
+  let parsed
+  try {
+    const module = await loadFsPatchModule()
+    parsed = module.parsePatch(patch)
+  } catch (error) {
+    warnApplyPatchLimited(
+      warn,
+      'parse',
+      'cannot load or parse dsh-fs-patch: ' + (error instanceof Error ? error.message : String(error)),
+    )
+    return undefined
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) return undefined
+  const cwd = (() => {
+    try {
+      return actor?.agent?.session?.header?.cwd
+    } catch {
+      return undefined
+    }
+  })()
+  // 同一 target 可能被多次操作（典型：delete 后 add 同一路径）——只看**最后一次写内容**。
+  let last
+  for (const operation of parsed) {
+    if (operation === null || typeof operation !== 'object') continue
+    if (!patchPathMatchesTarget(operation.path, target, cwd)) continue
+    last = operation
+  }
+  if (last === undefined) {
+    warnApplyPatchLimited(warn, `match:${comparablePathOf(target?.displayPath)}`, 'no patch operation matched this target path')
+    return undefined
+  }
+  // `delete` 只删内容；`update` + `moveTo` 是 move —— 两者都不写「本路径的新内容」。
+  if (last.kind === 'delete') return undefined
+  if (last.kind === 'update' && typeof last.moveTo === 'string' && last.moveTo !== '') return undefined
+  if (last.kind === 'add') {
+    if (typeof last.content !== 'string') return undefined
+    return contentHash(last.content)
+  }
+  if (last.kind !== 'update' || !Array.isArray(last.hunks)) return undefined
+  const fsService = resolveFs(ctx)
+  if (fsService === undefined || typeof fsService.readText !== 'function') {
+    warnApplyPatchLimited(warn, `read:${comparablePathOf(target?.displayPath)}`, 'fs.readText is unavailable')
+    return undefined
+  }
+  let before
+  try {
+    before = await fsService.readText(target, actor?.signal)
+  } catch (error) {
+    warnApplyPatchLimited(
+      warn,
+      `read:${comparablePathOf(target?.displayPath)}`,
+      'cannot read the current file: ' + (error instanceof Error ? error.message : String(error)),
+    )
+    return undefined
+  }
+  if (typeof before !== 'string') return undefined
+  try {
+    const module = await loadFsPatchModule()
+    const applied = module.applyHunks(normalizeCrlf(before), last.hunks)
+    if (applied === null || typeof applied !== 'object' || applied.ok !== true || typeof applied.after !== 'string') {
+      warnApplyPatchLimited(warn, `apply:${comparablePathOf(target?.displayPath)}`, 'applyHunks did not produce an after text')
+      return undefined
+    }
+    return contentHash(applied.after)
+  } catch (error) {
+    warnApplyPatchLimited(
+      warn,
+      `apply:${comparablePathOf(target?.displayPath)}`,
+      'applyHunks threw: ' + (error instanceof Error ? error.message : String(error)),
+    )
+    return undefined
+  }
 }
 
 /**
@@ -1744,6 +1922,29 @@ export function apply(ctx, config) {
 
           let currentIntent
           try {
+            // ── 3.0（apply_patch delete→add）：删除前拦住“删完再写回旧内容” ──
+            // 为什么必须在这里拦：宿主 `preflight` 对 delete 之后的 add 会因
+            // `state.touched` 跳过 destination intent，add 的 stale 校验要等到 commit
+            // 才触发；那时 delete 已经落盘，文件就没了（实测：Patch stopped after
+            // 1 of 2 operations，add 被拒但 delete 已完成）。
+            // 判据只针对 **apply_patch 且同一 target 后面还有写内容操作** 的补丁：
+            // 取该 target 的最后一次写后内容，若命中历史旧版本 ⇒ 在 delete 之前拒。
+            // 单独 delete / delete 后接新内容 / move 全不受影响（仍只 claim）。
+            if (staleEnabled && staleOldVersionEnabled && event === 'fs/delete-intent' && actor?.name === 'apply_patch') {
+              try {
+                const record = staleRecordPath(target, actor)
+                const baseline = record === undefined ? undefined : readStaleRecord(record)
+                if (baseline !== undefined && typeof baseline.latestHash === 'string') {
+                  const afterHash = await applyPatchAfterHash(ctx, target, actor, warn)
+                  if (typeof afterHash === 'string' && afterHash !== baseline.latestHash && baseline.history.includes(afterHash)) {
+                    throw new FsError(oldVersionMessage(target, afterHash, baseline), FS_STALE_OLD_VERSION_WRITE)
+                  }
+                }
+              } catch (error) {
+                if (error instanceof FsError && error.code === FS_STALE_OLD_VERSION_WRITE) throw error
+                // 解析 / 读盘失败 ⇒ 保守跳过，删除照旧（不因守卫自身故障拒删）。
+              }
+            }
             // ── stale 判定：只在 claim 已放行之后跑；delete 不判定 stale ──
             if (staleEnabled && event !== 'fs/delete-intent') {
               staleStats.checks += 1
@@ -1758,14 +1959,15 @@ export function apply(ctx, config) {
               await decideStale(ctx, target, actor, staleStats, warn, staleOldVersionEnabled)
 
               // ── 3.0：提交前内容历史校验（不再等写后 fs/observed）──
-              // write 零 I/O；edit 读盘重算 after；apply_patch 拿不到单文件 after ⇒ 降级跳过。
+              // write 零 I/O；edit 读盘重算 after；apply_patch 解析 patch 取单文件 after
+              //（add 直接取 content，普通 update 用 applyHunks；见 applyPatchAfterHash）。
               // 只判定、不写基线、不落盘；命中历史版本立即拒绝，claim 由下面的 catch 撤销。
               if (staleOldVersionEnabled) {
                 try {
                   const record = staleRecordPath(target, actor)
                   const baseline = record === undefined ? undefined : readStaleRecord(record)
                   if (baseline !== undefined && typeof baseline.latestHash === 'string') {
-                    const afterHash = await intentAfterHash(ctx, target, actor)
+                    const afterHash = await intentAfterHash(ctx, target, actor, warn)
                     if (typeof afterHash === 'string' && afterHash !== baseline.latestHash && baseline.history.includes(afterHash)) {
                       throw new FsError(oldVersionMessage(target, afterHash, baseline), FS_STALE_OLD_VERSION_WRITE)
                     }
