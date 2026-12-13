@@ -31,6 +31,83 @@ export const CTX_REMINDER_TEXT =
 /** 注册的 context 名。 */
 export const CTX_CONTEXT_NAME = 'blackpig:context-state'
 
+/**
+ * 待齐提醒的 context 名（与压缩提醒分两个快照：语义不同、去重口径也不同）。
+ *
+ * 文本由 `blackpig-watchdog` 在结算 / 超时后写入；这里只负责渲染与撤回，
+ * 不自己判断「齐没齐」—— 唯一的状态来源是 task-list 条目里的 `workers` 数组。
+ */
+export const PENDING_CONTEXT_NAME = 'blackpig:pending-workers'
+
+/** 同一状态最多每 5 分钟重新推送一次（需求原文：状态未变化时不重复注入）。 */
+export const PENDING_MIN_INTERVAL_MS = 5 * 60 * 1000
+
+/** 进程内待齐提醒状态：`{ bySession: Map<sessionId, { text, at }> }`。 */
+const PENDING_STATE_KEY = Symbol.for('dsh-blackpig-mode:pending-reminder:v1')
+
+/** 取（或建）待齐提醒状态。 */
+function pendingStateOf() {
+  let bag = globalThis[PENDING_STATE_KEY]
+  if (!bag || !(bag.bySession instanceof Map)) {
+    bag = { bySession: new Map() }
+    globalThis[PENDING_STATE_KEY] = bag
+  }
+  return bag
+}
+
+/**
+ * 写入一条待齐提醒（由 watchdog 在「回来一个但未齐」时调用）。
+ *
+ * 去重口径：正文逐字相同且距上次写入不足 {@link PENDING_MIN_INTERVAL_MS}
+ * ⇒ 不重复注入；正文变化 ⇒ 立即更新；空正文 ⇒ 撤下快照。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @param text - 提醒正文（多行）；空串表示撤下。
+ * @param at - 时刻（ms，默认 `Date.now()`）。
+ * @returns `{ changed: boolean, text: string }`。
+ */
+export function setPendingReminder(sessionId, text, at) {
+  if (typeof sessionId !== 'string' || sessionId === '') return { changed: false, text: '' }
+  const state = pendingStateOf()
+  const now = typeof at === 'number' && Number.isFinite(at) ? at : Date.now()
+  const value = typeof text === 'string' ? text.trim() : ''
+  const existing = state.bySession.get(sessionId)
+  if (value === '') {
+    if (existing === undefined) return { changed: false, text: '' }
+    state.bySession.delete(sessionId)
+    try { console.log('blackpig-ctx-reminder: [PENDING] cleared') } catch { /* ignore */ }
+    return { changed: true, text: '' }
+  }
+  if (existing !== undefined && existing.text === value && now - existing.at < PENDING_MIN_INTERVAL_MS) {
+    return { changed: false, text: value }
+  }
+  state.bySession.set(sessionId, { text: value, at: now })
+  try { console.log(`blackpig-ctx-reminder: ${value}`) } catch { /* ignore */ }
+  return { changed: true, text: value }
+}
+
+/**
+ * 读一条待齐提醒（快照 `text()` 每步都会调用；没有就返回 ''）。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @returns 提醒正文或 ''。
+ */
+export function pendingReminderOf(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return ''
+  return pendingStateOf().bySession.get(sessionId)?.text ?? ''
+}
+
+/**
+ * 清掉某会话的待齐提醒（会话销毁时用；**不要**在 `agent/status=idle` 清 ——
+ * 提醒必须在「协调者结束回合、孩子随后回来」的窗口里继续存在）。
+ *
+ * @param sessionId - 会话 id。
+ */
+export function clearPendingReminder(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  pendingStateOf().bySession.delete(sessionId)
+}
+
 /** 提醒线 = 压缩线(%) − 本值。 */
 export const CTX_LEAD_PCT = 15
 /** 复位线再低本值（防在提醒线上下抖动）。 */
@@ -243,6 +320,20 @@ function installSnapshot(ctx, agent, toolSurfaceOk) {
         return entry?.active === true ? CTX_REMINDER_TEXT : ''
       },
     })
+    // 待齐提醒：独立快照位，order 紧挨压缩提醒之后。文本来自 watchdog 的写入，
+    // 全部 worker 回来 / 出错撤下时 `setPendingReminder(id, '')` 会把这里变回 ''。
+    agentScope.systemPrompt.context({
+      name: PENDING_CONTEXT_NAME,
+      order: 1011,
+      interpolate: false,
+      text: () => {
+        const preset = presetAllows(ctx, agent)
+        const allowed = preset === true || (preset === undefined && toolSurfaceOk() === true)
+        if (!allowed) return ''
+        const id = sessionIdOfAgent(agent)
+        return id === undefined ? '' : pendingReminderOf(id)
+      },
+    })
   })
   return () => { try { fiber?.dispose?.() } catch { /* ignore */ } }
 }
@@ -270,6 +361,7 @@ export function apply(ctx, config) {
     ctx.on('agent/disposed', ({ agent }) => {
       try { fibers.get(agent)?.() } catch { /* ignore */ }
       fibers.delete(agent); surface.delete(agent)
+      try { clearPendingReminder(sessionIdOfAgent(agent)) } catch { /* ignore */ }
     })
   } catch { /* ignore */ }
 

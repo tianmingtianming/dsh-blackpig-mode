@@ -57,6 +57,14 @@ import { closeMission, formatAgo, markCtxAtStart, missionMetricsLines, parseClos
 // `readWorklogOf()` 的本地副本读（见该函数注释，preset 层不要跨层挂载 profile 层的监听器；
 // 那条纪律针对的是 `apply()`，不是这几个纯函数）。
 import { absolutePath, readWorklogOf as readWorklogRecord, recordCtxPct, WORKLOG_ITEMS_MAX, WORKLOG_TTL_MS } from './blackpig-worklog.mjs'
+// 问题维度（2026-12-13）：派活必须登记到清单条目；未齐时 progress_update 的硬闸读同一张表。
+// 这里只 import 纯函数，不调用 task-list 的 `apply()`（工具仍在 preset 层注册）。
+import {
+  inheritableQuestionOf,
+  questionIdsOf,
+  questionItemOf,
+  registerQuestionWorker,
+} from './blackpig-task-list.mjs'
 
 
 /**
@@ -1348,6 +1356,59 @@ function sessionIdOfAgent(agent) {
     // 连 agent.id 都读不出：调用方按「没有身份」处理。
   }
   return undefined
+}
+
+/**
+ * 读调用方的会话头（读不到返回 undefined；不抛）。
+ *
+ * @param agent - 宿主 agent 对象。
+ * @returns 会话头对象或 undefined。
+ */
+function callerHeaderOf(agent) {
+  try {
+    const header = agent?.session?.header
+    return header !== null && typeof header === 'object' ? header : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 调用方是不是**根会话（协调者）**。
+ *
+ * 判据按可靠性排序：
+ *   ① `header.delegationDepth` 是数字 ⇒ 只有 `0` 是 root（这是宿主持久化的权威字段）；
+ *   ② 有 `parentSession` / `parentId` ⇒ 不是 root；
+ *   ③ `header.origin === 'subagent'` ⇒ 不是 root；
+ *   ④ 头读不到 / 没有任何子会话标记 ⇒ **按 root 处理（fail closed）**：
+ *      宁可让一个身份不明的调用方补 `question`，也不要让协调者绕过硬闸。
+ *
+ * @param agent - 宿主 agent 对象。
+ * @returns 是否 root。
+ */
+function callerIsRoot(agent) {
+  const header = callerHeaderOf(agent)
+  if (header === undefined) return true
+  if (typeof header.delegationDepth === 'number' && Number.isFinite(header.delegationDepth)) {
+    return header.delegationDepth === 0
+  }
+  const parent = header.parentSession ?? header.parentId
+  if (typeof parent === 'string' && parent !== '') return false
+  if (header.origin === 'subagent') return false
+  return true
+}
+
+/**
+ * 调用方的直接父会话 id（`parentSession` 优先，旧字段 `parentId` 兜底）。
+ *
+ * @param agent - 宿主 agent 对象。
+ * @returns 父会话 id 或 ''。
+ */
+function immediateParentOf(agent) {
+  const header = callerHeaderOf(agent)
+  if (header === undefined) return ''
+  const parent = header.parentSession ?? header.parentId
+  return typeof parent === 'string' ? parent : ''
 }
 
 /**
@@ -2906,6 +2967,78 @@ export function apply(ctx, config) {
   // 并指路 `blackpig_query({near})`。留着这个函数会让下一个人以为「候选还能给、只是当前关掉了」。
 
   /**
+   * 读任意一个会话 id 的父会话（活 agent 优先，冷会话退 `sessionQuery.observeSession`）。
+   *
+   * 只服务「worker 不传 question 时沿 parentSessionId 往上找」这一条路径；正常协调者
+   * 派活完全不调用它（零成本）。任何失败返回 '' —— 继承链断掉时按「找不到」处理，
+   * 仍然允许派活（绝不因为查父会话失败而拒活）。
+   *
+   * @param sessionId - 要查父会话的会话 id。
+   * @param signal - 取消信号。
+   * @returns 父会话 id 或 ''。
+   */
+  const parentSessionIdOf = async (sessionId, signal) => {
+    if (typeof sessionId !== 'string' || sessionId === '') return ''
+    try {
+      const live = serviceNoInject(ctx, 'agents')?.get?.(sessionId)
+      const header = live?.session?.header
+      const parent = header?.parentSession ?? header?.parentId
+      if (typeof parent === 'string' && parent !== '') return parent
+    } catch {
+      // 活 agent 读不到，继续冷读。
+    }
+    let query
+    try {
+      query = serviceNoInject(ctx, 'sessionQuery')
+    } catch {
+      query = undefined
+    }
+    if (query === undefined || query === null || typeof query.observeSession !== 'function') return ''
+    let observation
+    try {
+      observation = await query.observeSession(sessionId, { signal, projectionMode: 'none' })
+      const header = observation?.header
+      const parent = header?.parentSession ?? header?.parentId
+      return typeof parent === 'string' ? parent : ''
+    } catch {
+      return ''
+    } finally {
+      // 与 reuseModeOf() 同款：lease 必须释放，否则冷会话会被钉在观察缓存里。
+      try {
+        observation?.[Symbol.dispose]?.call?.(observation)
+      } catch {
+        // 释放失败不影响继承结论。
+      }
+    }
+  }
+
+  /**
+   * 非 root 调用方不传 `question` 时，沿 `parentSessionId` 往上找最近的可继承问题。
+   *
+   * 从**直接父会话**开始（调用方自己的清单即便存在也不算「父会话当前所在的问题」），
+   * 最多 8 跳，防环。找到就返回问题 id 与其**归属会话 id**（登记必须写进归属会话的
+   * 清单，而不是调用方自己的空清单）。
+   *
+   * 找不到 ⇒ `undefined`：调用方必须允许派活、只是不登记。
+   *
+   * @param caller - 调用方 agent。
+   * @param signal - 取消信号。
+   * @returns `{ sessionId, questionId }` 或 undefined。
+   */
+  const inheritedQuestionOfCaller = async (caller, signal) => {
+    let cursor = immediateParentOf(caller)
+    const visited = new Set()
+    for (let hop = 0; hop < 8; hop += 1) {
+      if (typeof cursor !== 'string' || cursor === '' || visited.has(cursor)) break
+      visited.add(cursor)
+      const questionId = inheritableQuestionOf(cursor)
+      if (questionId !== undefined) return { sessionId: cursor, questionId }
+      cursor = await parentSessionIdOf(cursor, signal)
+    }
+    return undefined
+  }
+
+  /**
    * 派活给某个模式。
    *
    * @param args - 工具参数。
@@ -3047,6 +3180,56 @@ export function apply(ctx, config) {
     const parent = exec?.agent
     if (parent === undefined || parent === null) {
       return failure('no-caller', NO_CALLER_MESSAGE, { stop: true })
+    }
+
+    // ── 问题维度①：派活必须登记到一个已存在的清单条目（root），或继承父问题（worker）──
+    // 位置：CLOSE 分支之后（关账不派活、不需要 question）、真正派发之前（拒一次
+    // 不合格的 question 只花一个回执，放过去则是「worker 跑完却不知道回答哪条」）。
+    //
+    // 身份分开：
+    //   · root（协调者，delegationDepth === 0）**必须**传 `question`，缺了拒
+    //     `question-required`、传了不存在拒 `question-unknown`；
+    //   · 非 root（worker 派孙代理）**允许不传**：沿 parentSessionId 往上找最近的、
+    //     带 workers 条目的问题并继承。找不到 ⇒ 不登记、但仍派活（绝不拒活）。
+    //     worker 就算显式传了 question，也只能在自己会话的清单里校验（通常没有 ⇒
+    //     `question-unknown`），这是有意的：worker 没有清单工具，正常路径是「不传」。
+    const callerSessionId = callerSessionIdsOf(parent)[0] ?? ''
+    const questionRaw = typeof args?.question === 'string' ? args.question.trim() : ''
+    let questionId = questionRaw
+    let questionOwnerSessionId = callerSessionId
+    let inheritedQuestion = false
+    if (questionId === '') {
+      if (callerIsRoot(parent)) {
+        return failure(
+          'question-required',
+          'A `question` id is required: the task-list entry this worker answers (an id from `blackpig_new_task_list`, e.g. `q3`). ' +
+            'Call `blackpig_new_task_list` first if the list is empty, then resend with `question`.',
+          { stop: true },
+        )
+      }
+      const inherited = await inheritedQuestionOfCaller(parent, exec?.signal)
+      if (inherited !== undefined) {
+        questionId = inherited.questionId
+        questionOwnerSessionId = inherited.sessionId
+        inheritedQuestion = true
+      }
+    }
+    if (questionId !== '' && inheritedQuestion !== true && callerSessionId !== '') {
+      const questionItem = questionItemOf(callerSessionId, questionId)
+      if (questionItem === undefined) {
+        const known = questionIdsOf(callerSessionId)
+        return failure(
+          'question-unknown',
+          `Unknown question id ${JSON.stringify(questionId)}: it is not in this session's task list` +
+            (known.length > 0 ? ` (existing ids: ${known.join(', ')})` : ' (the list is empty)') +
+            '. Call `blackpig_new_task_list` with one `{ id, text }` per question, then dispatch with that id.',
+          {
+            stop: false,
+            nextAction: 'call blackpig_new_task_list to add this question, then resend this dispatch with its id in `question`',
+            degraded: ['question-unknown'],
+          },
+        )
+      }
     }
 
     // ── 2026-11-24：可续 worker 复用硬判据（客观名册，二选一）──────────────────
@@ -3418,6 +3601,21 @@ export function apply(ctx, config) {
               // 占用只是可选信息：读不到就不印，绝不影响这次复用。
             }
           }
+          // 问题维度②：复用也是一次派活 —— 把该 child 登记到问题下（同一 child 不重复）。
+          // `questionId === ''` = 非 root 没继承到父问题：允许复用，只是不登记。
+          let reusePendingLine = ''
+          if (questionId !== '') {
+            try {
+              const registered = registerQuestionWorker(questionOwnerSessionId, questionId, resolved.id, { deadlineMs: args?.deadlineMs })
+              if (registered.ok === true) reusePendingLine = registered.line
+              else warn(`registering the reused worker against question ${questionId} failed: ${registered.reason}`)
+            } catch (error) {
+              warn(
+                'registering the reused worker against the question threw; the resume itself succeeded. ' +
+                  'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+              )
+            }
+          }
           return {
             ok: true,
             presetId,
@@ -3428,7 +3626,9 @@ export function apply(ctx, config) {
               'Continue with `blackpig_send_to_subagent` using this childSessionId.' +
               // 软提示：复用的 worker 不在 INPUT 路径相关集合里 —— 不硬拒，只提醒。
               (reusePathUnrelated ? ' note: this worker\'s worklog has not touched this brief\'s INPUT (reuse-path-unrelated).' : '') +
-              reuseCtxLine,
+              reuseCtxLine +
+              // 问题维度的回执：立刻告诉大脑这件事还没齐（同一次派活的直接摘要）。
+              (reusePendingLine === '' ? '' : '\n' + reusePendingLine),
             evidence: { broken: null, presetId, childSessionId: resolved.id, level: 'resumed' },
             ...(reusePathUnrelated ? { degraded: ['reuse-path-unrelated'] } : {}),
           }
@@ -3503,7 +3703,6 @@ export function apply(ctx, config) {
     //
     // 失败安全：去重是省钱的保险，不是派活的前置条件 —— 任何内部异常都必须放行。
     // 只有「确定有活的重复」才拒（错误地拒死一次活的代价，远高于漏拦一次重复）。
-    const callerSessionId = callerSessionIdsOf(parent)[0] ?? ''
     let dispatchKey = ''
     if (callerSessionId !== '') {
       try {
@@ -3567,6 +3766,24 @@ export function apply(ctx, config) {
       // 1.1.0：把这个 preset 的子会话 id 记进工具面缓存（只记 childId，不覆盖已有 tools）。
       // 下一次 `list: true` 就能回看该子会话拿实测工具表，不必再派探针。写失败只 warn。
       await recordChildCapture(presetId, childSessionId)
+      // ── 问题维度②：派活成功才登记 ────────────────────────────────────────
+      // 位置在拿到 childSessionId 之后：派失败 / 没拿到 id 时，问题条目不该留下
+      // 一个永远 running 的幽灵 worker（那会让 answered 被永久硬闸住）。
+      // `questionId === ''` = 非 root 没继承到父问题：允许派活，只是不登记。
+      // 登记失败不回滚派活（worker 已经在跑），只 warn —— 但回执里不会出现 [PENDING] 行。
+      let questionPendingLine = ''
+      if (questionId !== '') {
+        try {
+          const registered = registerQuestionWorker(questionOwnerSessionId, questionId, childSessionId, { deadlineMs: args?.deadlineMs })
+          if (registered.ok === true) questionPendingLine = registered.line
+          else warn(`registering the dispatched worker against question ${questionId} failed: ${registered.reason}`)
+        } catch (error) {
+          warn(
+            'registering the dispatched worker against the question threw; the dispatch itself succeeded. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        }
+      }
       // 批二②：**派发成功后**才登记去重记录 —— 失败 / 无 childId 不该占住 slug，
       // 否则一次失败的派活会把这件事永久锁死。登记失败只 warn（去重是尽力而为）。
       if (dispatchKey !== '') {
@@ -3642,6 +3859,8 @@ export function apply(ctx, config) {
           (freshReasonEcho === '' ? '' : '\nfreshReason: ' + freshReasonEcho) +
           // 弱信号提示（不拦、不参与强制选择）：只有真的存在「只搜过上级目录」的 worker 才追加。
           (dirSearchHint === null ? '' : '\n' + dirSearchHint) +
+          // 问题维度：回执末尾追加 `[PENDING] q1: N running`，让大脑立刻知道还没齐。
+          (questionPendingLine === '' ? '' : '\n' + questionPendingLine) +
           // 未闭合清单**只有真的有**才追加；正常态逐字节与改动前一致（零输出）。
           (unclosed === '' ? '' : '\n' + unclosed),
         evidence: {
@@ -3847,6 +4066,8 @@ export function apply(ctx, config) {
         'When reusable workers already exist in this conversation you MUST choose explicitly: pass `reuseId` (a childSessionId from the roster or a prior receipt) to cold-resume one, or `fresh: true` to start a new worker; otherwise the call is refused with `reusable-worker-exists`. That refusal only tells you how many reusable workers exist — it does NOT list them, so pass `reuseId` only when you actually know the id; if you do not, call `blackpig_query` with `near: "<path>"` yourself to see who worked there before choosing. When no reusable worker exists, neither is needed. ' +
         'Briefs must be structured, because the worker sees nothing of this conversation: `TASK:` what to do, `INPUT:` which files to read (absolute paths), `OUT:` what to return (say `RESULT / EVIDENCE / FILES`, and that EVIDENCE needs `path:line` or byte counts). A brief missing any of the three is refused with `brief-not-structured`. ' +
         '`task` is a stable slug for this one job: reusing the same tag while a worker is still on it is refused with `duplicate-task` (send that worker a follow-up instead, or pick a different tag). ' +
+        // 问题维度：每条派活必须落到一条清单条目；回执给 [PENDING]，未齐时 answered 被硬闸。
+        '`question` is REQUIRED for the coordinator (root session) and must be an id already in this turn\'s task list (call `blackpig_new_task_list` first): the dispatch is registered against that entry and the receipt ends with `[PENDING] <id>: N running`. A root caller gets `question-required` / `question-unknown`. A non-root worker (nested dispatch, `delegationDepth > 0`) may omit `question`: it inherits the nearest ancestor question that has workers, registers the grandchild there, and if none exists the dispatch still succeeds (just unregistered). `blackpig_progress_update` refuses `answered` while any worker on the entry is still running (`question-workers-pending`); failed / empty-report / timeout workers are settled and never block answering. ' +
         // 批次三：任务台账的两条关闭路径 —— 模型必须知道「结算 ≠ 确认完成」，否则清单只会越来越长。
         'Every successful dispatch is recorded in a task ledger, and the receipt ends with `UNCLOSED:` lines for jobs dispatched earlier that nobody has confirmed done — a worker settling is NOT confirmation (it can finish with zero output). Close one only two ways: dispatch the same `task` slug again (the old entry is replaced), or pass `task: <slug> CLOSE` (drop it on purpose). A CLOSE call dispatches nothing and needs neither `preset` nor a structured brief. Entries never expire on their own, so an uncleared `UNCLOSED:` line means the job is still owed. ' +
         'A returned `degraded` field is absent when nothing degraded; `stop: true` means do not retry. The ' +
@@ -3887,6 +4108,24 @@ export function apply(ctx, config) {
               'and needs no `preset` / structured brief; or put one line `task: <slug> CLOSE` in the brief.',
           },
           // 2026-12-01：删除 blackpig_subagent_preset 的 list 兼容参数；模式名册唯一入口是 blackpig_query({})。
+          question: {
+            type: 'string',
+            description:
+              'The task-list entry this worker answers: an id from `blackpig_new_task_list` (e.g. `q3`). REQUIRED for the ' +
+              'coordinator (root session, `delegationDepth === 0`). A non-root worker may omit it: it inherits the nearest ' +
+              'ancestor question that already has workers, and if none exists the dispatch still succeeds without being ' +
+              'registered. The dispatch is registered against that entry, the receipt ends with `[PENDING] <id>: N running`, ' +
+              'and `blackpig_progress_update` refuses `answered` while any worker on it is still running ' +
+              '(`question-workers-pending`). An id not in the caller\'s list is refused with `question-unknown`. ' +
+              'A `task: <slug> CLOSE` call dispatches nothing and does not need it.',
+          },
+          deadlineMs: {
+            type: 'number',
+            description:
+              'Optional worker deadline in milliseconds (default 600000 = 10 minutes; values below 60000 are raised ' +
+              'to 60000). When it passes while the worker is still running, the scanner marks it `timeout` and drops ' +
+              'it from pending - a timeout never blocks answering.',
+          },
           reuseId: {
             type: 'string',
             description:

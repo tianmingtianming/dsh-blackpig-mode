@@ -197,6 +197,15 @@ import os from 'node:os'
 import path from 'node:path'
 import { markReported } from './blackpig-missions.mjs'
 import { bootSweep, RETAIN } from './blackpig-retention.mjs'
+import {
+  pendingReminderText,
+  settleQuestionWorker,
+  sweepQuestionTimeouts,
+  QUESTION_WORKER_EMPTY_REPORT,
+  QUESTION_WORKER_FAILED,
+  QUESTION_WORKER_REPORTED,
+} from './blackpig-task-list.mjs'
+import { setPendingReminder } from './blackpig-ctx-reminder.mjs'
 
 /** 全局状态键。`Symbol.for` 让同进程多份副本/多次 apply 共享同一份事实。 */
 const STATE_KEY = Symbol.for('dsh-blackpig-mode:watchdog:v1')
@@ -222,6 +231,12 @@ export const DEFAULT_TICK_MS = 30000
 
 /** 环境变量名（覆盖 tick）。 */
 export const TICK_ENV = 'DSH_BLACKPIG_WATCHDOG_TICK_MS'
+
+/** 问题 worker 超时扫描的默认间隔：30 秒（与 msg-ack 的 sweep 同量级，独立于巡检 tick）。 */
+export const DEFAULT_QUESTION_SWEEP_MS = 30000
+
+/** 环境变量名（覆盖问题超时扫描间隔；验证时调短，不必改包）。 */
+export const QUESTION_SWEEP_ENV = 'DSH_BLACKPIG_QUESTION_SWEEP_MS'
 
 /** 第 1 条 notice 的日志标记。 */
 export const SILENT_MARKER = '[BLACKPIG-WATCHDOG-SILENT]'
@@ -1450,6 +1465,11 @@ function handleChildTurnEnd(ctx, warn, session, event, at) {
     return
   }
   if (typeof childId !== 'string' || childId === '') return
+  // 问题维度：`turn/end` 以非 completed 结束 ⇒ 该 worker 标 `failed` 并从 pending 移除。
+  // 放在「收件箱」判断之前：宿主要不要重试是结算账的事，问题这边的失败已经是事实；
+  // 失败/超时都只降级（不再拦 answered），但必须让协调者在提醒里看见。
+  const failedSettlement = settleQuestionWorker(parentId, childId, QUESTION_WORKER_FAILED, { now: at })
+  if (failedSettlement.ok === true) pushPendingQuestionReminder(parentId, at, warn)
   // 宿主卡死的唯一前提：收件箱还有没被领取的消息（见 inboxPendingOf 注释）。
   if (inboxPendingOf(ctx, childId) === 'empty') return
   recordReceivable(warn, parentId, childId, kind, at)
@@ -1497,10 +1517,11 @@ function lastAssistantTextOf(events) {
  * @param childId - 子会话 id。
  * @param stopReason - 宿主给的结算原因。
  * @param at - 报告到达时刻（ms）。
+ * @returns `reported | failed | empty-report`（worker 结算状态；异常按 `empty-report` 处理，绝不抛）。
  */
 async function captureLastReport(ctx, warn, parentId, childId, stopReason, at) {
   try {
-    if (typeof stopReason === 'string' && /abort|error|fail/i.test(stopReason)) return
+    if (typeof stopReason === 'string' && /abort|error|fail/i.test(stopReason)) return QUESTION_WORKER_FAILED
     let events
     const live = agentById(ctx, childId)
     if (live.ok) {
@@ -1516,13 +1537,63 @@ async function captureLastReport(ctx, warn, parentId, childId, stopReason, at) {
       if (read !== null && read !== undefined && typeof read === 'object') events = read.events
     }
     const last = lastAssistantTextOf(events)
-    if (!last.found || last.text.trim() === '') return
+    if (!last.found || last.text.trim() === '') return QUESTION_WORKER_EMPTY_REPORT
     const bytes = Buffer.byteLength(last.text, 'utf8')
-    if (bytes <= 0) return
+    if (bytes <= 0) return QUESTION_WORKER_EMPTY_REPORT
     markReported({ callerSessionId: parentId, childId, at, bytes, warn })
+    return QUESTION_WORKER_REPORTED
   } catch (error) {
     warn(`capturing the last report of child=${String(childId).slice(0, 8)} failed: ${messageOf(error)}`)
+    return QUESTION_WORKER_EMPTY_REPORT
   }
+}
+
+/**
+ * 把 task-list 当前的待齐状态推给 ctx-reminder 快照（5 分钟同状态去重在那里做）。
+ *
+ * 失败安全：提醒只是辅助信息，任何异常只 warn，绝不影响结算 / 超时处理本身。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @param at - 时刻（ms）。
+ * @param warn - warn 记录器。
+ */
+function pushPendingQuestionReminder(sessionId, at, warn) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  try {
+    const text = pendingReminderText(sessionId, at)
+    const result = setPendingReminder(sessionId, text, at)
+    if (result?.changed === true) {
+      warn(text === ''
+        ? `question pending reminder cleared for ${sessionId}`
+        : `question pending reminder updated for ${sessionId}: ${text}`)
+    }
+  } catch (error) {
+    warn(`updating the question pending reminder failed: ${messageOf(error)}`)
+  }
+}
+
+/**
+ * `subagent/end` 的问答结算：先判报告形态，再把结果写进该 child 所属问题。
+ *
+ * 顺序是判据：**报告文本决定状态**（`reported` / `empty-report` / `failed`），
+ * 然后才结算；结算成功才推送待齐提醒（全部回来时 text 为 ''，快照随即撤下）。
+ *
+ * @param ctx - 插件上下文。
+ * @param warn - warn。
+ * @param parentId - 父会话 id（协调者）。
+ * @param childId - 子会话 id。
+ * @param stopReason - 宿主给的结算原因。
+ * @param at - 结算时刻（ms）。
+ */
+async function settleQuestionFromReport(ctx, warn, parentId, childId, stopReason, at) {
+  let status = QUESTION_WORKER_EMPTY_REPORT
+  try {
+    status = await captureLastReport(ctx, warn, parentId, childId, stopReason, at)
+  } catch (error) {
+    warn(`classifying the report of child=${String(childId).slice(0, 8)} failed: ${messageOf(error)}`)
+  }
+  const settled = settleQuestionWorker(parentId, childId, status, { now: at })
+  if (settled.ok === true) pushPendingQuestionReminder(parentId, at, warn)
 }
 
 /**
@@ -2512,6 +2583,9 @@ export function apply(ctx, config) {
 
   const silenceMs = resolveMs(config?.silenceMs, SILENCE_ENV, DEFAULT_SILENCE_MS)
   const tickMs = resolveMs(config?.tickMs, TICK_ENV, DEFAULT_TICK_MS)
+  // 问题 worker 超时扫描：轻量、独立于巡检 tick（巡检可能被调得很慢，而超时判定
+  // 需要按 deadline 及时降级，否则「超时只降级」会变成「超时后仍然堵着 answered」）。
+  const questionSweepMs = resolveMs(config?.questionSweepMs, QUESTION_SWEEP_ENV, DEFAULT_QUESTION_SWEEP_MS)
   // 时钟：唯一允许注入的非业务依赖（离线单测靠它把「15 分钟」压成一瞬间）。生产恒为 Date.now。
   const clock = typeof config?.now === 'function' ? config.now : Date.now
   const instance = { ctx, warn, silenceMs, tickMs, clock, tickInFlight: false }   // `tickInFlight` = 防重入标记（批次 1）
@@ -2629,7 +2703,8 @@ export function apply(ctx, config) {
         const at = clock()
         recordReceivable(warn, parentId, childId, stopReason, at)
         // 旁路：不 await，失败只 warn；不动上面的结算台账写入。
-        void captureLastReport(ctx, warn, parentId, childId, stopReason, at)
+        // 同一趟里按报告文本结算该 child 所属问题，并刷新待齐提醒（全部回来即撤下）。
+        void settleQuestionFromReport(ctx, warn, parentId, childId, stopReason, at)
       } catch (error) {
         warn(`handling subagent/end failed: ${messageOf(error)}`)
       }
@@ -2812,6 +2887,34 @@ export function apply(ctx, config) {
     timer = undefined
   }
 
+  // ── 问题 worker 超时扫描（轻量定时器，与 msg-ack 的 sweep 同款）──
+  // 只做一件事：`now > deadlineAt` 且仍 running 的 worker 标 `timeout`、从 pending 移除。
+  // 然后刷新待齐提醒（同一状态 5 分钟内不重复写）。失败安全：整个回调兜错，只 warn。
+  let questionTimer
+  try {
+    questionTimer = setInterval(() => {
+      try {
+        const at = clock()
+        const hits = sweepQuestionTimeouts(at)
+        if (hits.length === 0) return
+        const sessions = new Set(hits.map((hit) => hit.sessionId))
+        for (const sessionId of sessions) pushPendingQuestionReminder(sessionId, at, warn)
+        for (const hit of hits) {
+          warn(
+            `question worker timeout: ${hit.questionId} child=${String(hit.childSessionId).slice(0, 8)} `
+              + `after ${Math.round(hit.elapsedMs / 1000)}s — marked timeout, removed from pending (does not block answering)`,
+          )
+        }
+      } catch (error) {
+        warn(`the question timeout sweep threw and was contained: ${messageOf(error)}`)
+      }
+    }, questionSweepMs)
+    questionTimer?.unref?.()
+  } catch (error) {
+    warn(`starting the question timeout timer failed: ${messageOf(error)}`)
+    questionTimer = undefined
+  }
+
   // ── 启动时清理（补惰性清理的低频漏洞）──
   // 惰性清理只在 `writeSettleRecords` 计数到 50 的倍数时跑 ⇒ 一个刚重启、先没有
   // 结算事件的进程永远不清理。这里在激活后立刻扫一次台账（TTL 24 h + 剔除 `gave-up`
@@ -2831,6 +2934,7 @@ export function apply(ctx, config) {
     stopped = true
     try {
       if (timer !== undefined) clearInterval(timer)
+      if (questionTimer !== undefined) clearInterval(questionTimer)
     } catch {
       // 停不掉定时器不该让 dispose 抛错。
     }

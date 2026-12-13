@@ -13,13 +13,19 @@
  * 状态形状（`TASK_LIST_KEY`）：
  *   { sessions: Map<sessionId, { items: TaskItem[], turn: number }> }
  *
- * `TaskItem = { id, text, status, note, updatedAt }`，`status ∈ answered | checking | needs_user | dropped | open`。
+ * `TaskItem = { id, text, status, note, updatedAt, workers }`，`status ∈ answered | checking | needs_user | dropped | open`。
+ * `workers` 是**数组**（一条问题可以被多个 worker 同时做）：每一项
+ * `{ childSessionId, status, startedAt, deadlineAt, settledAt?, settledReason? }`，
+ * `status ∈ running | reported | failed | empty-report | timeout`。
  * 按 `sessionId` 分桶；不进磁盘、不跨进程。工具与闸门都不在「读不到状态」时抛错 —— 读不到按空表处理。
  *
  * @module blackpig-model/blackpig-task-list
  */
 
 import { readMissions, missionMetricsLines, settledChildRecords } from './blackpig-missions.mjs'
+// 待齐提醒的写入口（与 watchdog 同一个纯函数 / 同一份 globalThis 状态）：
+// `answered` / `dropped` 之后必须立刻重算，否则「0 running, 1 timeout」会留在快照里。
+import { setPendingReminder } from './blackpig-ctx-reminder.mjs'
 
 /** 问题清单表的进程内键（与 `DISPATCH_CLAIMS_KEY` 同型：`Symbol.for` 不进 JSON、不与别家撞键）。 */
 export const TASK_LIST_KEY = Symbol.for('dsh-blackpig-mode:task-list:v1')
@@ -41,6 +47,25 @@ export const TASK_LIST_MAX_ITEMS = 40
 
 /** 单条 `id` / `text` / `note` 的字符上限（按码点截断前先拒绝，超出给结构化错误）。 */
 export const TASK_TEXT_MAX = 300
+
+/** 派活登记到问题时，worker 的默认截止时长（10 分钟）。 */
+export const QUESTION_WORKER_DEFAULT_DEADLINE_MS = 10 * 60 * 1000
+
+/** `deadlineMs` 的下限：低于 60 秒按 60 秒算（一次像样的活至少需要这么久）。 */
+export const QUESTION_WORKER_MIN_DEADLINE_MS = 60 * 1000
+
+/** worker 生命周期状态：`running` 会硬闸住「answered」，其余都是已结算（只降级，不阻断）。 */
+export const QUESTION_WORKER_RUNNING = 'running'
+export const QUESTION_WORKER_REPORTED = 'reported'
+export const QUESTION_WORKER_FAILED = 'failed'
+export const QUESTION_WORKER_EMPTY_REPORT = 'empty-report'
+export const QUESTION_WORKER_TIMEOUT = 'timeout'
+
+/** 提醒行前缀（英文；机器可读，逐字不改）。 */
+export const PENDING_MARKER = '[PENDING]'
+
+/** 任何「还在跑」的 worker 都让 answered 被拒：错误码（单一权威来源，roster/测试都取自这里）。 */
+export const QUESTION_WORKERS_PENDING = 'question-workers-pending'
 
 /**
  * 工具输出契约。
@@ -68,7 +93,22 @@ const OUTPUT_SCHEMA = {
           text: { type: 'string' },
           status: { type: 'string' },
           note: { type: 'string' },
-          worker: { type: 'string', description: 'The childSessionId this item is waiting on.' },
+          workers: {
+            type: 'array',
+            description: 'Every worker dispatched for this question, in dispatch order (one childSessionId per entry).',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                childSessionId: { type: 'string' },
+                status: { type: 'string', description: 'running | reported | failed | empty-report | timeout.' },
+                startedAt: { type: 'number', description: 'Dispatch time (ms since epoch).' },
+                deadlineAt: { type: 'number', description: 'After this instant the scanner marks the worker timeout (ms since epoch).' },
+                settledAt: { type: 'number', description: 'Settlement time (ms since epoch); absent while running.' },
+              },
+              required: ['childSessionId', 'status'],
+            },
+          },
         },
         required: ['id', 'text', 'status'],
       },
@@ -117,21 +157,29 @@ export function taskListReceiptLines(value) {
     const workerState = missionsOfWorkers(value?.sessionId)
     lines.push(items.map((item) => {
       const line = `${String(item?.id)} [${String(item?.status)}] ${String(item?.text ?? '')}`
-      const worker = typeof item?.worker === 'string' ? item.worker : ''
-      if (worker === '') return line
-      const id8 = worker.slice(0, 8)
-      // 条目结案（CLOSE）会把它从台账里删掉，此后 worker 只剩一个历史 id；
-      // 此时再印「报告未到」是误导（那件事已经结束了，不是还没来）。
-      // 只有「台账可读且该 childId 仍在」才显示报告状态；读不到同样按「不知道」处理，宁可不印。
-      if (!workerState.readable || !workerState.byChild.has(worker)) return `${line} worker ${id8}`
-      const entry = workerState.byChild.get(worker)
-      const reported = Number.isFinite(entry?.reportAt) && entry.reportAt > 0
-      // 2026-12-11（C3）：用量行跟在条目下面 —— 数字与括号注解必须同一行，取不到就整行不出现。
-      const metricLines = missionMetricsLines(entry, workerState.settled, Date.now())
-      return [
-        `${line} worker ${id8} ${reported ? 'reported' : 'no report yet'}`,
-        ...metricLines.map((m) => '  ' + m),
-      ].join('\n')
+      // 一条问题可以有多个 worker（`workers` 是数组）；旧形状的 `worker` 字符串只做兼容读取。
+      const workers = Array.isArray(item?.workers) ? item.workers : []
+      if (workers.length === 0) return line
+      return workers.map((worker) => {
+        const workerId = typeof worker?.childSessionId === 'string' ? worker.childSessionId : ''
+        if (workerId === '') return line
+        const id8 = workerId.slice(0, 8)
+        const workerStatus = typeof worker?.status === 'string' ? worker.status : QUESTION_WORKER_RUNNING
+        // 条目结案（CLOSE）会把它从台账里删掉，此后 worker 只剩一个历史 id；
+        // 此时再印「报告未到」是误导（那件事已经结束了，不是还没来）。
+        // 只有「台账可读且该 childId 仍在」才显示报告状态；读不到同样按「不知道」处理，宁可不印。
+        if (!workerState.readable || !workerState.byChild.has(workerId)) {
+          return `${line} worker ${id8} [${workerStatus}]`
+        }
+        const entry = workerState.byChild.get(workerId)
+        const reported = Number.isFinite(entry?.reportAt) && entry.reportAt > 0
+        // 2026-12-11（C3）：用量行跟在条目下面 —— 数字与括号注解必须同一行，取不到就整行不出现。
+        const metricLines = missionMetricsLines(entry, workerState.settled, Date.now())
+        return [
+          `${line} worker ${id8} [${workerStatus}] ${reported ? 'reported' : 'no report yet'}`,
+          ...metricLines.map((m) => '  ' + m),
+        ].join('\n')
+      }).join('\n')
     }).join('\n'))
   }
   return lines
@@ -203,6 +251,355 @@ function ensureBucket(sessionId, turn) {
  */
 function stampTurn(bucket, turn) {
   if (typeof turn === 'number' && Number.isFinite(turn)) bucket.turn = turn
+}
+
+/**
+ * 把毫秒时长写成便于扫读的短文本：`45s` / `1m40s` / `6m12s` / `1h2m`。
+ *
+ * 用于回执里的「已跑多久」与提醒里的 running 明细：**必须带时长**，否则协调者
+ * 只能看到「还在跑」却无法判断是刚派出还是卡了十分钟。
+ *
+ * @param ms - 毫秒（可为负 / 非数，按 0 处理）。
+ * @returns 短文本。
+ */
+export function formatWorkerElapsed(ms) {
+  const total = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0
+  if (total < 60) return `${total}s`
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  if (minutes < 60) return seconds === 0 ? `${minutes}m` : `${minutes}m${seconds}s`
+  const hours = Math.floor(minutes / 60)
+  const restMinutes = minutes % 60
+  return restMinutes === 0 ? `${hours}h` : `${hours}h${restMinutes}m`
+}
+
+/**
+ * 超时条目的时长口径：按分钟（`12m`），不足一分钟才给秒（`45s`）。
+ * 与 {@link formatWorkerElapsed} 分开是因为需求里的提醒原文形如
+ * `1 timeout (12m)` —— 分钟粒度足够，且比 `12m3s` 短。
+ *
+ * @param ms - 毫秒。
+ * @returns 短文本。
+ */
+export function formatTimeoutElapsed(ms) {
+  const total = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0
+  if (total < 60) return `${total}s`
+  return `${Math.floor(total / 60)}m`
+}
+
+/**
+ * 取（或建）条目的 worker 数组；顺手迁移旧的单值 `worker` 字段。
+ *
+ * 旧形状 `worker: <childSessionId>`（`checking` 时代留下的）迁移成一条
+ * `running`：它当前确实被当成「在做」的东西，`startedAt` 取条目最后更新时间
+ * 或当下（旧数据没有派活时刻，宁可让它早点超时也不伪造一个更早的时间）。
+ *
+ * @param item - 清单条目。
+ * @param now - 当前时刻（ms）。
+ * @returns worker 数组（与 `item.workers` 同一引用）。
+ */
+function ensureWorkersOf(item, now) {
+  if (!Array.isArray(item.workers)) item.workers = []
+  if (typeof item.worker === 'string' && item.worker !== '') {
+    const childSessionId = item.worker
+    if (!item.workers.some((entry) => entry?.childSessionId === childSessionId)) {
+      const startedAt = Number.isFinite(item.updatedAt) && item.updatedAt > 0 ? item.updatedAt : now
+      item.workers.push({
+        childSessionId,
+        status: QUESTION_WORKER_RUNNING,
+        startedAt,
+        deadlineAt: startedAt + QUESTION_WORKER_DEFAULT_DEADLINE_MS,
+      })
+    }
+    delete item.worker
+  }
+  return item.workers
+}
+
+/**
+ * 取一个问题的条目（不建任何状态）。
+ *
+ * @param sessionId - 会话 id。
+ * @param questionId - 清单条目 id（如 `q3`）。
+ * @returns 条目或 undefined。
+ */
+export function questionItemOf(sessionId, questionId) {
+  if (typeof questionId !== 'string' || questionId === '') return undefined
+  const bucket = taskListOf(sessionId)
+  if (bucket === undefined) return undefined
+  return bucket.items.find((item) => item?.id === questionId)
+}
+
+/**
+ * 当前清单里所有条目 id（拒绝回执用；读不到返回空数组）。
+ *
+ * @param sessionId - 会话 id。
+ * @returns id 数组。
+ */
+export function questionIdsOf(sessionId) {
+  const bucket = taskListOf(sessionId)
+  if (bucket === undefined) return []
+  return bucket.items.map((item) => String(item?.id ?? '')).filter((id) => id !== '')
+}
+
+/**
+ * 取一个会话里「最值得被继承」的问题 id（worker 派孙代理、自己又没有清单时用）。
+ *
+ * 判据：
+ *   · 条目**带 workers**（没派过活的问题不是「当前所在的问题」，继承它没有意义）；
+ *   · 排除 `dropped` / `answered`（已结案的问题不该再接新 worker）；
+ *   · 优先还有 `running` worker 的条目（说明这件事正在做）；
+ *   · 同组里取 `updatedAt` 最新的那一条（"最近"）。
+ *
+ * 返回 `undefined` 表示没有可继承项 —— 调用方必须**允许派活、只是不登记**，
+ * 绝不能因为找不到父问题而拒绝（那是把生产者挡在门外）。
+ *
+ * @param sessionId - 父会话 id（沿 parentSessionId 找到的某一层）。
+ * @returns 问题 id 或 undefined。
+ */
+export function inheritableQuestionOf(sessionId) {
+  const bucket = taskListOf(sessionId)
+  if (bucket === undefined) return undefined
+  const candidates = bucket.items.filter((item) => {
+    if (item === null || typeof item !== 'object') return false
+    if (item.status === 'dropped' || item.status === 'answered') return false
+    return Array.isArray(item.workers) && item.workers.length > 0
+  })
+  if (candidates.length === 0) return undefined
+  const running = candidates.filter((item) => item.workers.some((worker) => worker?.status === QUESTION_WORKER_RUNNING))
+  const pool = running.length > 0 ? running : candidates
+  let best = pool[0]
+  for (const item of pool) {
+    const at = typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : 0
+    const bestAt = typeof best.updatedAt === 'number' && Number.isFinite(best.updatedAt) ? best.updatedAt : 0
+    if (at > bestAt) best = item
+  }
+  return String(best.id)
+}
+
+/**
+ * 规范化 `deadlineMs`：非正数 / 非有限数用默认 10 分钟，低于 60 秒按 60 秒。
+ *
+ * @param raw - 调用方传入的 `deadlineMs`。
+ * @returns 生效的毫秒数。
+ */
+export function resolveQuestionDeadlineMs(raw) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return QUESTION_WORKER_DEFAULT_DEADLINE_MS
+  return Math.max(QUESTION_WORKER_MIN_DEADLINE_MS, Math.trunc(raw))
+}
+
+/**
+ * 派活成功后把 childSessionId 登记到问题条目下（**数组**，一条问题可挂多个 worker）。
+ *
+ * 同一条 childSessionId 再次登记（reuseId 冷恢复）不会新增第二条：把它的
+ * `startedAt` / `deadlineAt` 刷新为本次，状态回到 `running`，旧的结算时间清掉。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @param questionId - 清单条目 id。
+ * @param childSessionId - 宿主返回的子会话 id。
+ * @param options - `{ deadlineMs?, now? }`。
+ * @returns `{ ok: true, questionId, item, workers, running, line }` 或 `{ ok: false, reason, message }`。
+ */
+export function registerQuestionWorker(sessionId, questionId, childSessionId, options = {}) {
+  if (typeof sessionId !== 'string' || sessionId === '') {
+    return { ok: false, reason: 'no-session', message: 'the calling session id is unknown, so the worker cannot be registered against a question.' }
+  }
+  const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
+  if (childId === '') {
+    return { ok: false, reason: 'no-child', message: 'the dispatch returned no childSessionId, so nothing can be registered.' }
+  }
+  const item = questionItemOf(sessionId, questionId)
+  if (item === undefined) {
+    return {
+      ok: false,
+      reason: 'question-unknown',
+      message: `Unknown question id ${JSON.stringify(questionId)}: it is not in this session's task list.`,
+    }
+  }
+  const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  const workers = ensureWorkersOf(item, now)
+  let entry = workers.find((worker) => worker?.childSessionId === childId)
+  if (entry === undefined) {
+    entry = { childSessionId: childId, status: QUESTION_WORKER_RUNNING, startedAt: now, deadlineAt: now + resolveQuestionDeadlineMs(options.deadlineMs) }
+    workers.push(entry)
+  } else {
+    entry.status = QUESTION_WORKER_RUNNING
+    entry.startedAt = now
+    entry.deadlineAt = now + resolveQuestionDeadlineMs(options.deadlineMs)
+    delete entry.settledAt
+    delete entry.settledReason
+  }
+  item.updatedAt = now
+  const running = workers.filter((worker) => worker?.status === QUESTION_WORKER_RUNNING).length
+  return {
+    ok: true,
+    questionId: String(item.id),
+    item,
+    workers,
+    running,
+    line: `${PENDING_MARKER} ${String(item.id)}: ${running} running`,
+  }
+}
+
+/**
+ * 结算一个 worker（看门狗 / 超时扫描调用）。
+ *
+ * 幂等：同一个 childSessionId 只认第一次结算（已结算的再次结算返回
+ * `already-settled`，不覆盖原状态），避免 `turn/end` 与 `subagent/end` 双入口
+ * 把同一次失败记两遍。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @param childSessionId - 子会话 id。
+ * @param status - `reported | failed | empty-report | timeout`。
+ * @param options - `{ now? }`。
+ * @returns `{ ok: true, questionId, item, text }` 或 `{ ok: false, reason }`。
+ *   `text` 是结算后整会话的待齐提醒正文（可能为空字符串）。
+ */
+export function settleQuestionWorker(sessionId, childSessionId, status, options = {}) {
+  if (typeof sessionId !== 'string' || sessionId === '') return { ok: false, reason: 'no-session' }
+  const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
+  if (childId === '') return { ok: false, reason: 'no-child' }
+  const allowed = new Set([QUESTION_WORKER_REPORTED, QUESTION_WORKER_FAILED, QUESTION_WORKER_EMPTY_REPORT, QUESTION_WORKER_TIMEOUT])
+  if (!allowed.has(status)) return { ok: false, reason: 'bad-status' }
+  const bucket = taskListOf(sessionId)
+  if (bucket === undefined) return { ok: false, reason: 'no-list' }
+  const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  let found = null
+  for (const item of bucket.items) {
+    const workers = ensureWorkersOf(item, now)
+    const entry = workers.find((worker) => worker?.childSessionId === childId)
+    if (entry === undefined) continue
+    found = { item, entry }
+    break
+  }
+  if (found === null) return { ok: false, reason: 'worker-unknown' }
+  if (found.entry.status !== QUESTION_WORKER_RUNNING) {
+    return { ok: false, reason: 'already-settled', questionId: String(found.item.id), status: found.entry.status }
+  }
+  found.entry.status = status
+  found.entry.settledAt = now
+  found.item.updatedAt = now
+  return {
+    ok: true,
+    questionId: String(found.item.id),
+    item: found.item,
+    text: pendingReminderText(sessionId, now),
+  }
+}
+
+/**
+ * 一个条目的待齐提醒行；没有「需要让协调者知道」的混合状态时返回 ''。
+ *
+ * 格式（英文、机器可读）：
+ *   `[PENDING] q1: 2 running (a1b2c3d4 6m12s, e5f6a7b8 1m40s), 1 failed`
+ *   `[PENDING] q2: 1 running (a1b2c3d4 12s), 1 timeout (12m)`
+ *   `[PENDING] q3: 0 running, 1 timeout (12m)`（该问题唯一的 worker 超时了）
+ *
+ * 判定：
+ *   · 有 running + 有 settled ⇒ 出提醒（「回来一部分」）；
+ *   · 没有 running，但有 failed / empty-report / timeout ⇒ 也出提醒（这些不是「回来了」，
+ *     而是「确实没回来」；超时标记必须让协调者看见）；
+ *   · 没有 running 且 settled 全是 reported ⇒ '' —— 需求明确「全部回来时不发任何提醒」。
+ *
+ * @param item - 清单条目。
+ * @param now - 当前时刻（ms）。
+ * @returns 一行文本或 ''。
+ */
+export function questionWorkerLine(item, now) {
+  if (item === undefined || item === null) return ''
+  // `dropped` = 不再问；`answered` = 协调者已经带着（可能的）超时/失败结论回答了。
+  // 两种都不该继续提醒 —— 否则答完之后快照里还挂着一行旧的 pending。
+  if (item.status === 'dropped' || item.status === 'answered') return ''
+  const workers = Array.isArray(item.workers) ? item.workers : []
+  const running = workers.filter((worker) => worker?.status === QUESTION_WORKER_RUNNING)
+  const settled = workers.filter((worker) => worker?.status !== QUESTION_WORKER_RUNNING)
+  if (settled.length === 0) return ''
+  const at = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
+  const counts = new Map()
+  for (const worker of settled) counts.set(worker.status, (counts.get(worker.status) ?? 0) + 1)
+  const failed = counts.get(QUESTION_WORKER_FAILED) ?? 0
+  const emptyReport = counts.get(QUESTION_WORKER_EMPTY_REPORT) ?? 0
+  const timeouts = counts.get(QUESTION_WORKER_TIMEOUT) ?? 0
+  if (running.length === 0 && failed === 0 && emptyReport === 0 && timeouts === 0) return ''
+  const parts = []
+  if (running.length > 0) {
+    parts.push(
+      `${running.length} running (` +
+        running.map((worker) => `${String(worker.childSessionId).slice(0, 8)} ${formatWorkerElapsed(at - worker.startedAt)}`).join(', ') +
+        ')',
+    )
+  } else {
+    parts.push('0 running')
+  }
+  if (failed > 0) parts.push(`${failed} failed`)
+  if (emptyReport > 0) parts.push(`${emptyReport} empty-report`)
+  if (timeouts > 0) {
+    const durations = settled
+      .filter((worker) => worker.status === QUESTION_WORKER_TIMEOUT)
+      .map((worker) => formatTimeoutElapsed((worker.settledAt ?? at) - worker.startedAt))
+    parts.push(`${timeouts} timeout (${durations.join(', ')})`)
+  }
+  return `${PENDING_MARKER} ${String(item.id)}: ${parts.join(', ')}`
+}
+
+/**
+ * 整会话的待齐提醒正文（每个「回来了一部分」的问题一行；没有就返回 ''）。
+ *
+ * ctx-reminder 把它渲染成 runtime-context 快照；watchdog 在每次结算 / 超时后
+ * 重新算一遍并交给 `setPendingReminder()` 做 5 分钟去重。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @param now - 当前时刻（ms）。
+ * @returns 多行文本或 ''。
+ */
+export function pendingReminderText(sessionId, now) {
+  const bucket = taskListOf(sessionId)
+  if (bucket === undefined) return ''
+  const at = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
+  const lines = []
+  for (const item of bucket.items) {
+    const line = questionWorkerLine(item, at)
+    if (line !== '') lines.push(line)
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 超时扫描：`now > deadlineAt` 且仍 `running` 的 worker 一律标 `timeout`。
+ *
+ * 「只降级，不阻断回答」—— `timeout` 不是 `running`，所以 `answered` 硬闸
+ * （{@link QUESTION_WORKERS_PENDING}）不会再被它拦住；协调者可以带着
+ * 「1 timeout (12m)」的回答继续走。扫描本身只改内存状态，推送提醒由调用方做。
+ *
+ * @param now - 当前时刻（ms）。
+ * @returns 命中数组 `{ sessionId, questionId, childSessionId, elapsedMs }`。
+ */
+export function sweepQuestionTimeouts(now) {
+  const at = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
+  const hits = []
+  for (const [sessionId, bucket] of taskListState().sessions) {
+    if (bucket === null || typeof bucket !== 'object' || !Array.isArray(bucket.items)) continue
+    for (const item of bucket.items) {
+      const workers = ensureWorkersOf(item, at)
+      let changed = false
+      for (const worker of workers) {
+        if (worker?.status !== QUESTION_WORKER_RUNNING) continue
+        if (typeof worker.deadlineAt !== 'number' || !Number.isFinite(worker.deadlineAt)) continue
+        if (at <= worker.deadlineAt) continue
+        worker.status = QUESTION_WORKER_TIMEOUT
+        worker.settledAt = at
+        changed = true
+        hits.push({
+          sessionId,
+          questionId: String(item.id),
+          childSessionId: String(worker.childSessionId ?? ''),
+          elapsedMs: Math.max(0, at - (Number.isFinite(worker.startedAt) ? worker.startedAt : at)),
+        })
+      }
+      if (changed) item.updatedAt = at
+    }
+  }
+  return hits
 }
 
 /**
@@ -456,7 +853,7 @@ function missionsOfWorkers(sessionId) {
  * 投影时自然不带。`reportAt` 不进输出项 —— 渲染时按 `sessionId` 现读 missions 台账。
  *
  * @param items - 内部清单项。
- * @returns 只含 `id` / `text` / `status`（有 `note` 时再加 `note`、有 worker 时再加 `worker`）的新对象。
+ * @returns 只含 `id` / `text` / `status`（有 `note` 时再加 `note`、有 worker 时再加 `workers`）的新对象。
  */
 function toOutputItems(items) {
   if (!Array.isArray(items)) return []
@@ -465,7 +862,17 @@ function toOutputItems(items) {
     text: String(item?.text ?? ''),
     status: String(item?.status ?? 'open'),
     ...typeof item?.note === 'string' && item.note !== '' ? { note: item.note } : {},
-    ...typeof item?.worker === 'string' && item.worker !== '' ? { worker: item.worker } : {},
+    ...Array.isArray(item?.workers) && item.workers.length > 0
+      ? {
+        workers: item.workers.map((worker) => ({
+          childSessionId: String(worker?.childSessionId ?? ''),
+          status: String(worker?.status ?? QUESTION_WORKER_RUNNING),
+          ...Number.isFinite(worker?.startedAt) ? { startedAt: worker.startedAt } : {},
+          ...Number.isFinite(worker?.deadlineAt) ? { deadlineAt: worker.deadlineAt } : {},
+          ...Number.isFinite(worker?.settledAt) ? { settledAt: worker.settledAt } : {},
+        })),
+      }
+      : {},
   }))
 }
 
@@ -512,7 +919,10 @@ const UPDATE_TOOL_DESCRIPTION =
   'verifying), `needs_user` (blocked on the user), `dropped` (no longer asked). Call it before answering when this ' +
   'turn CONTINUES work already listed. `id` must be an id from `blackpig_new_task_list` or a previous receipt; ' +
   'an unknown id is refused and the receipt names the ids that exist. Use `note` for the one-line why (optional). ' +
-  'A `checking` update must carry `childSessionId` from the dispatch receipt.'
+  'A `checking` update must carry `childSessionId` from the dispatch receipt. ' +
+  '`answered` is refused with `question-workers-pending` while any worker registered on that entry is still running; ' +
+  'the refusal names each worker and how long it has run. Workers that failed, returned an empty report, or passed ' +
+  'their deadline are already settled (timeout only downgrades) and do not block `answered`.'
 
 /**
  * 注册两个清单工具。
@@ -715,6 +1125,39 @@ export function applyUpdates(sessionId, updates, turn) {
       return refuse('answered-needs-basis', 'marking a task answered requires a basis (which worker / which file and line / which command output).')
     }
   }
+  // ── 未齐不许标完成（硬闸）────────────────────────────────────────────────
+  // 只拦 `answered`：问题名下还有 `running` 的 child 时，答案不可能已经齐了。
+  // `failed` / `empty-report` / `timeout` 都是**已结算**状态，不拦（超时只降级）。
+  // 文案必须逐个列出「还差谁 + 各自已跑多久」，否则协调者只能看到一句「卡住」。
+  {
+    const now = Date.now()
+    const blocked = []
+    for (const entry of updates) {
+      if (entry?.status !== 'answered') continue
+      const item = existing.items.find((candidate) => candidate?.id === entry.id)
+      if (item === undefined) continue
+      const workers = ensureWorkersOf(item, now)
+      const running = workers.filter((worker) => worker?.status === QUESTION_WORKER_RUNNING)
+      if (running.length > 0) {
+        blocked.push({
+          id: String(entry.id),
+          running: running.map((worker) => `${String(worker.childSessionId).slice(0, 8)} ${formatWorkerElapsed(now - worker.startedAt)}`),
+        })
+      }
+    }
+    if (blocked.length > 0) {
+      const detail = blocked
+        .map((entry) => `question ${entry.id} still has ${entry.running.length} running worker(s): ${entry.running.join(', ')}`)
+        .join('; ')
+      return refuse(
+        QUESTION_WORKERS_PENDING,
+        `Cannot mark ${blocked.map((entry) => entry.id).join(', ')} answered yet: ${detail}. ` +
+          'Wait until every worker on it settles (reported / failed / empty-report / timeout) before answering ' +
+          '(question-workers-pending).',
+        { items: toOutputItems(existing.items) },
+      )
+    }
+  }
   const workerIds = [...new Set(updates
     .map((entry) => typeof entry?.childSessionId === 'string' ? entry.childSessionId.trim() : '')
     .filter((id) => id !== ''))]
@@ -747,22 +1190,53 @@ export function applyUpdates(sessionId, updates, turn) {
   }
   const bucket = ensureBucket(sessionId, turn)
   const at = new Map(bucket.items.map((item, index) => [item.id, index]))
+  const mutatedAt = Date.now()
   let movedCount = 0
   for (const entry of updates) {
     const index = at.get(entry.id)
     if (index === undefined) continue
     if (bucket.items[index]?.status !== entry.status) movedCount += 1
     const childSessionId = typeof entry?.childSessionId === 'string' ? entry.childSessionId.trim() : ''
+    const item = bucket.items[index]
+    // `checking` 仍可带 childSessionId（旧入口）：把它登记成一个 running worker，
+    // 这样「answered 硬闸」对两条派活路径看到的是同一张 worker 表。
+    if (childSessionId !== '') {
+      const workers = ensureWorkersOf(item, mutatedAt)
+      let worker = workers.find((candidate) => candidate?.childSessionId === childSessionId)
+      if (worker === undefined) {
+        worker = {
+          childSessionId,
+          status: QUESTION_WORKER_RUNNING,
+          startedAt: mutatedAt,
+          deadlineAt: mutatedAt + QUESTION_WORKER_DEFAULT_DEADLINE_MS,
+        }
+        workers.push(worker)
+      } else if (worker.status !== QUESTION_WORKER_RUNNING) {
+        worker.status = QUESTION_WORKER_RUNNING
+        worker.startedAt = mutatedAt
+        worker.deadlineAt = mutatedAt + QUESTION_WORKER_DEFAULT_DEADLINE_MS
+        delete worker.settledAt
+        delete worker.settledReason
+      }
+    }
     bucket.items[index] = {
-      ...bucket.items[index],
+      ...item,
       status: entry.status,
       ...entry.note === undefined ? {} : { note: entry.note },
-      ...childSessionId === '' ? {} : { worker: childSessionId },
-      updatedAt: Date.now(),
+      updatedAt: mutatedAt,
     }
   }
   // 只有状态真的变了才推进回合号（原样重发同一条状态不算「本回合整理过清单」）。
   if (movedCount > 0) stampTurn(bucket, turn)
+  // 问题维度：回答 / 丢弃后立刻重算待齐提醒 —— `answered` 的条目要从快照里撤下，
+  // 否则一条「0 running, 1 timeout (1m)」会在回答之后继续挂着（没有下一次结算来清它）。
+  if (updates.some((entry) => entry?.status === 'answered' || entry?.status === 'dropped')) {
+    try {
+      setPendingReminder(sessionId, pendingReminderText(sessionId, mutatedAt), mutatedAt)
+    } catch {
+      // 提醒只是辅助信息：写不进去不影响这次状态更新。
+    }
+  }
   const moved = updates.map((entry) => `${entry.id}=${entry.status}`).join(', ')
   return {
     ok: true,

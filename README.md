@@ -50,6 +50,8 @@
 - **INPUT 格式强制**：段有实质内容却解析不到绝对路径 → 拒 `input-paths-unparseable`（空段 / `none` 放行；路径一行一个、绝对路径）。
 - kind 分层：强=`read`/`shell-read`/`search`（读过/找过），弱=`write`/`shell-write`（只写过，标「产出过此文件，未必读过原文」）；`blackpig_query({near})` 按 worker 汇总成 `hits: read×2, write×1`。
 
+**问题维度（2026-12-13）**：`blackpig_subagent_preset` 现在要求 `question`——root 协调者**必填**（缺 `question-required`、id 不存在 `question-unknown`），非 root worker 可省略并沿 `parentSessionId` 继承最近的、带 worker 条目的问题；成功回执末尾带 `[PENDING] <id>: N running`。`blackpig_progress_update` 把 `checking` 变成登记 worker，该问题仍有 `running` worker 时拒绝 `answered`（`question-workers-pending`）；`reported` / `failed` / `empty-report` / `timeout` 视为已结算。未齐提醒由 watchdog 写入 runtime-context 快照（`[PENDING]`），全部结算或清空后自动撤下。
+
 端到端证据见 `_bp-vhome\evidence\_inputgate-20261206\`（7 项 case A–G+GQ 全过）。`subagent` / `subagent_fork` 在主对话上被 `extraDeny` 摘掉——因为前者会固定回落到 `agentPreset: "standard"`，后者压根不支持选模式，两条旧路径都会让活派错人且**不报错**。 〔2026-12-06 改·事实〕
 
 锚点提醒模块的 L2/L3/L3+ 每轮/周期机器注入已于 2026-11-24 下架（`blackpig-anchor.mjs` 删除），复用纪律改由上面的工具侧硬判据强制；L1 静态人格句 `**Reuse by default.**` 保留。
