@@ -155,12 +155,68 @@ export const FS_STALE_NO_BASELINE = 'FS_STALE_NO_BASELINE'
  */
 export const FS_STALE_OLD_VERSION_WRITE = 'FS_STALE_OLD_VERSION_WRITE'
 
-/** 错误码：shell 被别的会话占用（会话级 shell 独占）。 */
+/** 错误码：shell 被同一个会话树里的别的会话占用（树内 shell 独占）。 */
 export const FS_SHELL_CLAIMED_BY_PEER = 'FS_SHELL_CLAIMED_BY_PEER'
 
-/** 会话级 shell 独占的工具名。 */
+/**
+ * shell 独占的工具名。
+ *
+ * ⚠️ 它管的是**同一个会话树**（见 {@link shellRootOf}），不是全进程：`bag.shell` 的键
+ * 是会话树根 id，不同树各持一把，互不阻塞。
+ */
 const SHELL_TOOLS = new Set(['pwsh', 'bash', 'run_code'])
-const SHELL_CLAIM_KEY = 'shell'
+
+/**
+ * shell claim 的逃生口 TTL：默认 120 秒，可用环境变量覆盖（下限 30 秒）。
+ *
+ * ⚠️ **这是逃生口，不是常规路径**。常规释放走「持有者回合结束（idle/finished/ended/
+ * disposed）」与「持有者已死」两条；TTL 只用来兜住一种病态：持有者卡在 running
+ * 一直不结束，于是它那棵树里的 shell 被无限期占着。超时后**自动释放**并打一条 warn。
+ *
+ * 为什么必须有：2026-12-13 实测，一个卡在 running 的 worker 把全进程的 shell 锁了
+ * 200+ 秒（当时还是进程级单锁）；改成树内互斥后范围缩小了，但同一棵树里仍会锁死，
+ * 而原来的三条释放路径里没有任何一条能处理「活着但卡住」。
+ */
+export const DEFAULT_SHELL_CLAIM_TTL_MS = 120000
+
+/** 环境变量名（shell claim TTL 覆盖；验证时调短用）。 */
+export const SHELL_CLAIM_TTL_ENV = 'DSH_BLACKPIG_SHELL_CLAIM_TTL_MS'
+
+/** TTL 下限：再短就会把正常的慢命令当成卡死，等于把互斥关掉。 */
+export const SHELL_CLAIM_TTL_MIN_MS = 30000
+
+/**
+ * 解析 shell claim TTL：环境变量优先，非法 / 缺失回落默认，低于下限抬到下限。
+ *
+ * 在 **apply 时**解析一次（不是每次判定都读环境变量）：TTL 是进程级策略，不该在
+ * 运行中途因为有人改了环境变量而漂移；验证时设好变量再启动宿主即可。
+ *
+ * @returns 毫秒数（≥ {@link SHELL_CLAIM_TTL_MIN_MS}）。
+ */
+export function resolveShellClaimTtlMs() {
+  let raw
+  try {
+    raw = process.env?.[SHELL_CLAIM_TTL_ENV]
+  } catch {
+    raw = undefined
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(SHELL_CLAIM_TTL_MIN_MS, Math.floor(parsed))
+    }
+  }
+  return DEFAULT_SHELL_CLAIM_TTL_MS
+}
+
+/**
+ * 持有者的回合状态里，哪些算「已经结束、可以释放」。
+ *
+ * 只认 `'idle'` 会把 `finished` / `ended` / `disposed` 全当成 running —— 那三种恰恰
+ * 是**更确定**的结束态（会话已经收工甚至已经销毁），把它们当 running 会让一条
+ * claim 挂在死人身上直到 TTL 兜底。所以四种一律可释放。
+ */
+const SHELL_TURN_ENDED_STATES = new Set(['idle', 'finished', 'ended', 'disposed'])
 
 /** 基线目录名（位于 `~/.dsh/` 下）。 */
 const STALE_DIR_NAME = 'blackpig-stale-guard'
@@ -1063,6 +1119,91 @@ function sessionIdOf(actor) {
 }
 
 /**
+ * 读一个会话的父会话 id（`header.parentSession`，兜 `header.parentId`）。
+ *
+ * 与 `coordinatorOf` 同一取法、同样全程兜错。取不到返回 `undefined` —— 调用方据此
+ * 把「往上走不动了」当成树根。**不查 `agents` 服务**：父会话可能已经不在活注册表里
+ * （重启 / 结束），但 header 上冻着的 id 仍是同一棵树的证据，拿它当根才对。
+ */
+function parentSessionOf(session) {
+  try {
+    const header = session?.header
+    let parent
+    try {
+      parent = header?.parentSession
+      if (parent === undefined || parent === null) parent = header?.parentId
+    } catch {
+      parent = undefined
+    }
+    return typeof parent === 'string' && parent !== '' ? parent : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 沿 `parentSessionId` 向上找到**最顶层会话 id**（会话树根）—— shell claim 的分组键。
+ *
+ * ── 为什么必须分组 ────────────────────────────────────────────────────────────
+ *
+ * 原实现是 `SHELL_CLAIM_KEY = 'shell'` 一把**全进程**锁：任何一棵树里的任何一个
+ * worker 在跑命令，**所有**会话（含与它毫无关系的另一个项目）的 pwsh 全被拒。
+ * 2026-12-13 实测：一个卡在 running 的 worker 把会话 30d88e57 的 shell 锁了 200+ 秒。
+ * shell 真正需要互斥的粒度是「同一棵树的命令会互相踩」—— 同一棵树共用一个工作目录、
+ * 共享同一批后台进程；跨树则是两件不相干的事，没有任何理由互相阻塞。
+ *
+ * ── 为什么按「根」而不是按「父」──────────────────────────────────────────────
+ *
+ * 按父分组时，兄弟 worker（同父不同子）互不阻塞，但它们仍在同一个目录里抢同样的
+ * 文件/端口，等于把互斥缩没。按根分组 = 「同一棵树内串行，树与树之间并行」，
+ * 正好对上「一个项目一条命令线」的直觉。
+ *
+ * ── 循环保护 ──────────────────────────────────────────────────────────────────
+ *
+ * 父子关系正常是一棵树；若 header 被写成环（A→B→A），朴素 while 会死循环并卡住
+ * **每一次** shell 调用。所以用 `seen` 集合封顶：一旦发现重复 id 立即停，把当前
+ * 这个 id 当根。取不到任何 id（非 agent 上下文）返回 `undefined`，由调用方放行。
+ *
+ * @param actor - 工具执行上下文（`actor.agent.session`）。
+ * @returns 会话树根 id；没有 sessionId 时 `undefined`。
+ */
+function shellRootOf(actor) {
+  const self = sessionIdOf(actor)
+  if (self === undefined) return undefined
+  const seen = new Set([self])
+  let current = self
+  let session
+  try {
+    session = actor?.agent?.session
+  } catch {
+    session = undefined
+  }
+  for (let depth = 0; depth < 64; depth += 1) {
+    const parent = parentSessionOf(session)
+    if (parent === undefined) return current
+    if (seen.has(parent)) return current // 环：到此为止，别死循环
+    seen.add(parent)
+    current = parent
+    // 拿到父会话对象才能继续往上：`agents.get()` 是公开取法（与 livenessOf 同款）。
+    // 取不到（父会话已不在活注册表 / 服务不可用）⇒ 这个 parent id 就是根。
+    let next
+    try {
+      next = actor?.agent?.ctx?.get?.('agents')?.get?.(parent)
+    } catch {
+      next = undefined
+    }
+    if (next === undefined || next === null) return current
+    try {
+      session = next.session
+    } catch {
+      session = undefined
+    }
+    if (session === undefined || session === null) return current
+  }
+  return current
+}
+
+/**
  * 读一个 agent 的显示名（派活时的 `description`）。
  *
  * `dsh-subagent` 把 `blackpig_subagent_preset` 的 `description` 作为 `label` 冻进子会话的
@@ -1178,8 +1319,14 @@ function releaseAll(stateBag, ownerSessionId) {
   for (const [targetKey, claim] of [...stateBag.claims]) {
     if (claim.ownerSessionId === ownerSessionId) release(stateBag, targetKey)
   }
-  const shell = stateBag.shell?.get(SHELL_CLAIM_KEY)
-  if (shell !== undefined && shell.ownerSessionId === ownerSessionId) stateBag.shell.delete(SHELL_CLAIM_KEY)
+  // shell 表按**会话树根**分组：持有者可能挂在任何一棵树下，所以整表扫一遍，
+  // 只删「这一条确实是它持有」的条目。原实现只删固定的 `'shell'` 一个键，
+  // 改成树根键之后那样会漏删（别人的树根键被误删 / 自己的漏掉）。
+  if (stateBag.shell instanceof Map) {
+    for (const [rootKey, claim] of [...stateBag.shell]) {
+      if (claim?.ownerSessionId === ownerSessionId) stateBag.shell.delete(rootKey)
+    }
+  }
 }
 
 /** 解析 TTL：config 优先，其次环境变量，最后默认值。非法值一律回落（不因配置打错而抛）。 */
@@ -1502,7 +1649,12 @@ async function intentVersionOf(ctx, target, actor) {
  * 监听收不到别的会话事件（实测）。改为在写前判活时现读 `agent.status`：
  * `idle` = 该 agent 当前没有驱动在跑 ⇒ 上一轮已结束 ⇒ 可以释放它持有的 claim。
  *
- * @returns `'idle'` / `'running'` / `'dead'` / `'unknown'`（取不到服务时不释放）。
+ * ⚠️ 2026-12-13 修：原来只认字面量 `'idle'`，`finished` / `ended` / `disposed` 全被当成
+ * `'running'`。后三种是**比 idle 更确定**的结束态（会话已收工甚至已销毁），把它们当
+ * running 只会让 claim 挂在死人身上、白等 TTL 兜底。现在四种一律 `'ended'`。
+ *
+ * @returns `'ended'`（idle / finished / ended / disposed）、`'running'`、`'dead'`、
+ *   `'unknown'`（取不到服务时不释放）。
  */
 function agentTurnStateOf(ctx, ownerSessionId) {
   let agents
@@ -1519,11 +1671,14 @@ function agentTurnStateOf(ctx, ownerSessionId) {
     return 'unknown'
   }
   if (live === undefined || live === null) return 'dead'
+  let status
   try {
-    return live.status === 'idle' ? 'idle' : 'running'
+    status = live.status
   } catch {
     return 'unknown'
   }
+  if (typeof status === 'string' && SHELL_TURN_ENDED_STATES.has(status)) return 'ended'
+  return 'running'
 }
 function decide(ctx, stateBag, ttlMs, target, actor, now) {
   const targetKey = target?.targetKey
@@ -1539,8 +1694,8 @@ function decide(ctx, stateBag, ttlMs, target, actor, now) {
       release(stateBag, key)
       continue
     }
-    // 回合结束即释放：owner 已 idle（本轮无驱动）⇒ 不再独占。
-    if (agentTurnStateOf(ctx, claim.ownerSessionId) === 'idle') {
+    // 回合结束即释放：owner 已 idle / finished / ended / disposed ⇒ 不再独占。
+    if (agentTurnStateOf(ctx, claim.ownerSessionId) === 'ended') {
       release(stateBag, key)
       continue
     }
@@ -1581,21 +1736,27 @@ function decide(ctx, stateBag, ttlMs, target, actor, now) {
  * @param config - 该行的 `config`（只认 `{ enabled, ttlMs }`）。
  */
 /**
- * 会话级 shell 独占（3.0 适配）：`pwsh` / `bash` / `run_code` 同一时刻只许一个会话持有。
+ * **会话树内** shell 独占：`pwsh` / `bash` / `run_code` 在同一棵会话树里同一时刻只许
+ * 一个会话持有；不同树之间互不阻塞。
  *
  * 背景：shell 写入完全绕过 `ctx.fs`，文件 claim/stale 拦不到。这里只做互斥：
  * 不解析命令行、不做目录级细分、不改命令内容。
+ *
+ * ⚠️ 2026-12-13 改口径：原实现是 `SHELL_CLAIM_KEY = 'shell'` 一把**全进程**锁，
+ * 任何一棵树里的 worker 卡在 running，全进程所有会话的 shell 全锁死（实测锁了
+ * 会话 30d88e57 200+ 秒）。现在按 {@link shellRootOf} 分组：同一棵树内互斥，
+ * 跨树一律放行。
  */
 /**
- * 注册会话级 shell 独占监听（profile 根层用；preset 作用域收不到别的会话的
+ * 注册树内 shell 独占监听（profile 根层用；preset 作用域收不到别的会话的
  * `tools/pre-execute`，所以必须由 `shellOnly: true` 的根层实例注册）。
  */
-function registerShellClaim(ctx, warn) {
+function registerShellClaim(ctx, warn, ttlMs) {
   try {
     ctx.on('tools/pre-execute', async (exec, next) => {
       if (!SHELL_TOOLS.has(exec?.name)) return next()
       try {
-        acquireShell(ctx, exec, Date.now())
+        acquireShell(ctx, exec, Date.now(), ttlMs, warn)
       } catch (error) {
         if (error instanceof FsError) throw error
         warn(
@@ -1609,36 +1770,83 @@ function registerShellClaim(ctx, warn) {
     warn(`could not subscribe to tools/pre-execute: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
+
+/**
+ * 组装 `FS_SHELL_CLAIMED_BY_PEER` 的拒绝文案。三要素缺一不可：
+ *   (a) 持有者身份 —— 完整 `childSessionId=<id>`（可原样粘进 `blackpig_send_to_subagent`）；
+ *   (b) 已持有秒数 —— `holding for Ns`；
+ *   (c) 为什么轮到**你**被拦：同属一个会话树；并说明「别的树不受影响」，
+ *       免得模型误以为全进程都卡住、转头去等一个不相干的会话。
+ */
 function shellRefusalMessage(exec, held, now) {
   const seconds = Math.max(0, Math.round((now - held.at) / 1000))
   const holder = held.ownerSessionId ?? '<unknown>'
-  return `cannot run ${String(exec?.name ?? 'shell')}: the shell is claimed by another worker (childSessionId=${holder}, holding for ${seconds}s). this shell is reserved for that worker until its current turn ends. next step, pick one: (1) wait for it to finish this turn, then retry; (2) hand the command to that worker with blackpig_send_to_subagent (agent_id=${holder}); (3) run it next turn.`
+  return `cannot run ${String(exec?.name ?? 'shell')}: the shell is claimed by another worker in the same session tree (childSessionId=${holder}, holding for ${seconds}s). this shell lock covers this session tree only - sessions in another tree run their commands freely. next step, pick one: (1) wait for it to finish this turn, then retry; (2) hand the command to that worker with blackpig_send_to_subagent (agent_id=${holder}); (3) ask its coordinator to stop it.`
 }
 
 /**
- * 取得/续期会话级 shell claim；被别人持有且对方既非 idle 也非 dead 时抛
- * `FS_SHELL_CLAIMED_BY_PEER`。释放沿用文件 claim 的惰性判活（agentTurnStateOf）。
+ * 取得/续期**本树**的 shell claim。
+ *
+ * 判定顺序（每一条都必须写清，改一处就会把互斥改坏）：
+ *
+ *  0. **跨树一律放行**：本树根本没有 claim ⇒ 直接登记放行。别人的树根键在表里
+ *     与我们无关，连看都不看 —— 这是「不同树互不阻塞」的全部实现。
+ *  1. 自己持有（`ownerSessionId === 自己`）⇒ 刷新 `at` 放行。续期**必须**做：
+ *     TTL 是逃生口，若自己每跑一条命令都不续期，一条跑得久的正常会话会被
+ *     自己的 TTL 判超时。
+ *  2. 同树被别人持有 ⇒ 依次判三条释放路径：
+ *       a. **TTL 逃生口**：`now - at > ttlMs` ⇒ 自动释放 + warn（**先判这个**：
+ *          持有者可能既活着又卡在 running，只有时间能证明它卡了）；
+ *       b. 持有者已死（`livenessOf === 'dead'`）；
+ *       c. 持有者回合已结束（`agentTurnStateOf === 'ended'`：idle/finished/ended/disposed）。
+ *     三条都不成立 ⇒ 抛 `FS_SHELL_CLAIMED_BY_PEER`（同树互斥）。
+ *  3. 释放后（或无主）⇒ 登记 `{ ownerSessionId, ownerLabel, at, rootKey }`。
+ *
+ * 任何「拿不到 sessionId」的调用放行且不登记（没有身份就没有归属）。
  */
-function acquireShell(ctx, exec, now) {
+function acquireShell(ctx, exec, now, ttlMs, warn = () => {}) {
   const bag = state()
+  if (!(bag.shell instanceof Map)) bag.shell = new Map()
   const selfId = sessionIdOf(exec)
-  const held = bag.shell.get(SHELL_CLAIM_KEY)
+  const rootKey = shellRootOf(exec) ?? selfId
+  if (selfId === undefined || rootKey === undefined) return // 无身份 ⇒ 放行且不登记
+
+  const held = bag.shell.get(rootKey)
   if (held !== undefined) {
-    if (selfId !== undefined && held.ownerSessionId === selfId) {
+    // R4：自己续期。
+    if (held.ownerSessionId === selfId) {
       held.at = now
       return
     }
-    if (livenessOf(ctx, held.ownerSessionId) === 'dead' || agentTurnStateOf(ctx, held.ownerSessionId) === 'idle') {
-      bag.shell.delete(SHELL_CLAIM_KEY)
+    const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_SHELL_CLAIM_TTL_MS
+    const age = now - (Number.isFinite(held.at) ? held.at : now)
+    if (age > ttl) {
+      // ── TTL 逃生口（**不是**常规路径）──
+      // 走到这里说明持有者既没结束、也没死，却已经攥着这把锁超过 TTL。最可能的
+      // 成因是它的回合卡在 running（模型卡住 / 工具悬挂），而原来的三条释放路径
+      // 一条都触发不了。宁可放行、记一条 warn 让人事后查，也不能把整棵树焊死。
+      bag.shell.delete(rootKey)
+      try {
+        warn(
+          `shell claim TTL escape: released root=${rootKey} owner=${held.ownerSessionId}` +
+            ` after ${Math.round(age / 1000)}s (> ${Math.round(ttl / 1000)}s); the owner was still running.` +
+            ' this is the escape hatch, not the normal path - normal release is idle/finished/ended/disposed.',
+        )
+      } catch {
+        // 日志不可用不能反过来挡住放行。
+      }
+    } else if (livenessOf(ctx, held.ownerSessionId) === 'dead' || agentTurnStateOf(ctx, held.ownerSessionId) === 'ended') {
+      bag.shell.delete(rootKey)
     } else {
       throw new FsError(shellRefusalMessage(exec, held, now), FS_SHELL_CLAIMED_BY_PEER)
     }
   }
-  if (selfId === undefined) return
-  bag.shell.set(SHELL_CLAIM_KEY, {
+
+  bag.shell.set(rootKey, {
     ownerSessionId: selfId,
     ownerLabel: labelOf(exec?.agent),
     at: now,
+    rootKey,
   })
 }
 export function apply(ctx, config) {
@@ -1647,13 +1855,24 @@ export function apply(ctx, config) {
   // shell-only 挂载：profile 根层实例只注册 shell 互斥（不带 preset 标签，能收到所有 agent 的 pre-execute）。
   if (config?.shellOnly === true) {
     const shellWarn = (message) => {
+      const line = `blackpig-shell-guard: ${message}`
+      // 双通道（与 blackpig-msg-ack 同款）：`ctx.logger` 在运行期**不接任何 stdout
+      // exporter**（`dsh-app-boot` 的 exporter 只在启动阶段收集 warn/error），所以只写
+      // `ctx.logger.warn` 等于把这条 warn 丢进内存 buffer —— 实测 TTL 逃生口触发时
+      // 宿主日志里一个字都没有。console 那一路才是人真的能看到的那一路。
       try {
-        ctx.logger?.warn?.(`blackpig-shell-guard: ${message}`)
+        ctx.logger?.warn?.(line)
       } catch {
         // 日志不可用不影响互斥。
       }
-    }
-    registerShellClaim(ctx, shellWarn)
+      try {
+        console.warn(line)
+      } catch {
+        // 同上：console 不可用也不影响互斥。
+      }
+    }    // TTL 在 apply 时解析一次（环境变量 `DSH_BLACKPIG_SHELL_CLAIM_TTL_MS`，下限 30 s）。
+    const shellTtlMs = resolveShellClaimTtlMs()
+    registerShellClaim(ctx, shellWarn, shellTtlMs)
     return
   }
 

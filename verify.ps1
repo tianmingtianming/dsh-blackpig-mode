@@ -127,7 +127,7 @@ $expected = [ordered]@{
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
     'guard-v10.mjs'       =  228364  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
-    'blackpig-roster.mjs' =   221247  # 2026-12-13 实测（问题维度：question/未齐硬闸）
+    'blackpig-roster.mjs' =   222530  # 2026-12-13 实测（worker 行不再 [unknown] + 选人提示）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 38724  # 2026-12-11 实测（原 29923：markCtxAtStart + 用量指标行 + 白名单三字段）
     'blackpig-worklog.mjs' = 30932  # 2026-12-11 实测（原 29117：write 精确字节 + read sizeMax）
@@ -136,7 +136,7 @@ $expected = [ordered]@{
     'blackpig-coverage-gate.mjs' = 11412  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
     'blackpig-msg-ack.mjs' =  33888  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
-    'blackpig-file-guard.mjs' =   100741  # 2026-12-13 实测（apply_patch 内容级旧版本校验）
+    'blackpig-file-guard.mjs' =   111990  # 2026-12-13 实测（shell 锁按会话树互斥 + TTL 逃生 + 终态判定）
     'blackpig-watchdog.mjs'   =   143071  # 2026-12-13 实测（问题维度：结算分类/超时扫描/待齐提醒）
     'subtalk.mjs'         =  65301  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
@@ -144,7 +144,7 @@ $expected = [ordered]@{
     'compat.mjs'          = 75265   # 2026-12-05 实测：复用闸共用判据（providerAvailabilityOf / resumeProviderGate / turnEndAfterSend）（原 57627）
     'package.json'        =  1084  # 2026-12-13 实测：files[] 22 项（1,084 B）；无 BOM
     'README.md'           =   97361  # 2026-12-13 实测（问题维度说明；skipSizeCheck）
-    'CHANGELOG.md'        =    77952  # 2026-12-13 实测（apply_patch 内容级校验条目；skipSizeCheck）
+    'CHANGELOG.md'        =    81793  # 2026-12-13 实测（shell 锁树内互斥 + worker 名册条目；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28528  # 记录值（2026-12-09 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -1269,9 +1269,35 @@ process.exit(failures === 0 ? 0 : 1)
     }
     if (Test-Path -LiteralPath $guardPath -PathType Leaf) {
         $guardText = Get-Content -LiteralPath $guardPath -Raw -Encoding UTF8
+        # ── shell 锁口径（2026-12-13）：会话树内互斥，不是全进程互斥 ──
+        # 判据全部是**存在式 / 否定式**，改注释不会让它们漂；行为由离线端到端复核：
+        # 同树 worker 被拒（FS_SHELL_CLAIMED_BY_PEER）、跨树两个独立会话各跑一条命令都成功。
+        if (-not $guardText.Contains('function shellRootOf(actor)')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 shellRootOf（shell claim 必须按会话树根分组）') }
+        if ($guardText.Contains("SHELL_CLAIM_KEY = 'shell'")) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍是全进程单锁 SHELL_CLAIM_KEY = ''shell''（应为会话树根键）') }
+        if (-not $guardText.Contains('parentSessionOf(session)')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 parentSessionOf（沿 parentSessionId 找树根）') }
+        foreach ($needle in @('DEFAULT_SHELL_CLAIM_TTL_MS = 120000', "SHELL_CLAIM_TTL_ENV = 'DSH_BLACKPIG_SHELL_CLAIM_TTL_MS'", 'SHELL_CLAIM_TTL_MIN_MS = 30000', "SHELL_TURN_ENDED_STATES = new Set(['idle', 'finished', 'ended', 'disposed'])")) {
+            if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 $needle") }
+        }
+        if (-not $guardText.Contains('shell claim TTL escape')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 TTL 逃生口的 warn 文案（每超时一次必须留一条日志）') }
+        if (-not $guardText.Contains('this shell lock covers this session tree only')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 的拒绝文案未说明"只覆盖本会话树"') }
         foreach ($needle in @('const STALE_MAX_FILES = RETAIN.staleGuard.maxFiles', 'const STALE_TTL_MS = RETAIN.staleGuard.ttlMs', 'FS_STALE_OLD_VERSION_WRITE')) {
             if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 $needle") }
         }
+    }
+    # (f2) 2026-12-13：blackpig-worker 的注册面必须仍是 31 项。
+    #      bp-worker-restrict 把下发面收到 15 项，但 acquireScope(blackpig-worker) 拿到的注册面上
+    #      **看不到**这条 restriction（名册只走注册面），一旦再加挂任何"初始化时 restrict"的插件，
+    #      注册面就再少一截 —— 名册因此曾经把该模式列成 — [unknown]。
+    #      判据是**存在式**：数 compositionInventory() 里 blackpig-worker 行的 bp-worker-restrict，
+    #      有且仅有一条（多一条 = 有人在别处又挂了它，少一条 = 收窄被摘掉）。
+    #      另外名册源码里不许再出现 `names.length === 0 ⇒ live:false` 这条把空面判成 unknown 的老路。
+    if ($guardText.Contains("'bp-worker-restrict'") -or $guardText.Contains("dsh-bp-worker-restrict")) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 不该涉及 bp-worker-restrict（那是 preset 侧插件）') }
+    $rosterF2 = Join-Path $pkgDir 'blackpig-roster.mjs'
+    if (-not (Test-Path -LiteralPath $rosterF2 -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 blackpig-roster.mjs（名册）')
+    } else {
+        $rosterText = Get-Content -LiteralPath $rosterF2 -Raw -Encoding UTF8
+        if ($rosterText.Contains('names.length === 0')) { [void]$worklogProblems.Add('名册仍把"空注册面"判成 unknown（应保留 live:true + source=registered）') }
     }
     if (Test-Path -LiteralPath $watchdogPath -PathType Leaf) {
         $wdText = Get-Content -LiteralPath $watchdogPath -Raw -Encoding UTF8

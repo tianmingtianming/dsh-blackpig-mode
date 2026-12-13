@@ -10,6 +10,26 @@
 - **待齐提醒**：`blackpig-watchdog` 在「回来一个但未齐」时写 `[PENDING]` runtime-context 快照（`blackpig-ctx-reminder`），按会话去重、至少 5 分钟一条；全部结算/清空后自动撤下。watchdog 新增 `reported` / `failed` / `empty-report` 分类与 `timeout` 超时扫描。
 - **apply_patch 内容级校验**：apply_patch 补上内容级校验：delete→add / update 回写旧版本在落盘前被 `FS_STALE_OLD_VERSION_WRITE` 拒绝；解析失败保守跳过并限频告警。
 
+## 2026-12-13（版本号仍 1.1.0）：shell 锁改为会话树内互斥 + TTL 逃生 + 终态判定
+
+**版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改 `blackpig-file-guard.mjs` 的 shell 独占部分，文件 claim / stale 守卫一行未动。
+
+- **会话树内互斥**：`SHELL_CLAIM_KEY` 从固定 `'shell'`（一把全进程锁）改成按**会话树根**分组 —— 沿 `header.parentSession`（兜 `parentId`）向上找到最顶层会话 id 当键，带环保护（`seen` 集合封顶，环上就地当根）。同一棵树里的会话仍然串行，树与树之间互不阻塞。原实现下，任何一棵树里一个卡在 running 的 worker 会让全进程所有会话的 `pwsh` / `bash` / `run_code` 被拒（2026-12-13 实测锁了另一个项目的会话 200+ 秒）。
+- **TTL 逃生口**：`SHELL_CLAIM_TTL_MS` 默认 120000，环境变量 `DSH_BLACKPIG_SHELL_CLAIM_TTL_MS` 覆盖，下限 30000（低于下限抬到下限），在 `apply` 时解析一次。只兜「持有者活着但卡在 running」这一种病态：超时自动释放并打一条 `blackpig-shell-guard: shell claim TTL escape: ...`——`ctx.logger` 运行期不接 stdout exporter，所以同时走 `console.warn`。常规释放仍走下面两条。
+- **终态判定**：`agentTurnStateOf` 把 `idle` / `finished` / `ended` / `disposed` 全部视为已结束（原实现只认字面量 `'idle'`，其余三种被当成 running，claim 会挂在死人身上白等 TTL）。
+- **释放按持有者扫全表**：`releaseAll` 不再只删固定的 `'shell'` 键，改为遍历 `stateBag.shell` 删「这一条确实是它持有」的条目（键变成树根后固定键会漏删）。
+- **拒绝文案**：改为 `the shell is claimed by another worker in the same session tree (childSessionId=<id>, holding for <N>s). this shell lock covers this session tree only - sessions in another tree run their commands freely.`，第三个选项从「下一轮再跑」改成「找它的协调者停掉它」。
+- **`verify.ps1`**：字节表更新 `blackpig-file-guard.mjs` / `CHANGELOG.md`；新增存在式/否定式静态断言（`shellRootOf` 在、`SHELL_CLAIM_KEY = 'shell'` 不在、TTL 三个常量与终态集合逐字在、拒绝文案含 `this shell lock covers this session tree only`），并新增一条「名册不许把空注册面判成 unknown」。
+
+## 2026-12-13（版本号仍 1.1.0）：worker 名册不再 `— [unknown]` + 名册加选人提示
+
+**版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改 `blackpig-roster.mjs`。
+
+- **症状**：名册里 `- mode-342f6ca1: — [unknown]`（blackpig-worker），其余 12 个模式都有区间。
+- **根因**：`dsh-bp-worker-restrict`（挂在 blackpig-worker preset 里）在 `agent/created` 里对 registry 挂 deny，之后 `tools.visible(acquireScope(id).key)` 是**0 项** —— 同一时刻该 preset 真会话的 `request/header` 有 14 项。而名册旧逻辑把「注册面为空」直接抄进工具面，于是行拿到空表 ⇒ 渲染层写 `[unknown]`。
+- **修法**：注册面不再冒充工具面。先做三级取数（缓存 / 请求头实测），只有全落空才判 `live:false`（`[unknown]` 恢复它本来的含义：真·取不到）。请求头实测值再用注册面**收窄**（只删不加）：探针子会话的请求头会多出 `list_agents` / `wait_agent` / `read_image` / `apply_patch` 四项（真会话里没有），交集之后就与真会话一致。本轮实测到的面同时登记进内存，同一轮渲染就能看到。
+- **选人提示**：名册标题行下面加三行（`How to pick a mode: …`），只写「先定需要什么工具、再按区间挑模式，别挑工具最多的，没模式覆盖就直说」。**不给任何 mode 行加名字或用途标记**。
+
 ## 2026-12-11（版本号仍 1.1.0）：worker 用量可见 + 复用的两条软行为
 
 **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。

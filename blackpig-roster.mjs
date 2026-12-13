@@ -535,6 +535,38 @@ async function awaitActivation(activation) {
 }
 
 /**
+ * 用「注册面」给请求头实测值**收窄**（只删不加），并判断样本是否可信。
+ *
+ * ⚠️ 2026-12-13 实测教训（`mode-342f6ca1` 第一次修完之后列出的区间比真会话多 4 项）：
+ * 探针子会话的请求头里带着 `list_agents` / `wait_agent` / `read_image` / `apply_patch`，
+ * 而一个真的 blackpig-worker 会话请求头里**没有**这几项（`request/header` 实测 14 项）。
+ * 所以「请求头 = 模型能用的全部工具」这个前提对**探针**并不严格成立。
+ *
+ * 注册面在这一层上不会谎报：它只会少（restriction 挂上去之后就只剩 0 项），不会多。
+ * 因此唯一安全的用法是**交集**：
+ *   · 注册面非空 ⇒ 请求头名 ∩ 注册面名（只删，绝不把注册面里的名字加进来 ——
+ *     那会把被 deny 的工具当成「这个模式能用」）；
+ *   · 注册面为空（合法空集）⇒ 请求头名原样保留，样本可信。
+ *
+ * 交集结果为空说明两个来源互相矛盾（请求头里有、注册面里一个都没有），**整个样本丢弃**
+ * （返回 `null`），让调用方改用缓存或其它来源，而不是拿一个矛盾的结果去写名册。
+ *
+ * @param capture - `{ childId, tools }`：一个请求头样本。
+ * @param registeredNames - 该 preset scope 的注册面（可能为空数组）。
+ * @returns 收窄后的样本；样本不可信时返回 `null`。
+ */
+function narrowWithRegistered(capture, registeredNames) {
+  if (capture === null || capture === undefined) return null
+  const tools = Array.isArray(capture.tools) ? capture.tools : []
+  if (tools.length === 0) return null
+  if (!Array.isArray(registeredNames) || registeredNames.length === 0) return capture
+  const allowed = new Set(registeredNames.map((name) => String(name)))
+  const kept = tools.filter((name) => allowed.has(String(name)))
+  if (kept.length === 0) return null
+  return { ...capture, tools: kept }
+}
+
+/**
  * 从**活注册表**实时派生每个已安装模式的工具清单与技能清单。
  *
  * 每个模式通过 `agentPresets.acquireScope(id)` 拿到该 preset 的 ScopeKey，
@@ -586,7 +618,12 @@ async function collectLive(ctx, selfId, options = {}) {
   const cachePath = options.cachePath ?? toolsCachePathOf(ctx, options.config)
   const cacheResult = await readToolsCache(ctx, cachePath)
   const cache = cacheResult.presets
+  // 本轮新实测到的面（下面的 refresh 回调里登记）：同一轮里渲染用的是**这份**，
+  // 不是上面那份早先读出来的 `cache` —— 否则刚写进文件的实测值这一轮看不到。
+  const freshCapture = new Map()
   const cachedOf = (id) => {
+    const fresh = freshCapture.get(id)
+    if (fresh !== undefined) return fresh
     const entry = cache?.[id]
     return entry !== null && typeof entry === 'object' ? entry : undefined
   }
@@ -709,7 +746,23 @@ async function collectLive(ctx, selfId, options = {}) {
     let lease
     try {
       lease = await presets.acquireScope(row.id)
-      const names = [...tools.visible(lease.key).keys()]
+      // 注册面：`acquireScope(id)` 拿到的 scope key 下的**已注册**工具名。
+      //
+      // ⚠️ 2026-12-13 修 `mode-342f6ca1: — [unknown]` 的两半，这里说的是第二半（第一半在 renderRows）：
+      //
+      //   ① 注册面可能是**合法空集**。`dsh-bp-worker-restrict` 在 `agent/created` 里对
+      //      「整个 registry」挂 deny，之后 `tools.visible(lease.key)` 就只剩 0 项 ——
+      //      实测同一时刻该 preset 真会话的请求头里是 14 项。所以空注册面既不是
+      //      「取数失败」，也不能拿来当这一行的结论。
+      //   ② 原来的写法把这个 0 直接塞进 `names`，于是 `toolNames.length === 0` 这个
+      //      兜底分支又把 `names` 拷回去 ⇒ 行拿到空工具面 ⇒ 渲染层写成 `— [unknown]`，
+      //      等于「实测失败」与「实测成功但空」被揉成同一个结果。
+      //
+      // 现在：先做三级取数（②缓存 ③请求头实测），**只有一条都没拿到**时才知道真的没有；
+      // 到那一步还没拿到就报 `live:false`（真·取数失败，保持 `[unknown]` 的含义不变）。
+      // 注册面只在「请求头确实拿到了」时用来补漏（本地工具没进请求头的那些）。
+      const registeredNames = [...tools.visible(lease.key).keys()]
+      const names = registeredNames
       let skillNames = []
       try {
         if (skills !== undefined && skills !== null && typeof skills.list === 'function') {
@@ -740,6 +793,7 @@ async function collectLive(ctx, selfId, options = {}) {
       let refreshed = null
       if (capture === true && !isPtcexecutor(presetPlugins) && row.id !== 'ptc') {
         refreshed = await latestChildCapture(row.id, cached)
+        if (refreshed !== null) refreshed = narrowWithRegistered(refreshed, registeredNames)
         if (refreshed === null) {
           // `listDescendants` rows carry no preset id (rc.5 keys: mode/label/id/name/
           // kind/parentId/depth/path/activity/hasChildren), so the preset scan above
@@ -757,6 +811,7 @@ async function collectLive(ctx, selfId, options = {}) {
       if (refreshed !== null) {
         toolNames = refreshed.tools
         source = 'captured'
+        freshCapture.set(row.id, { tools: refreshed.tools, capturedAt: Date.now(), childId: refreshed.childId })
         await writeToolsCache(ctx, cachePath, (presetsOut) => {
           presetsOut[row.id] = { tools: refreshed.tools, capturedAt: Date.now(), childId: refreshed.childId }
         }, warn)
@@ -773,10 +828,12 @@ async function collectLive(ctx, selfId, options = {}) {
         source = 'registered'
         if (capture) {
           // ③ 缓存未命中：先回看已结束的子会话（免费），再当场实测（派探针、等它跑完）。
-          const found = (await latestChildCapture(row.id, cached)) ?? (parent === null ? null : await liveCapture(row.id, parent))
+          const foundCandidate = (await latestChildCapture(row.id, cached)) ?? (parent === null ? null : await liveCapture(row.id, parent))
+          const found = foundCandidate === null ? null : narrowWithRegistered(foundCandidate, registeredNames)
           if (found !== null) {
             toolNames = found.tools
             source = 'captured'
+            freshCapture.set(row.id, { tools: found.tools, capturedAt: Date.now(), childId: found.childId })
             await writeToolsCache(ctx, cachePath, (presetsOut) => {
               presetsOut[row.id] = { tools: found.tools, capturedAt: Date.now(), childId: found.childId }
             }, warn)
@@ -784,8 +841,20 @@ async function collectLive(ctx, selfId, options = {}) {
         }
       }
       if (toolNames.length === 0) {
-        toolNames = names
-        if (source !== 'executor') source = 'registered'
+        // 三级取数全落空。**不许**再拿注册面顶上（它可能是上面说的合法空集），
+        // 也不许把注册面并进来 —— 那是**未经 deny 过滤**的面，会把被禁止的工具
+        // 当成「这个模式能用」写进名册。此时行不 live ⇒ 名册写 `— [unknown]`。
+        source = 'registered'
+      }
+      if (toolNames.length === 0) {
+        out.push({
+          id: row.id,
+          tools: [],
+          skills: skillNames,
+          live: false,
+          error: 'no tool surface: the preset scope registered nothing and no request header could be read',
+        })
+        continue
       }
       out.push({ id: row.id, tools: toolNames, skills: skillNames, live: true, source })
     } catch (error) {
@@ -1020,6 +1089,12 @@ function renderRows(rows) {
 
   const lines = [
     'Tool roster (A numbering: first-seen order across presets; if the work needs a mode that is not in the roster, ask the user which mode to use instead of guessing an id)',
+    // 选人提示（2026-12-13 用户要求）：放在标题下一行、紧跟一个空行，三行定宽文本。
+    // ⚠️ 不给任何 mode 行加名字或用途标记 —— 用户明确否决过。
+    'How to pick a mode: decide what tools this job NEEDS first, then find the',
+    'mode whose range covers them. Do NOT pick the mode with the most tools —',
+    'a wider surface is not a better fit, and a general-purpose worker does not',
+    'know this project\'s rules. If no mode covers the need, say so instead of guessing.',
     '',
     `Global tool index (${numbering.size} tools):`,
     renderNumberedTable(numbering),
@@ -1071,6 +1146,10 @@ function renderRows(rows) {
       continue
     }
     // 改动 9：普通模式行只暴露短码；编号分配逻辑一个字不动。
+    //
+    // 2026-12-13：`mode-342f6ca1: — [unknown]` 修在 collectLive 里（空注册面不再冒充
+    // 「零工具」、三级取数全空才判 live:false），这一行渲染逻辑**保持原样**，
+    // 以免其余 12 个模式的格式跟着变。
     lines.push(`- mode-${shortCodeOf(row.id)}: ${compressRuns(nums)}${skillPart}${regPart}`)
   }
 
