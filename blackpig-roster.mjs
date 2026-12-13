@@ -250,7 +250,7 @@ const DEFAULT_TOOLS_CACHE_RELATIVE = join('profiles', 'desktop', 'preset-tools-c
 const TOOLS_CACHE_VERSION = 1
 
 /** ptc 执行器插件名：挂载了它的模式，模型只直接看得见 `run_code`。 */
-const PTC_EXECUTOR_PLUGIN = '@deepseek-ai/dsh-tool-executor-ptc'
+const PTC_EXECUTOR_PLUGINS = ['@deepseek-ai/dsh-tool-registry-ptc', '@deepseek-ai/dsh-tool-executor-ptc']
 
 /** ptc 模式暴露给模型的唯一工具。 */
 const PTC_TOOL = 'run_code'
@@ -328,7 +328,40 @@ async function readRealTools(ctx, childId) {
  * @returns 是否按执行器口径处理。
  */
 function isPtcexecutor(pluginNames) {
-  return Array.isArray(pluginNames) && pluginNames.includes(PTC_EXECUTOR_PLUGIN)
+  // 0.3.0 把执行器改名为 @deepseek-ai/dsh-tool-registry-ptc；旧名保留兼容。
+  // pluginNames 也可能是 readDocument() 的 YAML 原文（字符串），一并按子串判定。
+  if (typeof pluginNames === 'string') return PTC_EXECUTOR_PLUGINS.some((name) => pluginNames.includes(name))
+  return Array.isArray(pluginNames) && pluginNames.some((name) => PTC_EXECUTOR_PLUGINS.includes(name))
+}
+
+/**
+ * 0.3.0：`agentPresets.plugins(id)` 已移除。改用 `compositionInventory()` 的 rows
+ * （读 moduleName），读不到再退回 `readDocument(id)` 的 YAML 原文（交给 isPtcexecutor 做子串判定）。
+ *
+ * @param presets - agentPresets 服务。
+ * @param id - preset id。
+ * @returns 插件 moduleName 数组 | YAML 原文 | null。
+ */
+async function presetModuleNames(presets, id) {
+  try {
+    if (typeof presets?.compositionInventory === 'function') {
+      const inventory = await presets.compositionInventory()
+      if (Array.isArray(inventory)) {
+        const row = inventory.find((entry) => entry?.id === id)
+        if (Array.isArray(row?.rows)) {
+          const names = row.rows.map((entry) => entry?.moduleName).filter((name) => typeof name === 'string')
+          if (names.length > 0) return names
+        }
+      }
+    }
+    if (typeof presets?.readDocument === 'function') {
+      const doc = await presets.readDocument(id)
+      if (typeof doc?.content === 'string') return doc.content
+    }
+  } catch {
+    // 读不到只影响 ptc 执行器判定，不影响名册其余字段。
+  }
+  return null
 }
 
 /**
@@ -528,7 +561,8 @@ async function collectLive(ctx, selfId, options = {}) {
   }
   const presets = get('agentPresets')
   const tools = get('tools')
-  if (typeof presets?.acquireScope !== 'function' || typeof tools?.view !== 'function') return null
+  // 0.3.0：工具面读取是 `tools.visible(scope)`；`tools.view` 已移除。
+  if (typeof presets?.acquireScope !== 'function' || typeof tools?.visible !== 'function') return null
 
   const skills = get('skills')
   const cwd = await currentCwd(ctx)
@@ -667,7 +701,7 @@ async function collectLive(ctx, selfId, options = {}) {
     let lease
     try {
       lease = await presets.acquireScope(row.id)
-      const names = [...tools.view(lease.key).visible.keys()]
+      const names = [...tools.visible(lease.key).keys()]
       let skillNames = []
       try {
         if (skills !== undefined && skills !== null && typeof skills.list === 'function') {
@@ -684,7 +718,7 @@ async function collectLive(ctx, selfId, options = {}) {
       const cached = cachedOf(row.id)
       let presetPlugins = null
       try {
-        presetPlugins = await presets.plugins?.(row.id)
+        presetPlugins = await presetModuleNames(presets, row.id)
       } catch {
         presetPlugins = null
       }
@@ -2679,7 +2713,7 @@ export function apply(ctx, config) {
     if (live === null) {
       return {
         ok: true,
-        message: 'live roster unavailable: agentPresets.acquireScope is missing',
+        message: 'live roster unavailable: tools.visible is missing (0.3.0 tool surface API)',
         degraded: ['live-roster-unavailable'],
       }
     }

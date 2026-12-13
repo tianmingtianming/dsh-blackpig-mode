@@ -204,15 +204,14 @@ function recordGuardInstallStatus(sessionId, record) {
  * @returns Set<string> 或 undefined（当前版本没有这条路）。
  */
 function restrictableNamesOf(tools, agent) {
-  if (tools === undefined || tools === null || typeof tools.view !== 'function') return undefined
-  let view
+  if (tools === undefined || tools === null || typeof tools.names !== 'function') return undefined
+  let names
   try {
-    view = tools.view(agent)
+    names = tools.names(agent)?.restrictable
   } catch (error) {
-    ctxSafeError(`reading tools.view(scope) threw: ${error instanceof Error ? error.message : String(error)}`)
+    ctxSafeError(`reading tools.names(scope) threw: ${error instanceof Error ? error.message : String(error)}`)
     return undefined
   }
-  const names = view?.restrictableNames
   if (names === undefined || names === null || typeof names[Symbol.iterator] !== 'function') return undefined
   const set = new Set()
   for (const name of names) {
@@ -1475,10 +1474,11 @@ function visibleToolNames(ctx, agent) {
  * @returns 工具名数组；取不到时 `[]`（绝不抛）。
  */
 function visibleNamesOf(tools, agent) {
-  // 首选：`view(agent).visible` —— 与 `schemas()` 同一个 Map，但不深拷贝。
+  // 首选：0.3.0 的 `visible(agent)` 直接返回 Map（不深拷贝）。
+  // 依据：dsh-agent-loop 用 `createScope(loopCtx, this)`，ScopeKey 就是 agent 对象，
+  // 因此 `visible(agent)` 与 0.2.2 的 `view(agent).visible` 等价。
   try {
-    const view = typeof tools?.view === 'function' ? tools.view(agent) : undefined
-    const visible = view?.visible
+    const visible = typeof tools?.visible === 'function' ? tools.visible(agent) : undefined
     if (visible !== undefined && visible !== null && typeof visible.keys === 'function') {
       const names = []
       for (const name of visible.keys()) {
@@ -1489,26 +1489,26 @@ function visibleNamesOf(tools, agent) {
       if (names.length > 0) return names
     }
   } catch {
-    // 落到下面的 schemas 兜底。
+    // 落到下面的 getAll() 兜底。
   }
 
-  // 兜底：`schemas()` / `sdkSchemas()`（会深拷贝，仅在上面的路径取不到时走）。
-  for (const method of ['schemas', 'sdkSchemas']) {
-    if (typeof tools?.[method] !== 'function') continue
-    try {
-      const schemas = tools[method](agent)
-      if (!Array.isArray(schemas)) continue
-      const names = []
-      for (const schema of schemas) {
-        const toolName = schema?.name
-        if (typeof toolName !== 'string' || toolName === '') continue
-        if (toolName === 'run_code') continue
-        names.push(toolName)
+  // 兜底：`getAll(agent)`（0.3.0 的根注册表条目；schemas()/sdkSchemas() 已移除）。
+  try {
+    if (typeof tools?.getAll === 'function') {
+      const defs = tools.getAll(agent)
+      if (Array.isArray(defs)) {
+        const names = []
+        for (const def of defs) {
+          const toolName = def?.name
+          if (typeof toolName !== 'string' || toolName === '') continue
+          if (toolName === 'run_code') continue
+          names.push(toolName)
+        }
+        if (names.length > 0) return names
       }
-      if (names.length > 0) return names
-    } catch {
-      // 换下一个来源。
     }
+  } catch {
+    // 全部取不到 → 返回 []。
   }
   return []
 }
@@ -1547,8 +1547,7 @@ function fullToolNames(ctx, agent) {
 
   // 首选：restrictableNames（未过滤、含祖先层，与 restrict() 校验用同一集合）。
   try {
-    const view = typeof registry.view === 'function' ? registry.view(agent) : undefined
-    const restrictable = view?.restrictableNames
+    const restrictable = typeof registry.names === 'function' ? registry.names(agent)?.restrictable : undefined
     if (restrictable !== undefined && restrictable !== null && typeof restrictable[Symbol.iterator] === 'function') {
       const names = []
       for (const name of restrictable) {
@@ -1561,7 +1560,7 @@ function fullToolNames(ctx, agent) {
   } catch {
     // 落到兜底路径。
   }
-  return fallbackToolNames(ctx)
+  return fallbackToolNames(ctx, agent)
 }
 
 /**
@@ -1572,7 +1571,7 @@ function fullToolNames(ctx, agent) {
  * 因此调用方必须把这次退化当作不健康状态（不设 healthy），让下次 sync 继续重试，
  * 并让 fail-closed 自检把问题喊出来。
  */
-function fallbackToolNames(ctx) {
+function fallbackToolNames(ctx, agent) {
   let registry
   try {
     registry = ctx.get('tools')
@@ -1580,22 +1579,22 @@ function fallbackToolNames(ctx) {
     return []
   }
   if (registry === undefined || registry === null) return []
-  for (const method of ['schemas', 'sdkSchemas']) {
-    if (typeof registry?.[method] !== 'function') continue
-    try {
-      const schemas = registry[method]()
-      if (!Array.isArray(schemas)) continue
-      const names = []
-      for (const schema of schemas) {
-        const toolName = schema?.name
-        if (typeof toolName !== 'string' || toolName === '') continue
-        if (toolName === 'run_code') continue
-        names.push(toolName)
+  try {
+    if (typeof registry.getAll === 'function') {
+      const defs = registry.getAll(agent)
+      if (Array.isArray(defs)) {
+        const names = []
+        for (const def of defs) {
+          const toolName = def?.name
+          if (typeof toolName !== 'string' || toolName === '') continue
+          if (toolName === 'run_code') continue
+          names.push(toolName)
+        }
+        if (names.length > 0) return names
       }
-      if (names.length > 0) return names
-    } catch {
-      // 换下一个来源。
     }
+  } catch {
+    // 全部取不到 → 返回 []。
   }
   return []
 }
@@ -2932,75 +2931,27 @@ export function apply(ctx, config) {
         return { applied: [], unknownNames: [], scope: scopeLabel, nothingToHide: true }
       }
 
-      // ── 降级路径：先看当前版本有没有 restrictableNames ──
-      let restrictable
-      try {
-        restrictable = restrictableNamesOf(tools, agent)
-      } catch (error) {
-        restrictable = undefined
-        logError(
-          `blackpig-guard: reading restrictableNames threw for scope=${scopeLabel} ` +
-            `(${error instanceof Error ? error.stack ?? error.message : String(error)}); falling back to the degraded ` +
-            'path — the restriction is NOT installed for this session and the coordinator keeps the full roster.',
-        )
-      }
-      if (restrictable === undefined) {
-        const message =
-          `tools.view(scope).restrictableNames is unavailable on this host, so the deny list cannot be ` +
-          `validated before submission; scope=${scopeLabel}, ${requested.length} name(s) withheld from restrict(): ` +
-          `${requested.slice(0, 40).join(', ') || '(none)'}`
-        logError(
-          `blackpig-guard: ${message}. DEGRADED PATH: the restriction was NOT submitted (submitting unvalidated ` +
-            'names would throw on hosts that validate them). The hard-deny guard is still installed as the last line.',
-        )
-        return { applied: [], error: message, unknownNames: [], scope: scopeLabel, degraded: true }
-      }
-
-      // ── 主路径：先求交，再提交 ──
-      const unknown = requested.filter((name) => !restrictable.has(name))
-      const known = requested.filter((name) => restrictable.has(name))
-      if (unknown.length > 0) {
-        // 这是**真实异常**：deny 是从「可见集 − 保留集」算出来的，宿主却说这些名字
-        // 不在可限制集合里。要么可见集读错了，要么宿主的集合语义变了 —— 两种都要查。
-        logError(
-          `blackpig-guard: ${unknown.length} name(s) in the computed deny list are NOT restrictable on this host ` +
-            `and were dropped BEFORE calling restrict() — scope=${scopeLabel}; unknown: [${unknown.sort().join(', ')}]; ` +
-            `${known.length} known name(s) still submitted. ` +
-            'This is not routine: deny is computed from the visible surface, so an unknown name means the visible ' +
-            'set and restrictableNames disagree (host API change, or a listener registered/removed tools mid-sync).',
-        )
-      }
-
-      // ⚠️ R10 #8：能走到这里说明 requested 非空 —— 求交后为空才是
-      // 「预期要隐藏但一个都藏不成」的真失败，照旧报 error / degraded。
-      if (known.length === 0) {
-        const message =
-          `no restrictable names left after intersecting with restrictableNames; scope=${scopeLabel}, ` +
-          `requested=${requested.length}, unknown=${unknown.length}`
-        logError(
-          `blackpig-guard: ${message} — restrict() was NOT called (an empty deny is a no-op and would hide the ` +
-            'failure). The hard-deny guard is still installed as the last line.',
-        )
-        return { applied: [], error: message, unknownNames: unknown, scope: scopeLabel }
-      }
+      // 0.3.0：`tools.restrict({ deny })` 允许提交尚未注册的名字（宿主源码注释明写），
+      // 因此不再与 restrictableNames 预求交 —— 少一次 names() 读取，也不会因
+      // 「可见集」与「可限制集合」瞬时不一致而整层不装。
+      const known = requested
 
       // restrict 与它的 disposer 都同步发 tools/change，必须吞回声。
       return quietly(() => {
         try {
           const dispose = tools.restrict({ deny: known })
-          return { dispose, applied: known, unknownNames: unknown, scope: scopeLabel }
+          return { dispose, applied: known, unknownNames: [], scope: scopeLabel }
         } catch (error) {
           // ⚠️ 这里**兜住一切**：插件构造绝不能因为宿主校验变严而失败。
           // 但也绝不当成功 —— 返回 error，由调用方写进 GUARD_INSTALL_STATUS。
           const message = error instanceof Error ? error.message : String(error)
           const stack = error instanceof Error ? (error.stack ?? '') : ''
           logError(
-            `blackpig-guard: tools.restrict() threw even though every submitted name was present in ` +
-              `restrictableNames — scope=${scopeLabel}; deny=[${known.join(', ')}]; unknown=[${unknown.join(', ')}]; ` +
+            `blackpig-guard: tools.restrict() threw — scope=${scopeLabel}; deny=[${known.join(', ')}]; ` +
               `raw error: ${message}` +
               (stack !== '' ? `\n${stack}` : ''),
           )
-          return { applied: [], error: message, unknownNames: unknown, scope: scopeLabel }
+          return { applied: [], error: message, unknownNames: [], scope: scopeLabel }
         }
       })
     }

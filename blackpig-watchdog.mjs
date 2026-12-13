@@ -2149,12 +2149,17 @@ function contextUsageOf(ctx, agent) {
   // 而同一个注入点下 roster 的 `contextOccupancyOf()` 用 `serviceNoInject()` 读得到。
   const sessionProjections = serviceNoInject(ctx, 'sessionProjections')
   if (sessionProjections === undefined || sessionProjections === null) return { unavailable: true }
-  if (typeof sessionProjections.snapshot !== 'function') return { unavailable: true }
+  if (typeof sessionProjections.getProjections !== 'function' && typeof sessionProjections.snapshot !== 'function') {
+    return { unavailable: true }
+  }
+  const readProjections = typeof sessionProjections.getProjections === 'function'
+    ? (target, keys) => sessionProjections.getProjections(target, keys)
+    : (target, keys) => sessionProjections.snapshot(target, keys)
   const session = agent?.session
   if (session === undefined || session === null) return undefined
   let pressure
   try {
-    const snapshot = sessionProjections.snapshot(session, [CONTEXT_PRESSURE_KEY])
+    const snapshot = readProjections(session, [CONTEXT_PRESSURE_KEY])
     pressure = snapshot?.values?.[CONTEXT_PRESSURE_KEY]
   } catch {
     return undefined
@@ -2842,12 +2847,7 @@ export function apply(ctx, config) {
     }
   }
 
-  // 两条清理通道都挂上（`ctx.on('dispose')` 与 `ctx.effect`）；`stop` 幂等。
-  try {
-    ctx.on('dispose', stop)
-  } catch {
-    // 事件通道不可用还有下面那条。
-  }
+  // 0.3.0 的 cordis 不再发射 `dispose` 事件，只保留 ctx.effect 这一条清理通道；`stop` 幂等。
   try {
     ctx.effect(() => () => stop(), 'blackpig-watchdog teardown')
   } catch {

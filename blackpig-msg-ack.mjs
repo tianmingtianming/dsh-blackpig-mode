@@ -638,8 +638,11 @@ export function apply(ctx, config) {
   }
   const timer = setInterval(sweep, sweepMs)
   try { timer.unref?.() } catch { /* ignore */ }
+  // 0.3.0 的 cordis 不再发射 `dispose` 事件：改用 ctx.effect 清理定时器。
   try {
-    if (typeof ctx.on === 'function') ctx.on('dispose', () => { try { clearInterval(timer) } catch { /* ignore */ } })
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => () => { try { clearInterval(timer) } catch { /* ignore */ } }, 'blackpig-msg-ack sweep timer')
+    }
   } catch { /* ignore */ }
 
   // ③ 给每个 agent 装可撤回快照（只有「作为发送方有未确认消息」时才出文本）。

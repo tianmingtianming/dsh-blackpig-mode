@@ -155,6 +155,13 @@ export const FS_STALE_NO_BASELINE = 'FS_STALE_NO_BASELINE'
  */
 export const FS_STALE_OLD_VERSION_WRITE = 'FS_STALE_OLD_VERSION_WRITE'
 
+/** 错误码：shell 被别的会话占用（会话级 shell 独占）。 */
+export const FS_SHELL_CLAIMED_BY_PEER = 'FS_SHELL_CLAIMED_BY_PEER'
+
+/** 会话级 shell 独占的工具名。 */
+const SHELL_TOOLS = new Set(['pwsh', 'bash', 'run_code'])
+const SHELL_CLAIM_KEY = 'shell'
+
 /** 基线目录名（位于 `~/.dsh/` 下）。 */
 const STALE_DIR_NAME = 'blackpig-stale-guard'
 
@@ -1001,9 +1008,10 @@ function state() {
     !(current.claims instanceof Map) ||
     !(current.gone instanceof Map)
   ) {
-    current = { claims: new Map(), gone: new Map() }
+    current = { claims: new Map(), gone: new Map(), shell: new Map() }
     bag[STATE_KEY] = current
   }
+  if (!(current.shell instanceof Map)) current.shell = new Map()
   // 诊断计数（只读、不参与判定）：跨模块实例共享同一份，排障时能一眼看出
   // 「监听器挂上了吗 / 记录写成功了吗 / 哪一步抛了」。
   if (current.stale === undefined || current.stale === null || typeof current.stale !== 'object') {
@@ -1170,6 +1178,8 @@ function releaseAll(stateBag, ownerSessionId) {
   for (const [targetKey, claim] of [...stateBag.claims]) {
     if (claim.ownerSessionId === ownerSessionId) release(stateBag, targetKey)
   }
+  const shell = stateBag.shell?.get(SHELL_CLAIM_KEY)
+  if (shell !== undefined && shell.ownerSessionId === ownerSessionId) stateBag.shell.delete(SHELL_CLAIM_KEY)
 }
 
 /** 解析 TTL：config 优先，其次环境变量，最后默认值。非法值一律回落（不因配置打错而抛）。 */
@@ -1244,18 +1254,119 @@ function hasRunningPeer(ctx, selfSessionId) {
  * 任何「拿不到 sessionId」的调用（非 agent 上下文）一律**放行**且不登记：
  * 没有身份就没有归属，登记一个不知属于谁的占用只会误拒后来者。
  */
+/**
+ * 3.0 适配（2026-12-13）：在 **intent 阶段**算出「本次提交后内容」的哈希。
+ *
+ * 只做判定、不落盘、不写基线；命中历史版本由调用方抛
+ * `FS_STALE_OLD_VERSION_WRITE`。取不到就返回 `undefined`（降级交给版本 guard）。
+ *
+ * 覆盖范围：
+ *   · `write`   —— `actor.arguments.content` 是整份新内容，零 I/O 可算；
+ *   · `edit`    —— 读当前内容后按宿主 `literalEdit` 语义求 after
+ *                  （`dsh-util-file-operations` 的 normalize/split/join 同款）；
+ *   · `apply_patch` / 其它 —— 只有整包 patch 文本，拿不到单文件 after ⇒ 降级跳过。
+ *
+ * @param ctx - 插件上下文（取 fs 服务）。
+ * @param target - 宿主 target。
+ * @param actor - ToolExecution（`name` / `arguments` / `signal`）。
+ * @returns 64 位 hex 或 undefined。
+ */
+async function intentAfterHash(ctx, target, actor) {
+  const name = actor?.name
+  const args = actor?.arguments
+  if (name === 'write' && typeof args?.content === 'string') return contentHash(args.content)
+  if (name !== 'edit') return undefined
+  if (typeof args?.old_string !== 'string' || typeof args?.new_string !== 'string') return undefined
+  const fsService = resolveFs(ctx)
+  if (fsService === undefined || typeof fsService.readText !== 'function') return undefined
+  let before
+  try {
+    before = await fsService.readText(target, actor?.signal)
+  } catch {
+    return undefined
+  }
+  if (typeof before !== 'string') return undefined
+  before = normalizeCrlf(before)
+  const oldString = normalizeCrlf(args.old_string)
+  if (oldString === '') return undefined
+  let matches = 0
+  for (let index = before.indexOf(oldString); index !== -1; index = before.indexOf(oldString, index + oldString.length)) matches += 1
+  if (matches === 0) return undefined
+  if (args.replace_all !== true && matches > 1) return undefined
+  return contentHash(before.split(oldString).join(normalizeCrlf(args.new_string)))
+}
+
+/**
+ * 3.0 适配：取写前版本，供 intent 返回 version guard。
+ *
+ * @param ctx - 插件上下文。
+ * @param target - 宿主 target。
+ * @param actor - ToolExecution（取 signal）。
+ * @returns `String(version)`，目标不存在 / 非文件 / 失败时 undefined。
+ */
+async function intentVersionOf(ctx, target, actor) {
+  const fsService = resolveFs(ctx)
+  if (fsService === undefined || typeof fsService.stat !== 'function') return undefined
+  let info
+  try {
+    info = await fsService.stat(target, actor?.signal)
+  } catch {
+    return undefined
+  }
+  if (info === undefined || info === null || info.type !== 'file') return undefined
+  return String(info.version)
+}
+
+/**
+ * 读一个 owner 的回合状态（3.0 适配：回合结束就释放 claim）。
+ *
+ * 不订阅 `agent/status`/`session/event`：它们是 scope-carrier 分发，preset 作用域的
+ * 监听收不到别的会话事件（实测）。改为在写前判活时现读 `agent.status`：
+ * `idle` = 该 agent 当前没有驱动在跑 ⇒ 上一轮已结束 ⇒ 可以释放它持有的 claim。
+ *
+ * @returns `'idle'` / `'running'` / `'dead'` / `'unknown'`（取不到服务时不释放）。
+ */
+function agentTurnStateOf(ctx, ownerSessionId) {
+  let agents
+  try {
+    agents = ctx.get?.('agents')
+  } catch {
+    return 'unknown'
+  }
+  if (agents === undefined || agents === null || typeof agents.get !== 'function') return 'unknown'
+  let live
+  try {
+    live = agents.get(ownerSessionId)
+  } catch {
+    return 'unknown'
+  }
+  if (live === undefined || live === null) return 'dead'
+  try {
+    return live.status === 'idle' ? 'idle' : 'running'
+  } catch {
+    return 'unknown'
+  }
+}
 function decide(ctx, stateBag, ttlMs, target, actor, now) {
   const targetKey = target?.targetKey
   if (typeof targetKey !== 'string' || targetKey === '') return // 放行：没有权威 key 就无法归属
 
   // ── R3-prune：先把已死的持有者清掉 ──
+  // ⚠️ 3.0 适配（2026-12-13）：**时间不再用于释放**。持有者仍活着就继续持有，
+  // 超过 ttlMs 只刷新 `at`（把 TTL 降级为“判活周期”）；只有 livenessOf 明确
+  // 判定 `dead` 才释放。理由：旧行为下活着的写者只要跨过一个 TTL 就会被别人
+  // 抢走同一文件，正是本守卫要防的并发覆盖。
   for (const [key, claim] of [...stateBag.claims]) {
-    if (now - claim.at >= ttlMs) {
-      // TTL 兜底：持有者可能已崩、disposed 没到、agents 也查不到。
+    if (livenessOf(ctx, claim.ownerSessionId) === 'dead') {
       release(stateBag, key)
       continue
     }
-    if (livenessOf(ctx, claim.ownerSessionId) === 'dead') release(stateBag, key)
+    // 回合结束即释放：owner 已 idle（本轮无驱动）⇒ 不再独占。
+    if (agentTurnStateOf(ctx, claim.ownerSessionId) === 'idle') {
+      release(stateBag, key)
+      continue
+    }
+    if (now - claim.at >= ttlMs) claim.at = now
   }
 
   const selfId = sessionIdOf(actor)
@@ -1291,8 +1402,82 @@ function decide(ctx, stateBag, ttlMs, target, actor, now) {
  * @param ctx - preset scope 的插件上下文。
  * @param config - 该行的 `config`（只认 `{ enabled, ttlMs }`）。
  */
+/**
+ * 会话级 shell 独占（3.0 适配）：`pwsh` / `bash` / `run_code` 同一时刻只许一个会话持有。
+ *
+ * 背景：shell 写入完全绕过 `ctx.fs`，文件 claim/stale 拦不到。这里只做互斥：
+ * 不解析命令行、不做目录级细分、不改命令内容。
+ */
+/**
+ * 注册会话级 shell 独占监听（profile 根层用；preset 作用域收不到别的会话的
+ * `tools/pre-execute`，所以必须由 `shellOnly: true` 的根层实例注册）。
+ */
+function registerShellClaim(ctx, warn) {
+  try {
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      if (!SHELL_TOOLS.has(exec?.name)) return next()
+      try {
+        acquireShell(ctx, exec, Date.now())
+      } catch (error) {
+        if (error instanceof FsError) throw error
+        warn(
+          'shell claim check threw; allowing the command through. ' +
+            'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+        )
+      }
+      return next()
+    }, { prepend: true })
+  } catch (error) {
+    warn(`could not subscribe to tools/pre-execute: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+function shellRefusalMessage(exec, held, now) {
+  const seconds = Math.max(0, Math.round((now - held.at) / 1000))
+  const holder = held.ownerSessionId ?? '<unknown>'
+  return `cannot run ${String(exec?.name ?? 'shell')}: the shell is claimed by another worker (childSessionId=${holder}, holding for ${seconds}s). this shell is reserved for that worker until its current turn ends. next step, pick one: (1) wait for it to finish this turn, then retry; (2) hand the command to that worker with blackpig_send_to_subagent (agent_id=${holder}); (3) run it next turn.`
+}
+
+/**
+ * 取得/续期会话级 shell claim；被别人持有且对方既非 idle 也非 dead 时抛
+ * `FS_SHELL_CLAIMED_BY_PEER`。释放沿用文件 claim 的惰性判活（agentTurnStateOf）。
+ */
+function acquireShell(ctx, exec, now) {
+  const bag = state()
+  const selfId = sessionIdOf(exec)
+  const held = bag.shell.get(SHELL_CLAIM_KEY)
+  if (held !== undefined) {
+    if (selfId !== undefined && held.ownerSessionId === selfId) {
+      held.at = now
+      return
+    }
+    if (livenessOf(ctx, held.ownerSessionId) === 'dead' || agentTurnStateOf(ctx, held.ownerSessionId) === 'idle') {
+      bag.shell.delete(SHELL_CLAIM_KEY)
+    } else {
+      throw new FsError(shellRefusalMessage(exec, held, now), FS_SHELL_CLAIMED_BY_PEER)
+    }
+  }
+  if (selfId === undefined) return
+  bag.shell.set(SHELL_CLAIM_KEY, {
+    ownerSessionId: selfId,
+    ownerLabel: labelOf(exec?.agent),
+    at: now,
+  })
+}
 export function apply(ctx, config) {
   if (config?.enabled === false) return
+
+  // shell-only 挂载：profile 根层实例只注册 shell 互斥（不带 preset 标签，能收到所有 agent 的 pre-execute）。
+  if (config?.shellOnly === true) {
+    const shellWarn = (message) => {
+      try {
+        ctx.logger?.warn?.(`blackpig-shell-guard: ${message}`)
+      } catch {
+        // 日志不可用不影响互斥。
+      }
+    }
+    registerShellClaim(ctx, shellWarn)
+    return
+  }
 
   const warn = (message) => {
     try {
@@ -1518,10 +1703,10 @@ export function apply(ctx, config) {
     warn(`could not subscribe to agent/disposed: ${error instanceof Error ? error.message : String(error)}`)
   }
 
-  // ── 三条写入口：write / edit / apply_patch 都经过各自的 intent waterfall ──
-  // delete-intent 不挂：删除不是「覆盖冲突」这种损坏，且宿主对 delete 的语义
-  // （整个文件消失）本来就该由调用方自己担责。
-  const WATERFALLS = ['fs/write-intent', 'fs/edit-intent']
+  // ── 四条入口：write / edit / apply_patch / delete 都经过各自的 intent waterfall ──
+  // delete 只做 claim、不做 stale 判定：删除的语义是「整个文件消失」，不存在
+  // 「基线版本过期」这种损坏；claim 仍能提示「另一个会话正占着这个文件」。
+  const WATERFALLS = ['fs/write-intent', 'fs/edit-intent', 'fs/delete-intent']
 
   for (const event of WATERFALLS) {
     try {
@@ -1559,8 +1744,8 @@ export function apply(ctx, config) {
 
           let currentIntent
           try {
-            // ── stale 判定：只在 claim 已放行之后跑 ──
-            if (staleEnabled) {
+            // ── stale 判定：只在 claim 已放行之后跑；delete 不判定 stale ──
+            if (staleEnabled && event !== 'fs/delete-intent') {
               staleStats.checks += 1
               // 每 N 次写惰性清理一次（TTL + 上限淘汰），不开独立定时器。
               if (staleStats.checks % STALE_SWEEP_EVERY === 1) {
@@ -1571,6 +1756,25 @@ export function apply(ctx, config) {
                 }
               }
               await decideStale(ctx, target, actor, staleStats, warn, staleOldVersionEnabled)
+
+              // ── 3.0：提交前内容历史校验（不再等写后 fs/observed）──
+              // write 零 I/O；edit 读盘重算 after；apply_patch 拿不到单文件 after ⇒ 降级跳过。
+              // 只判定、不写基线、不落盘；命中历史版本立即拒绝，claim 由下面的 catch 撤销。
+              if (staleOldVersionEnabled) {
+                try {
+                  const record = staleRecordPath(target, actor)
+                  const baseline = record === undefined ? undefined : readStaleRecord(record)
+                  if (baseline !== undefined && typeof baseline.latestHash === 'string') {
+                    const afterHash = await intentAfterHash(ctx, target, actor)
+                    if (typeof afterHash === 'string' && afterHash !== baseline.latestHash && baseline.history.includes(afterHash)) {
+                      throw new FsError(oldVersionMessage(target, afterHash, baseline), FS_STALE_OLD_VERSION_WRITE)
+                    }
+                  }
+                } catch (error) {
+                  if (error instanceof FsError && error.code === FS_STALE_OLD_VERSION_WRITE) throw error
+                  // 内容校验本身不可用（读盘失败 / 超限）⇒ 跳过，不阻断正常写入。
+                }
+              }
             }
             currentIntent = await pass(next)
           } catch (error) {
@@ -1596,7 +1800,20 @@ export function apply(ctx, config) {
           // `ctx.fs.writeText`）。此刻 stat 读到的是写前内容，用它覆盖基线等于
           // 把刚校验过的旧指纹又写回去 —— 写成功后的新指纹由 `mutation-result.ts`
           // emit 的 `fs/observed` 记录，那条路径覆盖 write / edit / apply_patch 三条。
-          return currentIntent
+          //
+          // ── 3.0：返回 version guard，让宿主在真正读/写前再复核一次 ──
+          // write 用 `{kind:'replaceIfVersion', version}`，edit/delete 用 `{version}`；
+          // 目标不存在（新建）时无 guard；已有 peer intent 时让位（不覆盖别人的决策）。
+          let versionGuard
+          if (staleEnabled) {
+            const version = await intentVersionOf(ctx, target, actor)
+            if (version !== undefined) {
+              versionGuard = event === 'fs/write-intent'
+                ? { kind: 'replaceIfVersion', version }
+                : { version }
+            }
+          }
+          return currentIntent === undefined ? versionGuard : currentIntent
         },
         { prepend: true },
       )
@@ -1605,6 +1822,12 @@ export function apply(ctx, config) {
     }
   }
 
+  // ── 回合结束就释放 claim：不靠事件，改在判活时读 agent.status ──
+  // 实测（2026-12-13）：本插件位于 preset 作用域，`agent/status` 与 `session/event`
+  // 都走 scope-carrier 分发，profile/preset 级监听收不到别的会话的事件（DEBUG 落盘
+  // 只有 "subscribed"，没有一条 ev=）。于是把“回合结束”折进 decide() 的判活：
+  // owner 的 agent.status === 'idle' ⇒ 本轮已结束 ⇒ 释放它持有的 claim。
+  // 卸载清理仍走下面的 `ctx.effect`；不依赖任何 dispose 事件。
   // ── 启动时清理（补惰性清理的低频漏洞）──
   // 惰性清理的唯一触发点在 `fs/write-intent` 处理器里（每 50 次写一次）⇒ 一个只读
   // 会话、或重启后没有任何写入的进程，**永远不会清理**。实测（2026-11-29）该目录
@@ -1625,6 +1848,7 @@ export function apply(ctx, config) {
         try {
           state().claims.clear()
           state().gone.clear()
+          state().shell?.clear()
         } catch {
           // 清理失败不影响卸载。
         }

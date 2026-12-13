@@ -132,8 +132,17 @@
           name: "@deepseek-ai/dsh-tool-jobs"
         - id: skill-filesystem
           name: "@deepseek-ai/dsh-skill-filesystem"
+        # ── 2026-12-13：禁用 tool-skill（提示词残留 ⑦）─────────────────────────
+        # 事实：协调者工具表 14 个里没有 `skill`（被 guard 裁掉），但本插件仍在
+        # 每个 step 经 `agent/pre-step` 注入一条 user message：
+        #   "A skill is a reusable set … call the `skill` tool with the exact skill name …"
+        # 该 catalog 的发射条件是「calling agent 解析到本插件的工具注册」，**不看投递层
+        # 裁剪**（tool-skill/lib/index.js:873-900），所以裁剪工具不会自动停掉它。
+        # 技能发现本身由 skill-filesystem 提供；worker 用各自 preset，不受影响。
+        # 改回：删掉下面 disabled 行即可。
         - id: tool-skill
           name: "@deepseek-ai/dsh-tool-skill"
+          disabled: true
         - id: command-goal
           name: "@deepseek-ai/dsh-command-goal"
         - id: tool-goal
@@ -268,10 +277,22 @@
         #
         # interrupt: false —— 2026-12-01（改动 3）：人格里的 interrupt_agent 用法已删，默认不打断；需要按名打断时再改 true。
         #   保留 false 也与 subtalk 的默认不打断一致（`interruptBeforeSend: false`）。
+        # ── 2026-12-13：禁用 tool-subagent-control（提示词残留 ⑥）──────────────
+        # 事实：协调者 14 个工具里没有 send_message / list_agents / wait_agent /
+        # interrupt_agent / team_task_*（全被 guard 裁掉），但本插件注册了一个
+        # `systemPrompt.context({ name: 'subagent:identity', required: true })`，
+        # 文案是「You are the root agent… To message other agents, use send_message(...)
+        # … Use list_agents({}) …」（tool-subagent-control/lib/index.js:283-303）。
+        # context 不能像 section 那样用空段遮蔽：`refreshContext()` 会把 required=true
+        # 的 provider 重新插回（dsh-system-prompt/lib/index.js:567-581），所以只能整行禁用。
+        # 风险：compat.mjs 的探针读不到 send_message 时会报 undetermined，但该字段
+        # 「只进报错文本、不参与任何分支」（compat.mjs:344-348），不影响派活。
+        # 改回：删掉 disabled 行即可（interrupt 配置原样保留）。
         - id: tool-subagent-control
           name: "@deepseek-ai/dsh-tool-subagent-control"
           config:
             interrupt: false
+          disabled: true
         - id: present
           name: "@deepseek-ai/dsh-tool-present"
           # 宿主的 `present` 有两处口径互相矛盾：`files` 参数的 schema 描述写「at most 4
@@ -545,6 +566,12 @@
 #   不会无限循环。状态在 `agent/status → idle` 时整桶清掉。
 # 失败安全：任何异常 catch + warn 后 `return next()`，绝不影响宿主；`enabled: false` 整体关闭。
 - insert:
+    # ── ★ 会话级 shell 独占（2026-12-13）：必须挂 profile 根层，才能收到所有 agent 的 tools/pre-execute ──
+    - id: blackpig-shell-guard
+      name: "dsh-blackpig-mode/blackpig-file-guard.mjs"
+      config:
+        shellOnly: true
+        enabled: true
     - id: blackpig-worklog
       name: "dsh-blackpig-mode/blackpig-worklog.mjs"
       config:

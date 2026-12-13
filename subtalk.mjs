@@ -546,8 +546,7 @@ export function apply(ctx, config) {
     const memberScope = agentScopeKeyOf(agent)
     let restrictable
     try {
-      const view = typeof tools.view === 'function' ? tools.view(agent) : undefined
-      const names = view?.restrictableNames
+      const names = typeof tools.names === 'function' ? tools.names(agent)?.restrictable : undefined
       if (names !== undefined && names !== null && typeof names[Symbol.iterator] === 'function') {
         restrictable = new Set()
         for (const name of names) if (typeof name === 'string' && name !== '') restrictable.add(name)
