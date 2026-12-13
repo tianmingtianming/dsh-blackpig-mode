@@ -1,6 +1,17 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-01
+## 2026-12-14（版本号仍 1.1.0）：verify.ps1 否定式断言改为先剥注释再结构化匹配
+
+**版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改包内 `verify.ps1`（92,962 → 96,720 B），`blackpig-file-guard.mjs` / `blackpig-roster.mjs` / `package.json` 一行未动。
+
+- **症状**：2026-12-13 的 verify 有两条 FAIL 是**假失败** —— 实现早已是新口径（file-guard 用 `shellRootOf(actor)` 按会话树根分组，roster 三级取数、空注册面不判 unknown），FAIL 只因为否定式断言用了裸子串匹配，撞上了源码注释与无关代码。
+- **两个撞点**：`$guardText.Contains("SHELL_CLAIM_KEY = 'shell'")` 撞上 `blackpig-file-guard.mjs` 里描述旧实现的 JSDoc（两处，写的是「原实现是全进程单锁」）；`$rosterText.Contains('names.length === 0')` 撞上 `blackpig-roster.mjs` 里一行无关且合法的请求头解析（`why: names.length === 0 ? 'empty tool list in header' : 'ok'`）。
+- **修法**：先剔 `//` 行注释与 `/* */` 块注释，再按**声明式锚点**（`(?m)^\s*(?:export\s+)?(?:const|let|var)\s+SHELL_CLAIM_KEY\b`）与**花括号配平收口**做结构化匹配；名册空面判死只认三种落在 `live` 上的形状，跨行 `if` 必须在该条 if 的收口内命中。
+- **反向验证**：5 种伪造写法（`SHELL_CLAIM_KEY` 写回全进程单锁、空面三元 `live:false`、写死 `tools:[],live:false`、跨行 if、弱等 `==`）逐一注入后**全部 FAIL**；注释里写回退写法**不误报**。改后 FAIL 0 / WARN 0、exit 0。
+- **踩过的两个 PowerShell 坑**：第一版跨行正则 `names\.length\s*=== 0\s*\)\s*\{[\s\S]{0,400}?live:` 拿定长窗口代替配平，撞上名册里那条合法的 `if (toolNames.length === 0)` 而误报；`-match` 在数组上逐元素匹配、`[^\r\n]` 在 `-match` 下语义不同，跨行匹配须用 `[regex]::Match` 静态调用 + 单元素字符串。
+- **BOM**：含中文的 `.ps1` 必须带 BOM（`EF BB BF`），编辑工具改完会静默丢 BOM，每次改完重写 BOM 并用 `Parser::ParseFile` 校验 0 errors。
+
 ## 2026-12-13（版本号仍 1.1.0）：问题维度：question 必填/继承、未齐硬闸、待齐提醒
 
 **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。

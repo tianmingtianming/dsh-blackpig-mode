@@ -1272,8 +1272,15 @@ process.exit(failures === 0 ? 0 : 1)
         # ── shell 锁口径（2026-12-13）：会话树内互斥，不是全进程互斥 ──
         # 判据全部是**存在式 / 否定式**，改注释不会让它们漂；行为由离线端到端复核：
         # 同树 worker 被拒（FS_SHELL_CLAIMED_BY_PEER）、跨树两个独立会话各跑一条命令都成功。
-        if (-not $guardText.Contains('function shellRootOf(actor)')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 shellRootOf（shell claim 必须按会话树根分组）') }
-        if ($guardText.Contains("SHELL_CLAIM_KEY = 'shell'")) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍是全进程单锁 SHELL_CLAIM_KEY = ''shell''（应为会话树根键）') }
+        # 否定式判据只查**代码行**：`//` 行注释与 JSDoc 块（`/**` … ` * ` … ` */`）全部先剔掉再匹配。
+        # 理由：源码里留着「原实现是全进程单锁」的墓志铭（写给人看的历史），不剔注释会被那段说明撞成假失败；
+        # 剔注释后仍是真判据 —— 真把 `const SHELL_CLAIM_KEY = 'shell'` 写回代码，这一行照样会被抓到。
+        $guardCode = (($guardText -split "\r?\n") | Where-Object { -not $_.TrimStart().StartsWith('//') }) -join "`n"
+        $guardCode = [regex]::Replace($guardCode, '/\*[\s\S]*?\*/', '')
+        if (-not $guardCode.Contains('function shellRootOf(actor)')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 shellRootOf（shell claim 必须按会话树根分组）') }
+        # 锚在声明式上：只要代码里（注释已剔）还出现 SHELL_CLAIM_KEY 的赋值/声明就算回退，不再依赖具体引号写法。
+        # 旧写法 `$guardText.Contains("SHELL_CLAIM_KEY = 'shell'")` 会撞上 :1149 / :1745 两处注释里的同一串。
+        if ($guardCode -match '(?m)^\s*(?:export\s+)?(?:const|let|var)\s+SHELL_CLAIM_KEY\b') { [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍是全进程单锁 SHELL_CLAIM_KEY（应为会话树根键）') }
         if (-not $guardText.Contains('parentSessionOf(session)')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 parentSessionOf（沿 parentSessionId 找树根）') }
         foreach ($needle in @('DEFAULT_SHELL_CLAIM_TTL_MS = 120000', "SHELL_CLAIM_TTL_ENV = 'DSH_BLACKPIG_SHELL_CLAIM_TTL_MS'", 'SHELL_CLAIM_TTL_MIN_MS = 30000', "SHELL_TURN_ENDED_STATES = new Set(['idle', 'finished', 'ended', 'disposed'])")) {
             if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 $needle") }
@@ -1297,7 +1304,41 @@ process.exit(failures === 0 ? 0 : 1)
         [void]$worklogProblems.Add('缺 blackpig-roster.mjs（名册）')
     } else {
         $rosterText = Get-Content -LiteralPath $rosterF2 -Raw -Encoding UTF8
-        if ($rosterText.Contains('names.length === 0')) { [void]$worklogProblems.Add('名册仍把"空注册面"判成 unknown（应保留 live:true + source=registered）') }
+        # 锚在「把**空工具面**判成 live:false / unknown」这条老路上，而不是裸的 `names.length === 0`：
+        # ① 空面直接决定 live 值 —— `live: names.length === 0 ? false : …`（判的是 live，不是 `why:` 那行）；
+        # ② 或者直接把空面写死成 `live: false`（`tools: []` 后紧跟 live:false）；
+        # ③ 三元里 `names.length === 0 ?` 分支后面紧跟 `live: false`。
+        # 旧写法 `$rosterText.Contains('names.length === 0')` 会撞上 :326 无关且**合法**的 header 解析行
+        # （`why: names.length === 0 ? 'empty tool list in header' : 'ok'`，那里决定的是「有没有请求头」，
+        #  不是「注册面空就判死」），所以老的整串匹配既假失败、又检不到真正的回退写法。
+        # 只查代码行（`//` 行注释与 JSDoc 块先剔掉），注释里写「不要再这样写」不算回退。
+        $rosterCodeF2Lines = @($rosterText -split "\r?\n" | ForEach-Object { $_ } |
+            Where-Object { -not $_.TrimStart().StartsWith('//') })
+        $rosterLiveFalseOnEmpty = $false
+        foreach ($ln in $rosterCodeF2Lines) {
+            $code = [regex]::Replace($ln, '/\*[\s\S]*?\*/', '')
+            if ($code -match 'live\s*:[^,}\r\n]*names\.length\s*(===|==)\s*0\s*\?\s*false') { $rosterLiveFalseOnEmpty = $true; break }
+            if ($code -match 'names\.length\s*(===|==)\s*0\s*\?[^\r\n]*live:\s*false') { $rosterLiveFalseOnEmpty = $true; break }
+            if ($code -match 'tools:\s*\[\]\s*,\s*live:\s*false|null\s*,\s*live:\s*false') { $rosterLiveFalseOnEmpty = $true; break }
+        }
+        if (-not $rosterLiveFalseOnEmpty) {
+            # 跨行写法：`if (names.length === 0) { … live: false … }` —— 必须落在**同一条 if** 里（花括号配平收口），
+            # 不许越过该 if 的收口去碰后面另一条 if 里的 live:false（`toolNames.length === 0` 那条是**合法的**：
+            # 三级取数全落空才不 live，不是「注册面空就判死」）。用 [regex] 静态调用，避免 -match 的逐行语义。
+            $f2All = $rosterCodeF2Lines -join "`n"
+            $f2If = [regex]::Match($f2All, 'names\.length\s*(===|==)\s*0\s*\)\s*\{')
+            if ($f2If.Success) {
+                $f2Tail = $f2All.Substring($f2If.Index + $f2If.Length)
+                $f2Depth = 1
+                $f2End = -1
+                for ($f2ci = 0; $f2ci -lt $f2Tail.Length; $f2ci++) {
+                    $f2ch = $f2Tail[$f2ci]
+                    if ($f2ch -eq '{') { $f2Depth++ } elseif ($f2ch -eq '}') { $f2Depth--; if ($f2Depth -le 0) { $f2End = $f2ci; break } }
+                }
+                if ($f2End -gt 0 -and ([regex]::Match($f2Tail.Substring(0, $f2End), 'live:\s*false')).Success) { $rosterLiveFalseOnEmpty = $true }
+            }
+        }
+        if ($rosterLiveFalseOnEmpty) { [void]$worklogProblems.Add('名册仍把"空注册面"判成 unknown（应保留 live:true + source=registered）') }
     }
     if (Test-Path -LiteralPath $watchdogPath -PathType Leaf) {
         $wdText = Get-Content -LiteralPath $watchdogPath -Raw -Encoding UTF8
