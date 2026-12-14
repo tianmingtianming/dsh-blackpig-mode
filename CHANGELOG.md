@@ -30,6 +30,14 @@
 - **人格（`cordis.patch.yml`）**：新增「先查后答」（任何断言 / 推断 / 评价前必须说得出出处，说不出就是还没查）、「结论唯一」（一个回答只给一个结论，发现错了重写整段，不许追加「更正」让两版并存）、「输出预算」（每步一行进度，不写小作文）；指不出来源时只说「不知道」，去掉「这是推断」这个免罪选项。
 - **工具描述**：`blackpig_query` 的 `near:"*"` 从劝退式（「只在完全不知道去哪找时用」）改为邀请式（「想知道谁还在跑就用它」）；派活回执里指错的工具名改正（无参 `blackpig_query` 只返回模式名册，不是 worker 树）；`blackpig_subagent_preset` 的 description 砍掉复述参数描述的部分：3,282 B → 约 942 B。
 
+**同日第三轮：旧会话树级 shell 锁整段删除（净 −153 行）。** 版本号仍 1.1.0，不新建 tag；只改 `blackpig-file-guard.mjs`（改后 3,566 行 / 164,093 B，2026-12-14 实测），`package.json` / `cordis.patch.yml` 一行未动。
+
+- **删除**：`registerShellClaim` / `acquireShell` / `shellRefusalMessage` 三个函数、`bag.shell` 这张表、`SHELL_TOOLS` 工具名单、错误码 `FS_SHELL_CLAIMED_BY_PEER`，以及 shell 心跳四件套（`startShellHeartbeat` / `stopShellHeartbeat` / `shellHeartbeatAlive` / `shellHeartbeatIntervalMs`）与固定键 `SHELL_CLAIM_KEY = 'shell'` 的取用路径，整段移除，净 **−153 行**。上一轮记的是「旧的会话树锁短路停用」；本轮才把实现整段删除，代码里不再有这条死路径。
+- **保留（不是遗留，被新目录锁复用）**：`shellRootOf` 仍算会话树根——目录锁用它分组、也用它判「是不是黑猪树」；`agentTurnStateOf` 仍判四终态（`idle` / `finished` / `ended` / `disposed`）供 claim 回收；`parentSessionOf` 仍被 `shellRootOf` 调用。`DEFAULT_SHELL_CLAIM_TTL_MS`（120000）/ `SHELL_CLAIM_TTL_ENV` / `resolveShellClaimTtlMs` 也都还在，`SCOPE_DECL_TTL_MS` **直接取** `DEFAULT_SHELL_CLAIM_TTL_MS` 的值——环境变量 `DSH_BLACKPIG_SHELL_CLAIM_TTL_MS` 从此控制**声明票 TTL**，与 shell 锁无关。
+- **影响**：同一棵树内的串行互斥不再由 shell 锁提供，改由 `blackpig_scope` 按声明目录判冲突（`same` / `ancestor` / `descendant` 冲突，`sibling` 放行）。同树不同目录的 worker 现在可并行；`this shell lock covers this session tree only` 这句文案随锁消失，`FS_SHELL_CLAIMED_BY_PEER` 已不再可能抛出。
+- **坑保留**：① claim 的超时逃生口不能退化成裸 `age > ttl`——2026-12-14 进程内复现过「130 秒的命令在第 120 秒被同树 B 抢走锁、第 130 秒 A 被拒」，目录锁的 `reapableScopeClaim` 沿用 `age > ttl && !heartbeating`；② 「一把大锁」的方案都会重犯 2026-12-13 那次事故——一个卡在 running 的 worker 锁死所有会话 200+ 秒。
+- **`verify.ps1` 未动**：`SHELL_CLAIM_KEY` 的否定式断言保留作防回退（源码里已无该键的声明，断言照常通过），字节表里 `blackpig-file-guard.mjs` 已是 164,093。
+
 ## 2026-12-14（版本号仍 1.1.0）：verify.ps1 否定式断言改为先剥注释再结构化匹配
 
 **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改包内 `verify.ps1`（92,962 → 96,720 B），`blackpig-file-guard.mjs` / `blackpig-roster.mjs` / `package.json` 一行未动。

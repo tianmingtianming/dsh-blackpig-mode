@@ -136,7 +136,7 @@ $expected = [ordered]@{
     'blackpig-coverage-gate.mjs' = 11412  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
     'blackpig-msg-ack.mjs' =  33888  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
-    'blackpig-file-guard.mjs' =   172193  # 2026-12-14 实测（批次 2.8：tools 服务就绪时序修复）
+    'blackpig-file-guard.mjs' =   164093  # 2026-12-14 实测（批次 2.9：删除旧会话树 shell 锁，由 blackpig_scope 目录锁取代）
     'blackpig-watchdog.mjs'   =   143071  # 2026-12-13 实测（问题维度：结算分类/超时扫描/待齐提醒）
     'subtalk.mjs'         =  65301  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
@@ -1269,32 +1269,30 @@ process.exit(failures === 0 ? 0 : 1)
     }
     if (Test-Path -LiteralPath $guardPath -PathType Leaf) {
         $guardText = Get-Content -LiteralPath $guardPath -Raw -Encoding UTF8
-        # ── shell 锁口径（2026-12-13）：会话树内互斥，不是全进程互斥 ──
-        # 判据全部是**存在式 / 否定式**，改注释不会让它们漂；行为由离线端到端复核：
-        # 同树 worker 被拒（FS_SHELL_CLAIMED_BY_PEER）、跨树两个独立会话各跑一条命令都成功。
-        # 否定式判据只查**代码行**：`//` 行注释与 JSDoc 块（`/**` … ` * ` … ` */`）全部先剔掉再匹配。
-        # 理由：源码里留着「原实现是全进程单锁」的墓志铭（写给人看的历史），不剔注释会被那段说明撞成假失败；
-        # 剔注释后仍是真判据 —— 真把 `const SHELL_CLAIM_KEY = 'shell'` 写回代码，这一行照样会被抓到。
+        # ── 树根 / TTL / 终态集合（2026-12-13 口径；2026-12-14 旧树级 shell 锁已删除）──
+        # 旧锁（registerShellClaim / acquireShell / shellRefusalMessage / SHELL_TOOLS /
+        # bag.shell 表 / FS_SHELL_CLAIMED_BY_PEER）已整段删除；下面只断言**仍存活、且被
+        # 新 scope 闸复用**的符号：shellRootOf / parentSessionOf / TTL 三常量 / 终态集合。
+        # 判据一律存在式 / 否定式；否定式只查**代码行**（先剔 `//` 行注释与 JSDoc 块再匹配）。
+        # 目的：真把全进程单锁写回代码，`SHELL_CLAIM_KEY` 那条照样会抓到。
         $guardCode = (($guardText -split "\r?\n") | Where-Object { -not $_.TrimStart().StartsWith('//') }) -join "`n"
         $guardCode = [regex]::Replace($guardCode, '/\*[\s\S]*?\*/', '')
-        if (-not $guardCode.Contains('function shellRootOf(actor)')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 shellRootOf（shell claim 必须按会话树根分组）') }
+        if (-not $guardCode.Contains('function shellRootOf(actor)')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 shellRootOf（目录锁 / 黑猪树判定必须按会话树根分组）') }
         # 锚在声明式上：只要代码里（注释已剔）还出现 SHELL_CLAIM_KEY 的赋值/声明就算回退，不再依赖具体引号写法。
-        # 旧写法 `$guardText.Contains("SHELL_CLAIM_KEY = 'shell'")` 会撞上 :1149 / :1745 两处注释里的同一串。
+        # 直接对全文匹配会被源码里描述旧实现的注释撞成假失败，所以先剔注释再对代码行匹配。
         if ($guardCode -match '(?m)^\s*(?:export\s+)?(?:const|let|var)\s+SHELL_CLAIM_KEY\b') { [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍是全进程单锁 SHELL_CLAIM_KEY（应为会话树根键）') }
         if (-not $guardText.Contains('parentSessionOf(session)')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 parentSessionOf（沿 parentSessionId 找树根）') }
         foreach ($needle in @('DEFAULT_SHELL_CLAIM_TTL_MS = 120000', "SHELL_CLAIM_TTL_ENV = 'DSH_BLACKPIG_SHELL_CLAIM_TTL_MS'", 'SHELL_CLAIM_TTL_MIN_MS = 30000', "SHELL_TURN_ENDED_STATES = new Set(['idle', 'finished', 'ended', 'disposed'])")) {
             if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 $needle") }
         }
-        if (-not $guardText.Contains('shell claim TTL escape')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 TTL 逃生口的 warn 文案（每超时一次必须留一条日志）') }
-        if (-not $guardText.Contains('this shell lock covers this session tree only')) { [void]$worklogProblems.Add('blackpig-file-guard.mjs 的拒绝文案未说明"只覆盖本会话树"') }
         foreach ($needle in @('const STALE_MAX_FILES = RETAIN.staleGuard.maxFiles', 'const STALE_TTL_MS = RETAIN.staleGuard.ttlMs', 'FS_STALE_OLD_VERSION_WRITE')) {
             if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 $needle") }
         }
 
         # ── 2026-12-14 批次 2.5：目录声明闸（scope）口径 ──
-        # 上面的 shell 锁断言（:1272 起）本次逐条复核：**仍然成立**（源码保留、字符串都还在），
-        # 但那一层已在 registerShellClaim 入口短路，实际生效的是 scope 闸；「入口确实短路」
-        # 由下面 (f2b) 单独断言，避免有人把旧锁重新接通而我们这边还以为它已死。
+        # 上面的树根 / TTL / 终态断言对应的是**仍被 scope 闸复用**的符号（旧树级 shell 锁本体
+        # 已于 2026-12-14 删除），不存在「旧锁是否已死」的歧义：原先的 (f2b) 短路断言随旧锁
+        # 一起删除，不再保留。
         # 新判据一律存在式 / 否定式，且 relateDir / judgeScopeDirs 先取出函数体再匹配 ——
         # 注释里写的「不要用 startsWith」「别把 same 判死」不会让断言假过或假失败。
         $exemptAt = $guardText.IndexOf('const SCOPE_EXEMPT = new Set([')
@@ -1353,20 +1351,6 @@ process.exit(failures === 0 ? 0 : 1)
         }
         if (-not $guardText.Contains("ctx.on('tools/post-execute'")) {
             [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 tools/post-execute 监听（命令结束必须立即释放声明票）')
-        }
-        # (f2b) 旧树级 shell 锁必须仍在入口短路：registerShellClaim 里第一个 return next()
-        #      必须出现在 SHELL_TOOLS.has 之前。下一批删除整段时，这条断言连同上面的 shell 锁
-        #      存在式断言一起删；在此之前它是「旧锁已死」的唯一可验证判据。
-        $shellFn = [regex]::Match($guardText, '(?s)function registerShellClaim\([^\r\n]*\).*?\r?\n\}')
-        if (-not $shellFn.Success) {
-            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的 registerShellClaim 函数体取不到，无法校验旧树锁已短路')
-        } else {
-            $shellBody = $shellFn.Value
-            $earlyAt = $shellBody.IndexOf('return next()')
-            $useAt = $shellBody.IndexOf('SHELL_TOOLS.has')
-            if ($earlyAt -lt 0 -or $useAt -lt 0 -or $earlyAt -gt $useAt) {
-                [void]$worklogProblems.Add('blackpig-file-guard.mjs 的旧树级 shell 锁没有在入口短路（registerShellClaim 缺提前 return next()）')
-            }
         }
         # ── 2026-12-14 批次 2.8：tools 服务就绪时序（防止「当场同步注册」被改回去）──
         # 判据只看**代码**（$guardCode，注释已剔）：注释里写「用 ctx.inject」不算数；
@@ -1580,7 +1564,7 @@ process.exit(failures === 0 ? 0 : 1)
         Report 'FAIL' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' ($worklogProblems -join '; ')
         [void]$script:verdicts.Add('记账员/契约/瀑布/统一清理/任务台账断言未过')
     } else {
-        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树锁入口短路 + [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加'
+        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树级 shell 锁整段已删除（断言随代码一并删除）+ [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加'
     }
 }
 

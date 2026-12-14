@@ -155,31 +155,13 @@ export const FS_STALE_NO_BASELINE = 'FS_STALE_NO_BASELINE'
  */
 export const FS_STALE_OLD_VERSION_WRITE = 'FS_STALE_OLD_VERSION_WRITE'
 
-/** 错误码：shell 被同一个会话树里的别的会话占用（树内 shell 独占）。 */
-export const FS_SHELL_CLAIMED_BY_PEER = 'FS_SHELL_CLAIMED_BY_PEER'
-
 /**
- * shell 独占的工具名。
+ * TTL 基准值：默认 120 秒，可用环境变量覆盖（下限 30 秒）。
  *
- * ⚠️ 它管的是**同一个会话树**（见 {@link shellRootOf}），不是全进程：`bag.shell` 的键
- * 是会话树根 id，不同树各持一把，互不阻塞。
- *
- * ⚠️ 2026-12-14：这套树级互斥已被 `blackpig_scope` 的**目录锁**取代（声明闸见
- * {@link installScopeGate}）。`registerShellClaim` 的入口已短路，本集合与下面整段
- * 树锁实现**保留待下一批删除**，不要再往里加工具名。
- */
-const SHELL_TOOLS = new Set(['pwsh', 'bash', 'run_code'])
-
-/**
- * shell claim 的逃生口 TTL：默认 120 秒，可用环境变量覆盖（下限 30 秒）。
- *
- * ⚠️ **这是逃生口，不是常规路径**。常规释放走「持有者回合结束（idle/finished/ended/
- * disposed）」与「持有者已死」两条；TTL 只用来兜住一种病态：持有者卡在 running
- * 一直不结束，于是它那棵树里的 shell 被无限期占着。超时后**自动释放**并打一条 warn。
- *
- * 为什么必须有：2026-12-13 实测，一个卡在 running 的 worker 把全进程的 shell 锁了
- * 200+ 秒（当时还是进程级单锁）；改成树内互斥后范围缩小了，但同一棵树里仍会锁死，
- * 而原来的三条释放路径里没有任何一条能处理「活着但卡住」。
+ * 2026-12-14：树级 shell 锁已由 `blackpig_scope` 的**目录锁**替代（该实现已删除）；本值
+ * 现在被 {@link SCOPE_DECL_TTL_MS} 复用为声明票寿命，因此常量名与数值都保留不动。
+ * 历史：2026-12-13 一个卡在 running 的 worker 曾把全进程 shell 锁住 200+ 秒，是当时引入
+ * TTL 逃生口的直接原因；逃生口现在由 `acquireScopeDirs` 承担。
  */
 export const DEFAULT_SHELL_CLAIM_TTL_MS = 120000
 
@@ -228,7 +210,7 @@ const SHELL_TURN_ENDED_STATES = new Set(['idle', 'finished', 'ended', 'disposed'
 //
 // ── 它解决什么 ────────────────────────────────────────────────────────────────
 //
-// 树级锁（`bag.shell`：同一棵树里同一时刻只许一个会话跑命令）挡得够宽，但一刀切 ——
+// 树级锁（会话树内串行，2026-12-14 已删除）挡得够宽，但一刀切 ——
 // 两个 worker 各改各的项目也要排队。而模型其实**知道**自己要写哪个目录：让它先声明，
 // 插件只做纯内存的校验与记账，「同一棵树内串行」就换成「声明目录重叠才串行」。
 //
@@ -1164,7 +1146,6 @@ function state() {
     current = {
       claims: new Map(),
       gone: new Map(),
-      shell: new Map(),
       // ── blackpig_scope（2026-12-14）──
       // `scope`          : 目录锁表，键 = `${树根}\u0000${规范化目录}`，一个目录一条 claim
       // `scopePending`   : 声明票 Map<sessionId, 票>（一张票只覆盖**下一次**写类调用）
@@ -1177,7 +1158,6 @@ function state() {
     }
     bag[STATE_KEY] = current
   }
-  if (!(current.shell instanceof Map)) current.shell = new Map()
   // 旧副本 / HMR 留下的对象可能没有这几张表（或形状不对）：一律补成 Map，
   // 半损坏的状态比空状态更危险（可能让某个目录永远被判成「有主」）。
   for (const table of ['scope', 'scopePending', 'scopeActive', 'scopeTimers']) {
@@ -1273,7 +1253,8 @@ function parentSessionOf(session) {
 }
 
 /**
- * 沿 `parentSessionId` 向上找到**最顶层会话 id**（会话树根）—— shell claim 的分组键。
+ * 沿 `parentSessionId` 向上找到**最顶层会话 id**（会话树根）—— `blackpig_scope` 目录锁
+ * 与「是不是黑猪树」判定的分组键（旧 shell claim 已删除，2026-12-14）。
  *
  * ── 为什么必须分组 ────────────────────────────────────────────────────────────
  *
@@ -1449,14 +1430,6 @@ function release(stateBag, targetKey) {
 function releaseAll(stateBag, ownerSessionId) {
   for (const [targetKey, claim] of [...stateBag.claims]) {
     if (claim.ownerSessionId === ownerSessionId) release(stateBag, targetKey)
-  }
-  // shell 表按**会话树根**分组：持有者可能挂在任何一棵树下，所以整表扫一遍，
-  // 只删「这一条确实是它持有」的条目。原实现只删固定的 `'shell'` 一个键，
-  // 改成树根键之后那样会漏删（别人的树根键被误删 / 自己的漏掉）。
-  if (stateBag.shell instanceof Map) {
-    for (const [rootKey, claim] of [...stateBag.shell]) {
-      if (claim?.ownerSessionId === ownerSessionId) stateBag.shell.delete(rootKey)
-    }
   }
 }
 
@@ -1862,129 +1835,6 @@ function decide(ctx, stateBag, ttlMs, target, actor, now) {
   })
 }
 
-/**
- * @param ctx - preset scope 的插件上下文。
- * @param config - 该行的 `config`（只认 `{ enabled, ttlMs }`）。
- */
-/**
- * **会话树内** shell 独占：`pwsh` / `bash` / `run_code` 在同一棵会话树里同一时刻只许
- * 一个会话持有；不同树之间互不阻塞。
- *
- * 背景：shell 写入完全绕过 `ctx.fs`，文件 claim/stale 拦不到。这里只做互斥：
- * 不解析命令行、不做目录级细分、不改命令内容。
- *
- * ⚠️ 2026-12-13 改口径：原实现是 `SHELL_CLAIM_KEY = 'shell'` 一把**全进程**锁，
- * 任何一棵树里的 worker 卡在 running，全进程所有会话的 shell 全锁死（实测锁了
- * 会话 30d88e57 200+ 秒）。现在按 {@link shellRootOf} 分组：同一棵树内互斥，
- * 跨树一律放行。
- */
-/**
- * 注册树内 shell 独占监听（profile 根层用；preset 作用域收不到别的会话的
- * `tools/pre-execute`，所以必须由 `shellOnly: true` 的根层实例注册）。
- */
-function registerShellClaim(ctx, warn, ttlMs) {
-  try {
-    ctx.on('tools/pre-execute', async (exec, next) => {
-      // 2026-12-14 已被 blackpig_scope 目录锁替代，保留待下一批删除。
-      // 旧树级锁（同一棵树内所有命令串行）与「命令结束即释放 + 按目录分锁」完全重复，
-      // 而且会把两条声明目录不冲突的命令也串行化。下面整段实现**保留不删**，
-      // 下一批统一删除；现在只在这里短路，保证常规路径不再使用它。
-      return next()
-      if (!SHELL_TOOLS.has(exec?.name)) return next()
-      try {
-        acquireShell(ctx, exec, Date.now(), ttlMs, warn)
-      } catch (error) {
-        if (error instanceof FsError) throw error
-        warn(
-          'shell claim check threw; allowing the command through. ' +
-            'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
-        )
-      }
-      return next()
-    }, { prepend: true })
-  } catch (error) {
-    warn(`could not subscribe to tools/pre-execute: ${error instanceof Error ? error.message : String(error)}`)
-  }
-}
-
-/**
- * 组装 `FS_SHELL_CLAIMED_BY_PEER` 的拒绝文案。三要素缺一不可：
- *   (a) 持有者身份 —— 完整 `childSessionId=<id>`（可原样粘进 `blackpig_send_to_subagent`）；
- *   (b) 已持有秒数 —— `holding for Ns`；
- *   (c) 为什么轮到**你**被拦：同属一个会话树；并说明「别的树不受影响」，
- *       免得模型误以为全进程都卡住、转头去等一个不相干的会话。
- */
-function shellRefusalMessage(exec, held, now) {
-  const seconds = Math.max(0, Math.round((now - held.at) / 1000))
-  const holder = held.ownerSessionId ?? '<unknown>'
-  return `cannot run ${String(exec?.name ?? 'shell')}: the shell is claimed by another worker in the same session tree (childSessionId=${holder}, holding for ${seconds}s). this shell lock covers this session tree only - sessions in another tree run their commands freely. next step, pick one: (1) wait for it to finish this turn, then retry; (2) hand the command to that worker with blackpig_send_to_subagent (agent_id=${holder}); (3) ask its coordinator to stop it.`
-}
-
-/**
- * 取得/续期**本树**的 shell claim。
- *
- * 判定顺序（每一条都必须写清，改一处就会把互斥改坏）：
- *
- *  0. **跨树一律放行**：本树根本没有 claim ⇒ 直接登记放行。别人的树根键在表里
- *     与我们无关，连看都不看 —— 这是「不同树互不阻塞」的全部实现。
- *  1. 自己持有（`ownerSessionId === 自己`）⇒ 刷新 `at` 放行。续期**必须**做：
- *     TTL 是逃生口，若自己每跑一条命令都不续期，一条跑得久的正常会话会被
- *     自己的 TTL 判超时。
- *  2. 同树被别人持有 ⇒ 依次判三条释放路径：
- *       a. **TTL 逃生口**：`now - at > ttlMs` ⇒ 自动释放 + warn（**先判这个**：
- *          持有者可能既活着又卡在 running，只有时间能证明它卡了）；
- *       b. 持有者已死（`livenessOf === 'dead'`）；
- *       c. 持有者回合已结束（`agentTurnStateOf === 'ended'`：idle/finished/ended/disposed）。
- *     三条都不成立 ⇒ 抛 `FS_SHELL_CLAIMED_BY_PEER`（同树互斥）。
- *  3. 释放后（或无主）⇒ 登记 `{ ownerSessionId, ownerLabel, at, rootKey }`。
- *
- * 任何「拿不到 sessionId」的调用放行且不登记（没有身份就没有归属）。
- */
-function acquireShell(ctx, exec, now, ttlMs, warn = () => {}) {
-  const bag = state()
-  if (!(bag.shell instanceof Map)) bag.shell = new Map()
-  const selfId = sessionIdOf(exec)
-  const rootKey = shellRootOf(exec) ?? selfId
-  if (selfId === undefined || rootKey === undefined) return // 无身份 ⇒ 放行且不登记
-
-  const held = bag.shell.get(rootKey)
-  if (held !== undefined) {
-    // R4：自己续期。
-    if (held.ownerSessionId === selfId) {
-      held.at = now
-      return
-    }
-    const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_SHELL_CLAIM_TTL_MS
-    const age = now - (Number.isFinite(held.at) ? held.at : now)
-    if (age > ttl) {
-      // ── TTL 逃生口（**不是**常规路径）──
-      // 走到这里说明持有者既没结束、也没死，却已经攥着这把锁超过 TTL。最可能的
-      // 成因是它的回合卡在 running（模型卡住 / 工具悬挂），而原来的三条释放路径
-      // 一条都触发不了。宁可放行、记一条 warn 让人事后查，也不能把整棵树焊死。
-      bag.shell.delete(rootKey)
-      try {
-        warn(
-          `shell claim TTL escape: released root=${rootKey} owner=${held.ownerSessionId}` +
-            ` after ${Math.round(age / 1000)}s (> ${Math.round(ttl / 1000)}s); the owner was still running.` +
-            ' this is the escape hatch, not the normal path - normal release is idle/finished/ended/disposed.',
-        )
-      } catch {
-        // 日志不可用不能反过来挡住放行。
-      }
-    } else if (livenessOf(ctx, held.ownerSessionId) === 'dead' || agentTurnStateOf(ctx, held.ownerSessionId) === 'ended') {
-      bag.shell.delete(rootKey)
-    } else {
-      throw new FsError(shellRefusalMessage(exec, held, now), FS_SHELL_CLAIMED_BY_PEER)
-    }
-  }
-
-  bag.shell.set(rootKey, {
-    ownerSessionId: selfId,
-    ownerLabel: labelOf(exec?.agent),
-    at: now,
-    rootKey,
-  })
-}
 // ══════════════════════════════════════════════════════════════════════════════
 // blackpig_scope：规范化 / 段比较 / 声明票 / 目录锁 / 可见性
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2633,7 +2483,7 @@ function takeScopeDeclaration(bag, sessionId, ttlMs) {
 /**
  * 一条 claim 是否可以回收。
  *
- * 判据顺序（与旧 shell 锁完全一致，只是对象从「树」换成「目录」）：
+ * 判据顺序（与已删除的旧 shell 锁同一套判据，只是对象从「树」换成「目录」）：
  *   ① **心跳在跳 ⇒ 不抢**：`age > ttl && !heartbeating` 才允许超时回收。心跳说明
  *      持有者的命令还在跑（长构建、长安装），时间过去多久都不该被抢。
  *   ② 持有者已死（`livenessOf === 'dead'`）。
@@ -3171,7 +3021,7 @@ function installScopeGate(ctx, warn, ttlMs) {
 export function apply(ctx, config) {
   if (config?.enabled === false) return
 
-  // shell-only 挂载：profile 根层实例只注册 shell 互斥（不带 preset 标签，能收到所有 agent 的 pre-execute）。
+  // shell-only 挂载：profile 根层实例只注册 blackpig_scope 目录锁（不带 preset 标签，能收到所有 agent 的 pre-execute）。
   if (config?.shellOnly === true) {
     const shellWarn = (message) => {
       const line = `blackpig-shell-guard: ${message}`
@@ -3192,8 +3042,6 @@ export function apply(ctx, config) {
     }
     // TTL 在 apply 时解析一次（环境变量 `DSH_BLACKPIG_SHELL_CLAIM_TTL_MS`，下限 30 s）。
     const shellTtlMs = resolveShellClaimTtlMs()
-    // 树级 shell 锁：入口已短路（见 {@link registerShellClaim}），保留待下一批删除。
-    registerShellClaim(ctx, shellWarn, shellTtlMs)
     // 目录级声明闸 + 目录锁（2026-12-14 起实际生效的那一层）。**必须与锁表同一实例**：
     // preset 作用域收不到别的会话的 `tools/pre-execute`，装在那里只能看见自己的工人。
     //
@@ -3624,7 +3472,6 @@ export function apply(ctx, config) {
         try {
           state().claims.clear()
           state().gone.clear()
-          state().shell?.clear()
         } catch {
           // 清理失败不影响卸载。
         }
