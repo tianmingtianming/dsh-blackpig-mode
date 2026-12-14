@@ -3928,7 +3928,7 @@ export function apply(ctx, config) {
         message:
           `Started a "${presetId}" worker: ${childSessionId}. ` +
           'Record that id now (into `todo_write`): `blackpig_send_to_subagent` takes it as `agent_id`, and also accepts this worker\'s agent name or an unambiguous id prefix. ' +
-          'It is a continuable subagent in this tree, not a member of a team: `blackpig_query` with no arguments shows this tree, and a `running` row means it is working now. Tell the user ' +
+          'It is a continuable subagent in this tree, not a member of a team: `blackpig_query` with `near:\'*\'` shows who is running right now, and a `running` row means it is working. Tell the user ' +
           'what you dispatched, ' +
           'then either end your turn (its completion notice will wake you) or do independent work ' +
           'that writes different files (a peer write to a file another worker holds is rejected).' +
@@ -4140,15 +4140,8 @@ export function apply(ctx, config) {
       name: TOOL_NAME,
       description:
         'Delegate a task to a worker running under one specific installed agent mode (preset). ' +
-        '`preset` is REQUIRED — there is no default, because the wrong default silently wastes a ' +
-        'whole run. The mode roster belongs to `blackpig_query` (call it with no arguments): the numbered tool ranges are what tell you a mode\'s capability, and the `mode-xxxxxxxx` label is the value to pass as `preset`. ' +
-        'When reusable workers already exist in this conversation you MUST choose explicitly: pass `reuseId` (a childSessionId from the roster or a prior receipt) to cold-resume one, or `fresh: true` to start a new worker; otherwise the call is refused with `reusable-worker-exists`. That refusal only tells you how many reusable workers exist — it does NOT list them, so pass `reuseId` only when you actually know the id; if you do not, call `blackpig_query` with `near: "<path>"` yourself to see who worked there before choosing. When no reusable worker exists, neither is needed. ' +
-        'Briefs must be structured, because the worker sees nothing of this conversation: `TASK:` what to do, `INPUT:` which files to read (absolute paths), `OUT:` what to return (say `RESULT / EVIDENCE / FILES`, and that EVIDENCE needs `path:line` or byte counts). A brief missing any of the three is refused with `brief-not-structured`. ' +
+        'The `reusable-worker-exists` refusal says how many reusable workers exist but does NOT list them; if you do not know the id, call `blackpig_query` with `near: "<path>"` first. ' +
         '`task` is a stable slug for this one job: reusing the same tag while a worker is still on it is refused with `duplicate-task` (send that worker a follow-up instead, or pick a different tag). ' +
-        // 问题维度：每条派活必须落到一条清单条目；回执给 [PENDING]，未齐时 answered 被硬闸。
-        '`question` is REQUIRED for the coordinator (root session) and must be an id already in this turn\'s task list (call `blackpig_new_task_list` first): the dispatch is registered against that entry and the receipt ends with `[PENDING] <id>: N running`. A root caller gets `question-required` / `question-unknown`. A non-root worker (nested dispatch, `delegationDepth > 0`) may omit `question`: it inherits the nearest ancestor question that has workers, registers the grandchild there, and if none exists the dispatch still succeeds (just unregistered). `blackpig_progress_update` refuses `answered` while any worker on the entry is still running (`question-workers-pending`); failed / empty-report / timeout workers are settled and never block answering. ' +
-        // 批次三：任务台账的两条关闭路径 —— 模型必须知道「结算 ≠ 确认完成」，否则清单只会越来越长。
-        'Every successful dispatch is recorded in a task ledger, and the receipt ends with `UNCLOSED:` lines for jobs dispatched earlier that nobody has confirmed done — a worker settling is NOT confirmation (it can finish with zero output). Close one only two ways: dispatch the same `task` slug again (the old entry is replaced), or pass `task: <slug> CLOSE` (drop it on purpose). A CLOSE call dispatches nothing and needs neither `preset` nor a structured brief. Entries never expire on their own, so an uncleared `UNCLOSED:` line means the job is still owed. ' +
         'A returned `degraded` field is absent when nothing degraded; `stop: true` means do not retry. The ' +
         'worker does not see this conversation. It starts in the background and this call returns its ' +
         'id immediately. ' +
@@ -4162,12 +4155,13 @@ export function apply(ctx, config) {
         properties: {
           preset: {
             type: 'string',
-            description: 'A `mode-xxxxxxxx` entry copied verbatim from the roster (prefix included). Required. If you do not know it, call `blackpig_query({})` first — do not guess.',
+            description: 'A `mode-xxxxxxxx` entry copied verbatim from the roster (prefix included). Required. The numbered tool ranges in the roster are what tell you a mode\'s capability. If you do not know it, call `blackpig_query({})` first — do not guess.',
           },
           prompt: {
             type: 'string',
             description:
               'The complete, self-contained task, labelled `TASK:` / `INPUT:` / `OUT:`. ' +
+              'A brief is three labelled parts and none is optional: `TASK:` what to do, `INPUT:` which files to read (absolute paths), `OUT:` what to return (say `RESULT / EVIDENCE / FILES`; EVIDENCE needs `path:line` or byte counts). A brief missing any part is refused with `brief-not-structured`. ' +
               'The worker runs under a DIFFERENT mode and cannot see this conversation. ' +
               'Absolute paths, one per line. When two or more workers will touch the same code, dispatch one inventory worker first and pass its notes file (paths + line ranges) here instead of re-listing source dirs.',
               // 批次 1 改动 16：删掉了这里逐字重复的 3 行样板（原 461 B：路径样板 / `none` / 不要写泛化父目录）——
@@ -4184,18 +4178,19 @@ export function apply(ctx, config) {
               'the job\'s unique label: one label per job (do not rename after dispatching); a different job needs a different label.' +
               'lowercase letters/digits/dot/underscore/hyphen, at most 64 chars, e.g. `fix-parser`. One live worker per label per caller.' +
               'close an unclosed entry: write `<slug> CLOSE` (e.g. `t-fix-parser CLOSE`) - this call dispatches nothing,' +
-              'and needs no `preset` / structured brief; or put one line `task: <slug> CLOSE` in the brief.',
+              'and needs no `preset` / structured brief; or put one line `task: <slug> CLOSE` in the brief.' +
+              'Every dispatch is recorded in a task ledger: the receipt ends with `UNCLOSED:` lines (at most 3; zero output when nothing is owed) for jobs nobody has confirmed done - a worker settling is NOT completion, and entries never expire, so close one explicitly by dispatching the same label again or with `<slug> CLOSE`.',
           },
           // 2026-12-01：删除 blackpig_subagent_preset 的 list 兼容参数；模式名册唯一入口是 blackpig_query({})。
           question: {
             type: 'string',
             description:
               'The task-list entry this worker answers: an id from `blackpig_new_task_list` (e.g. `q3`). REQUIRED for the ' +
-              'coordinator (root session, `delegationDepth === 0`). A non-root worker may omit it: it inherits the nearest ' +
+              'coordinator (root session, `delegationDepth === 0`): a root caller that omits it is refused with `question-required`. A non-root worker may omit it: it inherits the nearest ' +
               'ancestor question that already has workers, and if none exists the dispatch still succeeds without being ' +
               'registered. The dispatch is registered against that entry, the receipt ends with `[PENDING] <id>: N running`, ' +
               'and `blackpig_progress_update` refuses `answered` while any worker on it is still running ' +
-              '(`question-workers-pending`). An id not in the caller\'s list is refused with `question-unknown`. ' +
+              '(`question-workers-pending`). Already settled workers (reported / failed / empty-report / timeout) never block `answered`. An id not in the caller\'s list is refused with `question-unknown`. ' +
               'A `task: <slug> CLOSE` call dispatches nothing and does not need it.',
           },
           deadlineMs: {
@@ -4254,7 +4249,7 @@ export function apply(ctx, config) {
         '`no arguments` → the MODE ROSTER (which installed mode holds which tools); use it before dispatching when you do not know which mode can do the job. ' +
         '`near: <absolute path>` → the WORKERS whose recorded work touched that path; before a dispatch when someone may already have worked there, or after a `reusable-worker-exists` refusal when you cannot remember who did what. ' +
         // 2026-12-01：near:* 实际过滤 ctx >= 65% 的 worker，不再声称 FULL worker list。
-        '`near: *` → the list of workers with ctx < 65% and no path detail; only when you genuinely do not know where to look. ' +
+        '`near: *` → every worker in this tree with its label, status and ctx. Use it whenever you need to know who is still working — before telling the user "others are still running", or when you suspect a worker is stuck. It reads only, and it is cheap. ' +
         // 2026-12-01：detail 超过 64 KB 会截断为头 32 KB + 尾 4 KB，不再声称 full。
         '`detail: <id>` → that worker\'s LAST report, truncated above 64 KB (keeps the first 32 KB and last 4 KB, with a `[truncated: ...]` marker in between), plus its context usage; when a worker settled but you did not see the report or do not trust it — never re-dispatch just to re-read one. ' +
         '`search: <keyword>` → text hits in YOUR OWN past conversation; when you need what the user or a worker said earlier, not for reading files. ' +
@@ -4269,7 +4264,7 @@ export function apply(ctx, config) {
             type: 'string',
             description:
               // 2026-12-01：实际是双向前缀匹配；文件会命中记录其父目录的 worker，且 "*" 同样过滤 ctx >= 65%。
-              'An absolute path this job will touch; bidirectional prefix matching means a file path also matches workers that recorded its parent directory. "*" lists workers with ctx < 65% and no path detail. Required unless you pass `detail` or `search`.',
+              'An absolute path this job will touch; bidirectional prefix matching means a file path also matches workers that recorded its parent directory. "*" lists every worker in this tree with its label, status and ctx, except those already at ctx >= 65%; no path detail. Required unless you pass `detail` or `search`.',
           },
           detail: {
             type: 'string',

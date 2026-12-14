@@ -127,16 +127,16 @@ $expected = [ordered]@{
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
     'guard-v10.mjs'       =  228364  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
-    'blackpig-roster.mjs' =   222530  # 2026-12-13 实测（worker 行不再 [unknown] + 选人提示）
+    'blackpig-roster.mjs' =   220936  # 2026-12-14 实测（批次 2：名册与派活面未改，字节与批次 15 相同）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 38724  # 2026-12-11 实测（原 29923：markCtxAtStart + 用量指标行 + 白名单三字段）
     'blackpig-worklog.mjs' = 30932  # 2026-12-11 实测（原 29117：write 精确字节 + read sizeMax）
     'blackpig-ctx-reminder.mjs' =  20208  # 2026-12-13 实测（问题维度：待齐提醒快照）
-    'blackpig-task-list.mjs' =  56236  # 2026-12-13 实测（问题维度：question/未齐硬闸）
+    'blackpig-task-list.mjs' =  65718  # 2026-12-14 实测（批次 2：[STALE-OPEN] + answered-without-dispatch）
     'blackpig-coverage-gate.mjs' = 11412  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
     'blackpig-msg-ack.mjs' =  33888  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
-    'blackpig-file-guard.mjs' =   111990  # 2026-12-13 实测（shell 锁按会话树互斥 + TTL 逃生 + 终态判定）
+    'blackpig-file-guard.mjs' =   172193  # 2026-12-14 实测（批次 2.8：tools 服务就绪时序修复）
     'blackpig-watchdog.mjs'   =   143071  # 2026-12-13 实测（问题维度：结算分类/超时扫描/待齐提醒）
     'subtalk.mjs'         =  65301  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
@@ -1290,6 +1290,127 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($needle in @('const STALE_MAX_FILES = RETAIN.staleGuard.maxFiles', 'const STALE_TTL_MS = RETAIN.staleGuard.ttlMs', 'FS_STALE_OLD_VERSION_WRITE')) {
             if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 $needle") }
         }
+
+        # ── 2026-12-14 批次 2.5：目录声明闸（scope）口径 ──
+        # 上面的 shell 锁断言（:1272 起）本次逐条复核：**仍然成立**（源码保留、字符串都还在），
+        # 但那一层已在 registerShellClaim 入口短路，实际生效的是 scope 闸；「入口确实短路」
+        # 由下面 (f2b) 单独断言，避免有人把旧锁重新接通而我们这边还以为它已死。
+        # 新判据一律存在式 / 否定式，且 relateDir / judgeScopeDirs 先取出函数体再匹配 ——
+        # 注释里写的「不要用 startsWith」「别把 same 判死」不会让断言假过或假失败。
+        $exemptAt = $guardText.IndexOf('const SCOPE_EXEMPT = new Set([')
+        $exemptBody = ''
+        if ($exemptAt -ge 0) {
+            $exemptEnd = $guardText.IndexOf('])', $exemptAt)
+            if ($exemptEnd -gt $exemptAt) { $exemptBody = $guardText.Substring($exemptAt, $exemptEnd - $exemptAt) }
+        }
+        if ($exemptBody -eq '') {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 SCOPE_EXEMPT 豁免表（默认拒绝的配套表）')
+        } else {
+            foreach ($name in @("'blackpig_scope'", "'blackpig_file_info'", "'load_workspace_dependencies'", "'list_mcp_resources'", "'read_mcp_resource'", "'list_mcp_resource_templates'")) {
+                if (-not $exemptBody.Contains($name)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 的 SCOPE_EXEMPT 缺 $name") }
+            }
+            # 写类工具进豁免表 = 永久放行一类写入，必须一个都没有
+            foreach ($name in @("'write'", "'edit'", "'apply_patch'", "'pwsh'", "'bash'", "'remote_download_file'", "'remote_upload_file'", "'remote_create_worktree'")) {
+                if ($exemptBody.Contains($name)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 把写类工具 $name 放进了 SCOPE_EXEMPT") }
+            }
+        }
+        if (-not $guardText.Contains('function relateDir(')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 relateDir（目录关系必须按路径段判定）')
+        }
+        $relateFn = [regex]::Match($guardText, '(?s)function relateDir\([^\r\n]*\).*?\r?\n\}')
+        if (-not $relateFn.Success) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的 relateDir 函数体取不到，无法校验判据')
+        } else {
+            $relateBody = $relateFn.Value
+            if ($relateBody.Contains('.startsWith(')) {
+                [void]$worklogProblems.Add('blackpig-file-guard.mjs 的 relateDir 用了裸 startsWith（E:/ab 与 E:/a 会被误判成父子）')
+            }
+            if (-not $relateBody.Contains('segmentsOf(')) {
+                [void]$worklogProblems.Add('blackpig-file-guard.mjs 的 relateDir 未按路径段比较（缺 segmentsOf）')
+            }
+        }
+        if (-not $guardText.Contains('function judgeScopeDirs(')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 judgeScopeDirs（声明宽度校验）')
+        }
+        $judgeFn = [regex]::Match($guardText, '(?s)function judgeScopeDirs\([^\r\n]*\).*?\r?\n\}')
+        if (-not $judgeFn.Success) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的 judgeScopeDirs 函数体取不到，无法校验判据')
+        } else {
+            $judgeBody = $judgeFn.Value
+            # 只拒「声明是 cwd 的严格祖先」：relateDir(decl, cwd) === 'ancestor'
+            if (-not $judgeBody.Contains("relateDir(key, cwdKey) === 'ancestor'")) {
+                [void]$worklogProblems.Add("blackpig-file-guard.mjs 的 scope-too-wide 判据不是 relateDir(decl, cwd) === 'ancestor'（cwd 本身必须可声明）")
+            }
+            if ($judgeBody.Contains("relation === 'same'")) {
+                [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍把「声明 == cwd」判成 scope-too-wide（cwd 本身应合法）')
+            }
+            if ($judgeBody.Contains('.startsWith(')) {
+                [void]$worklogProblems.Add('blackpig-file-guard.mjs 的 judgeScopeDirs 用了裸 startsWith 做目录冲突判定')
+            }
+        }
+        if (-not $guardText.Contains('function isBlackpigTree(')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 isBlackpigTree（闸门只在黑猪树内生效）')
+        }
+        if (-not $guardText.Contains("ctx.on('tools/post-execute'")) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 tools/post-execute 监听（命令结束必须立即释放声明票）')
+        }
+        # (f2b) 旧树级 shell 锁必须仍在入口短路：registerShellClaim 里第一个 return next()
+        #      必须出现在 SHELL_TOOLS.has 之前。下一批删除整段时，这条断言连同上面的 shell 锁
+        #      存在式断言一起删；在此之前它是「旧锁已死」的唯一可验证判据。
+        $shellFn = [regex]::Match($guardText, '(?s)function registerShellClaim\([^\r\n]*\).*?\r?\n\}')
+        if (-not $shellFn.Success) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的 registerShellClaim 函数体取不到，无法校验旧树锁已短路')
+        } else {
+            $shellBody = $shellFn.Value
+            $earlyAt = $shellBody.IndexOf('return next()')
+            $useAt = $shellBody.IndexOf('SHELL_TOOLS.has')
+            if ($earlyAt -lt 0 -or $useAt -lt 0 -or $earlyAt -gt $useAt) {
+                [void]$worklogProblems.Add('blackpig-file-guard.mjs 的旧树级 shell 锁没有在入口短路（registerShellClaim 缺提前 return next()）')
+            }
+        }
+        # ── 2026-12-14 批次 2.8：tools 服务就绪时序（防止「当场同步注册」被改回去）──
+        # 判据只看**代码**（$guardCode，注释已剔）：注释里写「用 ctx.inject」不算数；
+        # 真把 inject 分支删成「apply 里无条件同步注册」，下面两条必然命中。
+        if (-not $guardCode.Contains("ctx.inject(['tools']")) {
+            [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 ctx.inject(['tools']（目录锁必须等 tools 服务就绪再装，不能在 apply 里当场 ctx.get('tools')）")
+        }
+        # 安装动作必须出现在 inject 调用**之后**（= 在回调里装）；只有能力探测、没有注入也算回退。
+        # 注意 installScopeGate 的定义（:2877）早于调用（:3218），所以先截 inject 之后的片段再找。
+        $capAt = $guardCode.IndexOf("typeof ctx?.inject === 'function'")
+        $injectAt = $guardCode.IndexOf("ctx.inject(['tools']")
+        $afterInject = ''
+        if ($injectAt -ge 0) { $afterInject = $guardCode.Substring($injectAt) }
+        $installAt = -1
+        if ($afterInject -ne '') { $installAt = $afterInject.IndexOf('installScopeGate(') }
+        if ($capAt -lt 0 -or $injectAt -lt 0 -or $installAt -lt 0) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的目录锁没有 inject 分支（必须有 ctx.inject 能力探测 + 在回调里安装；无条件同步注册不能是唯一路径）')
+        }
+        # 注册失败必须打印具体原因，不是静默 return false（旧行为只打一句「闸关了」，排查只能重猜）
+        if (-not $guardCode.Contains('function describeToolsService(')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 describeToolsService（tools 服务不可用时必须打印它的实际形状）')
+        }
+        if (-not $guardCode.Contains('${describeToolsService(tools)}')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的「tools 服务不可用」告警没带 describeToolsService(tools) 诊断（等于静默）')
+        }
+        if (-not $guardCode.Contains('function errorDetail(') -or -not $guardCode.Contains('${errorDetail(error)}')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 errorDetail（注册抛错必须打印 name: message + stack 前几行）')
+        }
+    }
+    # (f3) 2026-12-14 批次 2.5：任务清单两条新判据 —— [STALE-OPEN] 与 answered-without-dispatch。
+    #      判据取常量名与文案原文：常量被删 / 文案被改写都会命中（注释里的解释不算）。
+    $taskListPath = Join-Path $pkgDir 'blackpig-task-list.mjs'
+    if (-not (Test-Path -LiteralPath $taskListPath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 blackpig-task-list.mjs（任务清单）')
+    } else {
+        $taskListText = Get-Content -LiteralPath $taskListPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            "STALE_OPEN_MARKER = '[STALE-OPEN]'",
+            "ANSWERED_WITHOUT_DISPATCH = 'answered-without-dispatch'",
+            '[STALE-OPEN]; dispatch a worker for it or drop it',
+            '`answered-without-dispatch`): dispatch a worker for it or drop it'
+        )) {
+            if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺 $needle") }
+        }
     }
     # (f2) 2026-12-13：blackpig-worker 的注册面必须仍是 31 项。
     #      bp-worker-restrict 把下发面收到 15 项，但 acquireScope(blackpig-worker) 拿到的注册面上
@@ -1459,7 +1580,7 @@ process.exit(failures === 0 ? 0 : 1)
         Report 'FAIL' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' ($worklogProblems -join '; ')
         [void]$script:verdicts.Add('记账员/契约/瀑布/统一清理/任务台账断言未过')
     } else {
-        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加'
+        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树锁入口短路 + [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加'
     }
 }
 

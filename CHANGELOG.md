@@ -1,6 +1,22 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-01
+## 2026-12-14（版本号仍 1.1.0）：shell 锁在长命令运行期间心跳续期，TTL 逃生口不再抢走活命令的锁
+
+**版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改 `blackpig-file-guard.mjs`（111,990 → 119,275 B）与包内 `verify.ps1`（96,720 → 98,557 B，字节表同步为新值并加 4 条防回退断言），`package.json` / `cordis.patch.yml` / `blackpig-roster.mjs` 一行未动。
+
+- **症状**：worker A 跑一条 130 秒的 `npm install`，第 120 秒 TTL 到期，同一会话树里的 B 抢走 shell 锁；A 命令跑完想跑第二条，反被 B 拒（`FS_SHELL_CLAIMED_BY_PEER`，`childSessionId=peer-B`）。锁在**持有者命令运行期间**没有任何东西续期，TTL 把「命令在飞」误判成「持有者卡死」。
+- **根因**：`at` 只在 acquire 时写一次，另一次刷新发生在「持有者再跑下一条命令」时；一条命令运行期间 `at` 不前进，`age > ttl` 就触发逃生口释放。对照文件 claim 表（`decide()` 里 `if (now - claim.at >= ttlMs) claim.at = now` 的续期循环），shell 表没有对应机制。
+- **修法（两处，缺一不可）**：
+  1. **心跳续期**（新增 `startShellHeartbeat` / `stopShellHeartbeat` / `shellHeartbeatAlive` / `shellHeartbeatIntervalMs`，常量 `SHELL_CLAIM_HEARTBEAT_MIN_MS = 30000`）：`tools/pre-execute` 放行 shell 命令后给本树 claim 起心跳（间隔 `max(30s, TTL/3)`），每跳把 `at` 刷成 now；只在「本树 claim 仍在且 owner 仍是自己」+「自己的回合仍是 running」两条同时成立时续期，否则自停。命令结束由 `tools/post-execute`（瀑布，`return next()`）停跳；插件卸载时一并清定时器。定时器 `unref()`，不钉住进程。
+  2. **TTL 逃生口收紧**：判据从裸 `age > ttl` 改成 `age > ttl && !heartbeating`（`heartbeating = 回合 running && 心跳还在跳`）。心跳还在跳 = 命令确实在飞 ⇒ 不释放，只把 `at` 前移；心跳停了而回合还挂在 running ⇒ 这才是卡死，照旧释放并打 `shell claim TTL escape` warn。**逃生口没有取消**：卡死的持有者仍会被 TTL 踢掉。
+- **为什么两处都要**：单靠心跳，若定时器因宿主事件缺失没起来，长命令仍会被误伤；单靠判据，无法区分「命令在飞」与「卡在 running」。心跳把「命令在飞」变成可见证据，判据才有东西可判。
+- **文案零改动**：`FS_SHELL_CLAIMED_BY_PEER`、`shell claim TTL escape: released root=...`、`this shell lock covers this session tree only` 逐字未动（verify.ps1 的三条锚点因此不受影响）。
+- **验证（进程内复现 + 静态证据，**不是端到端**）**：探针直接驱动真实模块的 `apply()` + 假 cordis ctx，TTL 取生产默认 120000（不缩短），真实时钟跑 120 s / 130 s 时间线。**修复前**：第 120 秒 `B-at-TTL ALLOWED`（`shell claim TTL escape ... after 120s`）、第 130 秒 `A-second REFUSED code=FS_SHELL_CLAIMED_BY_PEER`（holder 是 peer-B）——bug 复现。**修复后**：第 120 秒 `B-at-TTL REFUSED`（holder 仍是 owner-A）、第 130 秒 `A-second ALLOWED`；再验「持有者卡死」仍可被踢：命令结束后 `at` 停跳，再过一整个 TTL 后 `B-after-TTL ALLOWED` 并打逃生口 warn。三态判据 `{bStoleLockAtTtl:false, aSecondRefused:false, stuckOwnerReleasedAfterTtl:true}`。
+- **边界（必须知道）**：离线宿主里**子会话无法再进一轮**（`agent.followup` 抛 `session "..." cannot append outside a SessionStore`，`ctx.tools.execute` 走子会话则得到 `session "..." is not live in this store`），所以「真实宿主真的会为一条 130 秒 `pwsh` 调用发 `tools/pre-execute`」这一环**未做端到端验证**，本次是进程内复现 + 静态断言。
+- **verify.ps1 反向验证**：注入三种回退写法（裸 `age > ttl` 判据、删掉 `tools/post-execute` 监听、把 `startShellHeartbeat` 改名）后**逐一 FAIL**（exit 1）；未注入时 FAIL 0 / WARN 0、exit 0（离线 livetest 与生产 desktop 各跑一次）。
+- **踩过的坑**：离线副本用 robocopy 从生产同步时，`verify.ps1` 的 UTF-8 BOM 会丢（`23 52 65` 起头），5.1 解析立刻报 186 个错误；同步/编辑 `.ps1` 后必须回写 `EF BB BF` 并用 `Parser::ParseFile` 复核 0 errors。
+
 ## 2026-12-14（版本号仍 1.1.0）：verify.ps1 否定式断言改为先剥注释再结构化匹配
 
 **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改包内 `verify.ps1`（92,962 → 96,720 B），`blackpig-file-guard.mjs` / `blackpig-roster.mjs` / `package.json` 一行未动。
@@ -716,4 +732,3 @@ UNCLOSED: t-audit-2 (no settlement, 12m ago) — 重派或 `task: t-audit-2 CLOS
   那是历史上的临时件，内容与当前 1.0.9 等价或更旧，不要回滚到它。**
 - **1.0.8**：`blackpig-anchor.mjs` 锚点提醒模块首次落地（L2/L3/L3+）。
 - **1.0.9 首发**：缺陷 A/B 修复（resolveName 回弹判据放宽、L2 判据两层）。
-

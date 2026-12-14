@@ -163,6 +163,10 @@ export const FS_SHELL_CLAIMED_BY_PEER = 'FS_SHELL_CLAIMED_BY_PEER'
  *
  * ⚠️ 它管的是**同一个会话树**（见 {@link shellRootOf}），不是全进程：`bag.shell` 的键
  * 是会话树根 id，不同树各持一把，互不阻塞。
+ *
+ * ⚠️ 2026-12-14：这套树级互斥已被 `blackpig_scope` 的**目录锁**取代（声明闸见
+ * {@link installScopeGate}）。`registerShellClaim` 的入口已短路，本集合与下面整段
+ * 树锁实现**保留待下一批删除**，不要再往里加工具名。
  */
 const SHELL_TOOLS = new Set(['pwsh', 'bash', 'run_code'])
 
@@ -217,6 +221,99 @@ export function resolveShellClaimTtlMs() {
  * claim 挂在死人身上直到 TTL 兜底。所以四种一律可释放。
  */
 const SHELL_TURN_ENDED_STATES = new Set(['idle', 'finished', 'ended', 'disposed'])
+
+// ══════════════════════════════════════════════════════════════════════════════
+// blackpig_scope —— 目录级声明闸 + 目录锁（2026-12-14，取代上面的会话树级 shell 锁）
+// ══════════════════════════════════════════════════════════════════════════════
+//
+// ── 它解决什么 ────────────────────────────────────────────────────────────────
+//
+// 树级锁（`bag.shell`：同一棵树里同一时刻只许一个会话跑命令）挡得够宽，但一刀切 ——
+// 两个 worker 各改各的项目也要排队。而模型其实**知道**自己要写哪个目录：让它先声明，
+// 插件只做纯内存的校验与记账，「同一棵树内串行」就换成「声明目录重叠才串行」。
+//
+// ── 两道闸 + 一张票 ───────────────────────────────────────────────────────────
+//
+//   ① 声明闸（**默认拒绝 + 豁免表**）：工具名不在 `SCOPE_EXEMPT` 里 ⇒ 必须有**一条
+//      有效声明票**，否则抛 `scope-required`。刻意不用「写类工具白名单」：宿主将来
+//      新增工具时，白名单漏登记会静默放行，而默认拒绝会让它先撞一次 `scope-required`
+//      —— 漏登记的方向反过来了。
+//   ② 目录锁：票里的目录**一次性全占**（任一条冲突 ⇒ 整单失败、一条都不登记，避免
+//      半占造成「A 拿 d1 等 d2、B 拿 d2 等 d1」），命令结束（`tools/post-execute`
+//      回来）立即释放；心跳按**命令**续期，不按回合。
+//
+// ── 可见性：只在黑猪会话树内 ──────────────────────────────────────────────────
+//
+// 非黑猪树在 `tools/pre-execute` 最前面短路 `return next()`，一点开销都不加给别的
+// 会话；`agent/created` 里对**确证非黑猪**（verdict === 'no'）的代理
+// `tools.restrict({ deny })` 掉本工具，让它的工具面干净。判不出来（'unknown'）时
+// 既不摘工具、也不加闸 —— 两个方向都按「绝不动别人的会话」取向，见 {@link treeVerdictOf}。
+
+/** 声明工具名。 */
+export const SCOPE_TOOL_NAME = 'blackpig_scope'
+
+/** 机器码：这次调用没有声明票（也用于「dirs / readOnly 都没给」）。 */
+export const SCOPE_REQUIRED = 'scope-required'
+
+/** 机器码：声明与已占目录冲突（也用于 `dirs` 与 `readOnly` 同时给出的互斥冲突）。 */
+export const SCOPE_CONFLICT = 'scope-conflict'
+
+/** 机器码：声明太宽（**宽于**会话 cwd ——即 cwd 的严格祖先——或只到盘符根）。 */
+export const SCOPE_TOO_WIDE = 'scope-too-wide'
+
+/** 机器码：声明不合法（非绝对路径）。 */
+export const SCOPE_INVALID = 'scope-invalid'
+
+/** 机器码：声明条数超过上限（`scope-invalid` 的细分码，便于断言）。 */
+export const SCOPE_TOO_MANY = 'scope-too-many'
+
+/** 机器码：声明 `readOnly` 却写了文件（只报警，不惩罚、不拒后续调用）。 */
+export const SCOPE_READONLY_VIOLATED = 'scope-readonly-violated'
+
+/** 违规报警的机器可读前缀（`tools/post-execute` 追加进返回内容的那一行）。 */
+export const READONLY_VIOLATION_TAG = '[READONLY-VIOLATED]'
+
+/**
+ * 豁免表：不用声明的工具（判据见下：这次调用不会改磁盘上的文件）。
+ *
+ * 与「默认拒绝」配套：不在这里的名字一律要求声明（见文件头 ①）。
+ *
+ * 判据（2026-12-14 批次 2.5 收紧表述）：**这次调用不会改磁盘上的文件**。
+ * 只读查询、状态回读、纯控制（发消息 / 唤醒 / 结束 job / 问用户）都算；
+ * 「会派生一个将来写文件的代理」（subagent / workflow / remote_create_session）不算 ——
+ * 那些仍要声明，声明的是它将要落的目录。
+ */
+const SCOPE_EXEMPT = new Set([
+  'read', 'grep', 'glob', 'read_image', 'skill', 'todo_write',
+  'job_list', 'job_output', 'list_agents', 'web_fetch', 'blackpig_scope',
+  // 2026-12-14 批次 2.5：只读查询 / 状态回读。
+  'blackpig_file_info', 'blackpig_query',
+  'list_mcp_resources', 'read_mcp_resource', 'list_mcp_resource_templates',
+  'load_workspace_dependencies', 'working_directory', 'get_goal', 'web_search',
+  'remote_list_hosts', 'remote_get_operation', 'remote_list_presets',
+  'remote_list_sessions', 'remote_list_workspaces', 'remote_read_session',
+  'remote_wait_sessions',
+  // 2026-12-14 批次 2.5：不落盘的状态 / 控制（todo_write 的先例：内部状态不算写文件）。
+  'blackpig_progress_update', 'blackpig_new_task_list',
+  'blackpig_send_to_subagent', 'blackpig_stop_subagent',
+  'send_message', 'wait_agent', 'ask_user_question', 'present',
+  'job_kill', 'remote_interrupt_session', 'remote_select_preset', 'remote_send_message',
+])
+
+/** 一次声明最多几个目录（与工具 schema 的 `maxItems` 同源）。 */
+const SCOPE_DIRS_MAX = 8
+
+/** `note` 长度上限（只回显、不参与判定）。 */
+const SCOPE_NOTE_MAX = 120
+
+/** 黑猪 preset id（与名册 / 守卫同源，不写死别处）。 */
+const BLACKPIG_PRESET_ID = 'blackpigmodel'
+
+/** 黑猪树根的**工具面标记**：根会话工具面含这个工具 ⇒ 是黑猪树。 */
+const BLACKPIG_MARK_TOOL = 'blackpig_progress_update'
+
+/** 声明票寿命：与旧 shell claim TTL 同值（120 s），过期的票在取用时烧掉。 */
+const SCOPE_DECL_TTL_MS = DEFAULT_SHELL_CLAIM_TTL_MS
 
 /** 基线目录名（位于 `~/.dsh/` 下）。 */
 const STALE_DIR_NAME = 'blackpig-stale-guard'
@@ -1064,10 +1161,44 @@ function state() {
     !(current.claims instanceof Map) ||
     !(current.gone instanceof Map)
   ) {
-    current = { claims: new Map(), gone: new Map(), shell: new Map() }
+    current = {
+      claims: new Map(),
+      gone: new Map(),
+      shell: new Map(),
+      // ── blackpig_scope（2026-12-14）──
+      // `scope`          : 目录锁表，键 = `${树根}\u0000${规范化目录}`，一个目录一条 claim
+      // `scopePending`   : 声明票 Map<sessionId, 票>（一张票只覆盖**下一次**写类调用）
+      // `scopeActive`    : 正在执行的那次调用 Map<`c:<callId>`, { ticketId, readOnly, paths }>
+      // `scopeTimers`    : 每条命令一个心跳 setInterval Map<ticketId, timer>
+      scope: new Map(),
+      scopePending: new Map(),
+      scopeActive: new Map(),
+      scopeTimers: new Map(),
+    }
     bag[STATE_KEY] = current
   }
   if (!(current.shell instanceof Map)) current.shell = new Map()
+  // 旧副本 / HMR 留下的对象可能没有这几张表（或形状不对）：一律补成 Map，
+  // 半损坏的状态比空状态更危险（可能让某个目录永远被判成「有主」）。
+  for (const table of ['scope', 'scopePending', 'scopeActive', 'scopeTimers']) {
+    if (!(current[table] instanceof Map)) current[table] = new Map()
+  }
+  // 声明闸的诊断计数（只读、不参与判定）。
+  if (current.scopeStats === undefined || current.scopeStats === null || typeof current.scopeStats !== 'object') {
+    current.scopeStats = {
+      declared: 0,
+      readOnlyDeclared: 0,
+      refusedRequired: 0,
+      refusedConflict: 0,
+      refusedTooWide: 0,
+      refusedInvalid: 0,
+      acquiredDirs: 0,
+      releasedTickets: 0,
+      conflicts: 0,
+      readOnlyViolations: 0,
+      lastError: null,
+    }
+  }
   // 诊断计数（只读、不参与判定）：跨模块实例共享同一份，排障时能一眼看出
   // 「监听器挂上了吗 / 记录写成功了吗 / 哪一步抛了」。
   if (current.stale === undefined || current.stale === null || typeof current.stale !== 'object') {
@@ -1754,6 +1885,11 @@ function decide(ctx, stateBag, ttlMs, target, actor, now) {
 function registerShellClaim(ctx, warn, ttlMs) {
   try {
     ctx.on('tools/pre-execute', async (exec, next) => {
+      // 2026-12-14 已被 blackpig_scope 目录锁替代，保留待下一批删除。
+      // 旧树级锁（同一棵树内所有命令串行）与「命令结束即释放 + 按目录分锁」完全重复，
+      // 而且会把两条声明目录不冲突的命令也串行化。下面整段实现**保留不删**，
+      // 下一批统一删除；现在只在这里短路，保证常规路径不再使用它。
+      return next()
       if (!SHELL_TOOLS.has(exec?.name)) return next()
       try {
         acquireShell(ctx, exec, Date.now(), ttlMs, warn)
@@ -1849,6 +1985,1189 @@ function acquireShell(ctx, exec, now, ttlMs, warn = () => {}) {
     rootKey,
   })
 }
+// ══════════════════════════════════════════════════════════════════════════════
+// blackpig_scope：规范化 / 段比较 / 声明票 / 目录锁 / 可见性
+// ══════════════════════════════════════════════════════════════════════════════
+//
+// 这一段的每一条判定都在**纯内存**上完成：不 spawn、不读盘、不做 realpath。
+// 理由：闸门跑在 `tools/pre-execute` 里，任何一次同步 I/O 或子进程都会把「锁错目录」
+// 升级成「每条命令都卡住」（设计文档 §1 记的两条否决理由）。
+
+/** 声明票的自增序号（只用于票 id 的唯一性，不参与判定）。 */
+let scopeSeq = 0
+
+/** 「读不到会话 cwd」只 warn 一次（否则每条声明刷一行）。 */
+let scopeCwdWarned = false
+
+/**
+ * 规范化一个目录键：小写 + `\` → `/` + 去尾斜杠。
+ *
+ * 与包内现有的指纹分桶同一口径（`staleRecordPath` 用 `replace(/\\/g,'/').toLowerCase()`）。
+ * **有意不做 realpath**：解 junction / symlink 是同步 syscall，且 Windows 上的行为没有
+ * 专项实测（同设计文档 §4.1 的已知边界）。
+ *
+ * @param raw - 任意输入。
+ * @returns 规范化后的键；不是非空字符串时 `undefined`。
+ */
+function dirKeyOf(raw) {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  let key = trimmed.replace(/\\/g, '/').toLowerCase()
+  while (key.length > 1 && key.endsWith('/')) key = key.slice(0, -1)
+  return key
+}
+
+/** 路径段数组：`e:/a/b` → `['e:','a','b']`；`e:` → `['e:']`。 */
+function segmentsOf(key) {
+  return String(key).split('/').filter((segment) => segment !== '')
+}
+
+/**
+ * 两个目录的关系（**按路径段比较，不是裸 `startsWith`**）。
+ *
+ * `E:/ab` 与 `E:/a` 必须判成 `sibling`（裸 `startsWith` 会误判成父子），这是整个函数
+ * 存在的理由：误判成 ancestor 会让两个毫不相干的目录互相阻塞。
+ *
+ * 入参先各自走一遍 {@link dirKeyOf}：调用方忘了小写 / 归一也不会判错（大小写不敏感
+ * 在 Windows 上是硬事实）。`descendant` 表示 a 是 b 的后代（a 更窄）。
+ *
+ * @returns `'same' | 'ancestor' | 'descendant' | 'sibling'`。
+ */
+export function relateDir(a, b) {
+  const aKey = dirKeyOf(a)
+  const bKey = dirKeyOf(b)
+  if (aKey === undefined || bKey === undefined) return 'sibling'
+  const A = segmentsOf(aKey)
+  const B = segmentsOf(bKey)
+  const n = Math.min(A.length, B.length)
+  for (let i = 0; i < n; i += 1) if (A[i] !== B[i]) return 'sibling'
+  if (A.length === B.length) return 'same'
+  return A.length < B.length ? 'ancestor' : 'descendant'
+}
+
+/** 是否「看起来绝对」：`X:\` / `X:/` / `\\server\share` / `/x`。 */
+function isAbsDirPath(raw) {
+  if (typeof raw !== 'string') return false
+  const text = raw.trim()
+  return /^[a-zA-Z]:[\\/]/.test(text) || text.startsWith('\\\\') || text.startsWith('//')
+}
+
+/** 目录锁的键：`(树根, 规范化目录)` 两段式。 */
+function scopeClaimKey(rootId, dirKey) {
+  return `${rootId}\u0000${dirKey}`
+}
+
+/** 读一个 agent 的 sessionId（`{ agent }` 形状即可）。 */
+function agentSessionIdOf(agent) {
+  return sessionIdOf({ agent })
+}
+
+/** 按 id 找回活着的 agent（取不到就返回 undefined，绝不抛）。 */
+function agentByIdOf(ctx, id) {
+  try {
+    const agents = ctx?.get?.('agents')
+    if (agents === undefined || agents === null || typeof agents.get !== 'function') return undefined
+    return agents.get(id)
+  } catch {
+    return undefined
+  }
+}
+
+/** 一次工具调用的稳定键（`exec.callId`；取不到返回 undefined）。 */
+function callKeyOf(exec) {
+  try {
+    const id = exec?.callId
+    if (typeof id === 'string' && id !== '') return id
+  } catch {
+    // 同 sessionIdOf：throwing getter 一律当没有。
+  }
+  return undefined
+}
+
+/** 读一个 agent **当前实际所属**的 preset id（活绑定优先；读不到返回 undefined）。 */
+function composedPresetOf(ctx, agent) {
+  const agentCtx = agent?.ctx
+  if (agentCtx === undefined || agentCtx === null) return undefined
+  for (const carrier of [agentCtx, ctx]) {
+    try {
+      const registry = carrier?.get?.('agentPresets')
+      if (registry === undefined || registry === null) continue
+      if (typeof registry.composedPreset === 'function') {
+        const id = registry.composedPreset(agentCtx)
+        if (typeof id === 'string' && id !== '') return id
+        continue
+      }
+      if (typeof registry.presetForSession === 'function') {
+        const id = registry.presetForSession(agent?.session)
+        if (typeof id === 'string' && id !== '') return id
+      }
+    } catch {
+      // 换下一个来源（与 guard-v10 的 composedPresetId 同一取向）。
+    }
+  }
+  return undefined
+}
+
+/**
+ * 一个 agent 的工具面里有没有某个工具。
+ *
+ * @returns `true` / `false` / `undefined`（读不到工具面）。
+ */
+function toolSurfaceHas(agent, toolName) {
+  try {
+    const tools = agent?.ctx?.tools
+    if (tools === undefined || tools === null || typeof tools.schemas !== 'function') return undefined
+    for (const arg of [agent, undefined]) {
+      let schemas
+      try {
+        schemas = tools.schemas(arg)
+      } catch {
+        continue
+      }
+      if (!Array.isArray(schemas)) continue
+      return schemas.some((schema) => schema?.name === toolName)
+    }
+  } catch {
+    // 读不到就返回 undefined，由调用方按「判不出来」处理。
+  }
+  return undefined
+}
+
+/** 进程内缓存：`sessionId → 'yes' | 'no'`（preset 与父子关系在一个会话里不会变）。 */
+const treeVerdictCache = new Map()
+
+/** 「这个 agent 的工具面里确实有 `blackpig_scope`」缓存（只缓存**肯定**的结果）。 */
+const scopeToolVisible = new WeakSet()
+
+/** 「这个 agent 的工具面里没有 `blackpig_scope`」已经 warn 过的集合（只 warn 一次）。 */
+const scopeToolMissingWarned = new WeakSet()
+
+/**
+ * 自保：一个 agent 的工具面里是否**真的看得到** `blackpig_scope`。
+ *
+ * 为什么要这一层：闸门的语义是「没有票就拒」，而票只能由 `blackpig_scope` 发。如果某个
+ * 工人的工具面里根本没有这把工具（注册落错作用域 / 被别的插件摘掉 / 组装时序），加闸
+ * 就等于判它的所有写类调用死刑 —— 那比「少一道闸」严重得多。所以：
+ *   · 看得到（`true`）⇒ 缓存并加闸；
+ *   · 确认看不到（`false`）⇒ 放行 + 每个 agent 只 warn 一次；
+ *   · 读不到工具面（`undefined`）⇒ 放行（读不到 schemas 的宿主不该等于「没有闸」，但更
+ *     不该等于「所有写入被拒」）。
+ *
+ * @returns 是否可以对这个 agent 加闸。
+ */
+function scopeToolReachable(agent, warn = () => {}) {
+  try {
+    if (agent === null || typeof agent !== 'object') return true
+    if (scopeToolVisible.has(agent)) return true
+    const has = toolSurfaceHas(agent, SCOPE_TOOL_NAME)
+    if (has === true) {
+      scopeToolVisible.add(agent)
+      return true
+    }
+    if (has === false) {
+      if (!scopeToolMissingWarned.has(agent)) {
+        scopeToolMissingWarned.add(agent)
+        try {
+          warn(
+            `"${SCOPE_TOOL_NAME}" is not on this session's tool surface, so the declaration gate is skipped for it ` +
+              '(requiring a declaration nobody can make would block every write). Check why the tool is withheld.',
+          )
+        } catch {
+          // 日志不可用不影响放行。
+        }
+      }
+      return false
+    }
+    return true
+  } catch {
+    return true
+  }
+}
+
+/** 清掉 tree 判定缓存（agent 消失 / HMR 卸载时调）。 */
+function clearTreeVerdictCache() {
+  treeVerdictCache.clear()
+}
+
+/**
+ * 判一个 agent 属于哪种会话树：黑猪（`'yes'`）/ 别的（`'no'`）/ 判不出来（`'unknown'`）。
+ *
+ * 判据（爬树 + 查根，三步都读不到才 `'unknown'`）：
+ *   ① 根会话的 `session.header.agentPreset`；
+ *   ② 根会话的 `agentPresets` 活绑定（`composedPreset` / `presetForSession`）；
+ *   ③ 根会话的**工具面**是否含 `blackpig_progress_update`。
+ *
+ * 根会话（协调者）本身返回 `'no'`：它不拿这把工具，也不被这道闸拦。
+ * `'unknown'` **不进缓存**：此刻读不到不代表以后读不到（根会话刚开始组装时工具面还是空的）。
+ *
+ * @param ctx - 插件上下文（取 `agents` / `agentPresets`）。
+ * @param agent - 要判的 agent（`tools/pre-execute` 的 `exec.agent`）。
+ * @returns `'yes' | 'no' | 'unknown'`。
+ */
+function treeVerdictOf(ctx, agent) {
+  const self = agentSessionIdOf(agent)
+  if (self === undefined) return 'unknown'
+  const cached = treeVerdictCache.get(self)
+  if (cached !== undefined) return cached
+  const verdict = computeTreeVerdict(ctx, agent, self)
+  if (verdict !== 'unknown') {
+    if (treeVerdictCache.size > 1024) treeVerdictCache.clear()
+    treeVerdictCache.set(self, verdict)
+  }
+  return verdict
+}
+
+/** {@link treeVerdictOf} 的实现（不读缓存、不写缓存）。 */
+function computeTreeVerdict(ctx, agent, self) {
+  const rootId = shellRootOf({ agent })
+  if (rootId === undefined) return 'unknown'
+  if (rootId === self) return 'no'
+  const root = agentByIdOf(ctx, rootId)
+  if (root === undefined || root === null) return 'unknown'
+  // ① 创建时冻在 header 上的 preset（最便宜、最不容易读不到）。
+  let fromHeader
+  try {
+    fromHeader = root?.session?.header?.agentPreset
+  } catch {
+    fromHeader = undefined
+  }
+  if (typeof fromHeader === 'string' && fromHeader !== '') {
+    return fromHeader === BLACKPIG_PRESET_ID ? 'yes' : 'no'
+  }
+  // ② agentPresets 活绑定。
+  const composed = composedPresetOf(ctx, root)
+  if (typeof composed === 'string' && composed !== '') {
+    return composed === BLACKPIG_PRESET_ID ? 'yes' : 'no'
+  }
+  // ③ 工具面标记（前两条都读不到时才用，且只信「有」）。
+  if (toolSurfaceHas(root, BLACKPIG_MARK_TOOL) === true) return 'yes'
+  return 'unknown'
+}
+
+/** 布尔包装：只有**确证**是黑猪树才返回 true（`'unknown'` 与 `'no'` 都是 false）。 */
+function isBlackpigTree(ctx, actor) {
+  return treeVerdictOf(ctx, actor?.agent) === 'yes'
+}
+
+/** 同步读会话 cwd（`session.header.cwd`），返回规范化目录键。 */
+function sessionCwdKey(actor) {
+  try {
+    const cwd = actor?.agent?.session?.header?.cwd
+    if (typeof cwd === 'string' && cwd !== '') return dirKeyOf(cwd)
+  } catch {
+    // 读不到就是没有：调用方据此跳过 too-wide 那一轴。
+  }
+  return undefined
+}
+
+// ── 拒绝 / 回执文案（一律英文：这些是给模型看的操作指令）────────────────────
+
+/** `scope-required` 的文案。 */
+function scopeRequiredMessage(tool) {
+  return `cannot run "${String(tool)}": this call has no scope declaration. Call ${SCOPE_TOOL_NAME} first — ` +
+    'pass dirs (1-8 absolute directories the call will write) for a call that modifies files, ' +
+    'or readOnly: true for a call that modifies nothing. ' +
+    'One declaration covers exactly the next call and is consumed by it.'
+}
+
+/** `scope-conflict` 的文案（四要素：目录、持有者、已持有秒数、可执行的下一步）。 */
+function scopeConflictMessage(tool, dirKey, held, now) {
+  const seconds = Math.max(0, Math.round((now - (Number.isFinite(held?.at) ? held.at : now)) / 1000))
+  const owner = held?.ownerSessionId ?? '<unknown>'
+  const who = typeof held?.ownerLabel === 'string' && held.ownerLabel !== ''
+    ? `"${held.ownerLabel}" (childSessionId=${owner})`
+    : `childSessionId=${owner}`
+  return `cannot run "${String(tool)}": directory "${dirKey}" is claimed by another worker in the same session tree ` +
+    `(${who}, holding for ${seconds}s). they are serialized because the declared directories are the same, or one is a parent of the other. ` +
+    `next step, pick one: (1) wait for it to finish, then retry; (2) hand the command to that worker with blackpig_send_to_subagent ` +
+    `(agent_id=${owner}); (3) declare directories that do not overlap it.`
+}
+
+/** `scope-too-wide` 的文案。 */
+function scopeTooWideMessage(dir) {
+  return `"${String(dir)}" is a parent of the session working directory, or a drive / UNC root — ` +
+    'declaring it locks every worker in this tree, so it is refused as scope-too-wide. ' +
+    'Declare the session working directory itself or the narrowest subdirectory that will actually change ' +
+    '(one package of a monorepo, the output folder of a generator), never the parent that happens to hold it.'
+}
+
+/** `scope-invalid` 的文案。 */
+function scopeInvalidMessage(dir) {
+  return `"${String(dir)}" is not an absolute directory path (expected e.g. E:\\work\\proj or /srv/proj), ` +
+    'so it cannot be compared with other declarations. Declare absolute paths only.'
+}
+
+/** `scope-too-many` 的文案。 */
+function scopeTooManyMessage(count) {
+  return `this declaration lists ${String(count)} directories; at most ${SCOPE_DIRS_MAX} are supported. ` +
+    'Merge the ones that share a parent — but do not widen above the session working directory (the working directory itself is fine; a parent of it is refused as scope-too-wide).'
+}
+
+/** 声明成功后的回执正文（模型看到的那一行）。 */
+function scopeReceipt(decl) {
+  const id = `[SCOPE ${decl.ticketId}]`
+  if (decl.readOnly === true) return `scope-declared: readOnly for your next call. ${id}`
+  const note = typeof decl.note === 'string' && decl.note !== '' ? ` note: "${decl.note}"` : ''
+  return `scope-declared: ${decl.dirKeys.length} dir(s) (${decl.dirKeys.join(', ')}) will be claimed by your next call.${note} ${id}`
+}
+
+/**
+ * 校验一次 `dirs` 声明。
+ *
+ * 判定顺序（第一条命中即抛，码与文案一一对应）：
+ *   0. 条数不在 1..{@link SCOPE_DIRS_MAX} ⇒ `scope-too-many`
+ *   1. 非绝对路径 ⇒ `scope-invalid`
+ *   2. 只到盘符级 / UNC 根（段数 < 2，如 `E:\`）⇒ `scope-too-wide`
+ *   3. 声明的是会话 cwd 的**严格祖先** ⇒ `scope-too-wide`（整盘根已被第 2 条先拦）
+ *      cwd 本身（`same`）合法：工人 cwd 是 `E:\proj`、要写 `E:\proj\package.json` 时，
+ *      唯一合法的窄声明就是 cwd 本身；cwd 的子目录（`descendant`）同样合法。
+ *      ⚠️ 方向：`relateDir(decl, cwd)` 的 `'ancestor'` 表示 decl 是 cwd 的上级（更宽）⇒ 拒。
+ *   4. 其余 ⇒ 通过；归一后去重（同一目录写两遍不算错，静默归一）。
+ *
+ * 读不到 cwd（header 无 `cwd`）时**跳过第 3 条**而不是拒绝整张票：拒绝等于把黑猪树里
+ * 所有写类调用焊死（没有票就一律 `scope-required`），方向错得比「少一道宽度检查」更严重。
+ *
+ * @param dirs - 原始 `args.dirs`。
+ * @param cwdKey - 会话 cwd 的规范化键（可能 undefined）。
+ * @param warn - 日志通道。
+ * @returns 规范化、去重后的目录键数组。
+ */
+function judgeScopeDirs(dirs, cwdKey, warn = () => {}) {
+  const list = Array.isArray(dirs) ? dirs : []
+  if (list.length > SCOPE_DIRS_MAX) throw new FsError(scopeTooManyMessage(list.length), SCOPE_TOO_MANY)
+  const keys = []
+  for (const raw of list) {
+    if (!isAbsDirPath(raw)) throw new FsError(scopeInvalidMessage(raw), SCOPE_INVALID)
+    const key = dirKeyOf(raw)
+    if (key === undefined) throw new FsError(scopeInvalidMessage(raw), SCOPE_INVALID)
+    if (segmentsOf(key).length < 2) throw new FsError(scopeTooWideMessage(raw), SCOPE_TOO_WIDE)
+    if (!keys.includes(key)) keys.push(key)
+  }
+  if (cwdKey === undefined) {
+    if (!scopeCwdWarned) {
+      scopeCwdWarned = true
+      try {
+        warn(
+          'could not read the session working directory, so the "too wide" check is skipped for declarations ' +
+            'in this session; the declared directories are still locked against other workers.',
+        )
+      } catch {
+        // 日志不可用不影响判定。
+      }
+    }
+    return keys
+  }
+  for (const key of keys) {
+    // 2026-12-14 批次 2.5：只拒「声明是 cwd 的严格祖先」（E:\ 及其上级）。
+    // 声明 cwd 本身必须放行 —— 否则工人写 cwd 下的文件时无合法声明可用；
+    // 声明 cwd 的后代（更窄）本来就合法。判据写 `relateDir(decl, cwd) === 'ancestor'`，
+    // 方向与「decl 更宽」同向，避免再靠读注释推方向。
+    if (relateDir(key, cwdKey) === 'ancestor') {
+      throw new FsError(scopeTooWideMessage(key), SCOPE_TOO_WIDE)
+    }
+  }
+  return keys
+}
+
+/** 一条新声明票的 id（8 位十六进制，回执里的 `[SCOPE <id8>]` 锚点）。 */
+function nextScopeTicketId(sessionId, dirKeys, readOnly) {
+  scopeSeq += 1
+  const seed = `${sessionId}\u0000${readOnly === true ? 'readonly' : dirKeys.join('|')}\u0000${Date.now()}\u0000${scopeSeq}`
+  return createHash('sha256').update(seed, 'utf8').digest('hex').slice(0, 8)
+}
+
+/**
+ * `blackpig_scope` 的 execute：只校验 + 记一张票，**不登记任何 claim**。
+ *
+ * 票是「下一次调用的入场券」：在 `tools/pre-execute` 里被取走并**立即烧掉**
+ * （`scopePending.delete`），所以它既不会累积、也不会被隔一次调用偷走。
+ *
+ * @param exec - ToolExecution（取 sessionId）。
+ * @param args - 原始参数。
+ * @returns 输出值（形状见 {@link SCOPE_OUTPUT_SCHEMA}）。
+ */
+function declareScope(exec, args) {
+  const hasDirs = Array.isArray(args?.dirs) && args.dirs.length > 0
+  const readOnly = args?.readOnly === true
+  // 二选一：都不给 ⇒ scope-required；都给 ⇒ scope-conflict（同一张票不能既说写又说只读）。
+  if (!hasDirs && !readOnly) {
+    throw new FsError(
+      'nothing was declared: pass either dirs (1-8 absolute directories the next call will write) ' +
+        'or readOnly: true (the next call modifies nothing). Neither was given.',
+      SCOPE_REQUIRED,
+    )
+  }
+  if (hasDirs && readOnly) {
+    throw new FsError(
+      'dirs and readOnly were both given, but they are mutually exclusive: a call either writes some directories ' +
+        'or modifies nothing. Pick one.',
+      SCOPE_CONFLICT,
+    )
+  }
+  if (args?.dirs !== undefined && !Array.isArray(args.dirs)) {
+    throw new FsError(scopeInvalidMessage(args?.dirs), SCOPE_INVALID)
+  }
+  const self = sessionIdOf(exec)
+  if (self === undefined) {
+    throw new FsError(
+      'this call has no session id, so a declaration cannot be attributed to anyone and would never be consumed.',
+      SCOPE_REQUIRED,
+    )
+  }
+  const bag = state()
+  const cwdKey = sessionCwdKey(exec)
+  const dirs = hasDirs ? args.dirs : []
+  let dirKeys = []
+  if (hasDirs) {
+    try {
+      dirKeys = judgeScopeDirs(dirs, cwdKey)
+    } catch (error) {
+      // 记一笔被拒原因（诊断用；判定结果不受影响，错误原样抛给调用方）。
+      if (error instanceof FsError) {
+        const stats = bag.scopeStats
+        if (error.code === SCOPE_TOO_WIDE) stats.refusedTooWide += 1
+        else if (error.code === SCOPE_TOO_MANY) stats.refusedInvalid += 1
+        else stats.refusedInvalid += 1
+      }
+      throw error
+    }
+  }
+  const note = typeof args?.note === 'string' ? args.note.slice(0, SCOPE_NOTE_MAX) : undefined
+  const decl = {
+    ticketId: nextScopeTicketId(self, dirKeys, readOnly),
+    sessionId: self,
+    at: Date.now(),
+    dirs,
+    dirKeys,
+    readOnly,
+    note,
+  }
+  bag.scopePending.set(self, decl)
+  const stats = bag.scopeStats
+  stats.declared += 1
+  if (readOnly) stats.readOnlyDeclared += 1
+  return {
+    ok: true,
+    scopeId: decl.ticketId,
+    dirs: dirKeys,
+    readOnly,
+    note: note ?? '',
+    message: scopeReceipt(decl),
+  }
+}
+
+/** `blackpig_scope` 的输出 schema（`additionalProperties: false` ⇒ 必须与返回值逐字一致）。 */
+const SCOPE_OUTPUT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    ok: { type: 'boolean', description: 'True when the declaration was accepted.' },
+    scopeId: { type: 'string', description: 'Opaque id of this declaration (the `[SCOPE <id8>]` receipt anchor).' },
+    dirs: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'Normalized (lower-case, forward slashes) directories the next call is allowed to touch. Empty for a readOnly declaration.',
+    },
+    readOnly: { type: 'boolean', description: 'True when the declaration promises the next call modifies nothing.' },
+    note: { type: 'string', description: 'The optional note, echoed back (truncated at 120 characters).' },
+    message: { type: 'string', description: 'The human-readable receipt shown in the conversation.' },
+  },
+  required: ['ok', 'scopeId', 'dirs', 'readOnly', 'message'],
+}
+
+/**
+ * `blackpig_scope` 的英文 description（逐字，用户拍板；改一个字都要同批改 verify 断言）。
+ *
+ * 用数组 join 而不是模板字符串：正文里带反引号（`` `dirs` `` 等），模板字符串会提前收尾。
+ */
+const SCOPE_TOOL_DESCRIPTION = [
+  'Declare what the NEXT write call may touch, before you make it. Every tool call that can modify files requires a declaration first — a call with no declaration is refused with `scope-required`. One declaration covers exactly ONE following call, and is consumed by it.',
+  '',
+  'Pass `dirs` for a call that writes: 1-8 absolute directories, the narrowest ones that will actually change. Two workers may run at the same time when their declared directories are separate branches; they are serialized when one directory is the same as, or a parent of, the other. The session working directory itself is a legal declaration; a parent of it is refused as `scope-too-wide`.',
+  '',
+  'Pass `readOnly: true` only for a call that modifies nothing (a query, a listing, a status check). Declaring readOnly is a promise, not a formality — be sure the call writes nothing.',
+  '',
+  'Examples of things that are NOT read-only (examples, not the full list):',
+  'npm install / pnpm add / yarn / any install, update or add · commit, checkout, reset, clean, merge, rebase, stash · running any script (node x.mjs, python x.py) · > >> | Set-Content Out-File New-Item Copy-Item Move-Item Remove-Item mkdir rm mv cp · build, package or deploy · curl -o, tar -x, unzip',
+  '',
+  'Think about what the command actually does, not whether it matches this list — a command that matches nothing here can still write.',
+  '',
+  'Not sure? Declare dirs instead. Declaring readOnly on a call that writes is how two workers corrupt the same file without noticing.',
+  '',
+  'Work out the real directory before you declare it; do not assume it is your working directory. Many commands resolve a project root by walking upward, so your cwd is frequently not where the files land. Probe when the command can tell you: for example `npm prefix` for npm-based commands, `git rev-parse --show-toplevel` for git commands that act on the repository; other tools have their own ways to reveal where they write, and working it out is your job.',
+].join('\n')
+
+/**
+ * 注册 `blackpig_scope` 工具。
+ *
+ * @returns `true` = 注册成功；`false` = 拿不到 `tools` 服务或注册抛错（调用方据此**关掉整道闸**，
+ *          因为「没有声明工具」+「无票即拒」= 所有写类调用全部卡死）。
+ */
+/**
+ * 把 `ctx.get('tools')` 的返回值渲染成一行诊断（**永不抛**）。
+ *
+ * 为什么要这个：注册失败曾是**静默**的（return false，调用方只打一句「闸关了」），
+ * 于是没人知道是「服务没就绪」还是「服务形状不对」还是「register 抛错」。诊断必须
+ * 落到具体形状上，否则每一次排查都要重猜一遍。
+ */
+function describeToolsService(tools) {
+  if (tools === undefined) return 'undefined'
+  if (tools === null) return 'null'
+  if (typeof tools !== 'object' && typeof tools !== 'function') return `a value of type ${typeof tools}`
+  let keys = '(unreadable)'
+  try {
+    keys = Object.keys(tools).slice(0, 16).join(',') || '(none)'
+  } catch {
+    // keys 读不到就保持 '(unreadable)'。
+  }
+  const shape = ['register', 'include', 'visible', 'getAll', 'schemas', 'execute']
+    .map((key) => `${key}=${typeof tools[key]}`)
+    .join(' ')
+  return `object keys=[${keys}] ${shape}`
+}
+
+/** 错误渲染成一行：`name: message | stack 前 5 行`（**永不抛**）。 */
+function errorDetail(error) {
+  try {
+    if (error instanceof Error) {
+      const stack = String(error.stack ?? '').split('\n').slice(0, 5).join(' | ')
+      return `${error.name}: ${error.message}${stack === '' ? '' : ` | ${stack}`}`
+    }
+    return String(error)
+  } catch {
+    return '(error could not be rendered)'
+  }
+}
+
+function registerScopeTool(ctx, warn) {
+  let tools
+  try {
+    tools = ctx?.get?.('tools')
+  } catch (error) {
+    warn(`could not read the "tools" service during registration (ctx.get('tools') threw): ${errorDetail(error)}`)
+    return false
+  }
+  if (tools === undefined || tools === null || typeof tools.register !== 'function') {
+    warn(
+      `the "tools" service was not usable when this plugin applied: ctx.get('tools') -> ${describeToolsService(tools)}`,
+    )
+    return false
+  }
+  try {
+    tools.register({
+      name: SCOPE_TOOL_NAME,
+      description: SCOPE_TOOL_DESCRIPTION,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          dirs: {
+            type: 'array',
+            minItems: 1,
+            maxItems: SCOPE_DIRS_MAX,
+            items: { type: 'string' },
+            description:
+              'Absolute directories the next call will write (1-8), the narrowest ones that will actually change. ' +
+              'The session working directory itself is allowed; one of its parents is refused with `scope-too-wide`; ' +
+              'relative paths and bare drive roots are refused as well. Mutually exclusive with `readOnly`.',
+          },
+          readOnly: {
+            type: 'boolean',
+            description:
+              'True only when the next call modifies nothing (a query, a listing, a status check). ' +
+              'Mutually exclusive with `dirs`. A readOnly declaration on a call that writes is reported after the fact.',
+          },
+          note: {
+            type: 'string',
+            maxLength: SCOPE_NOTE_MAX,
+            description:
+              'Optional one line on what the next call does ("regenerates the atlas PNGs"), echoed back in the receipt ' +
+              'so a later reader can tell why this directory was locked.',
+          },
+        },
+      },
+      output: {
+        schema: SCOPE_OUTPUT_SCHEMA,
+        render: (_renderArgs, value) => [
+          {
+            type: 'text',
+            text: typeof value?.message === 'string' && value.message !== '' ? value.message : 'scope-declared',
+          },
+        ],
+      },
+      async execute(args, exec) {
+        // 声明自己绝不写文件，但它是「下一次调用」的前置：与写类调用串行执行才安全，
+        // 所以**刻意不标** `isConcurrencySafe`（默认即不安全 = 会形成屏障）。
+        return declareScope(exec, args)
+      },
+    })
+    return true
+  } catch (error) {
+    warn(`registering "${SCOPE_TOOL_NAME}" failed: ${errorDetail(error)}`)
+    return false
+  }
+}
+
+// ── 票的取用 / 目录锁的占用与释放 / 心跳 ─────────────────────────────────────
+
+/**
+ * 取走一张票（用掉即烧）。
+ *
+ * 过期的票同样删掉并返回 `undefined`：一张票只对「紧接着的那一次调用」有效，
+ * 模型声明完却隔了很久才调用（或从没调用）时，不能让它把后来的调用放过去。
+ *
+ * @returns 票或 `undefined`。
+ */
+function takeScopeDeclaration(bag, sessionId, ttlMs) {
+  const decl = bag.scopePending.get(sessionId)
+  if (decl === undefined) return undefined
+  bag.scopePending.delete(sessionId)
+  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS
+  const age = Date.now() - (Number.isFinite(decl.at) ? decl.at : 0)
+  if (age > Math.max(ttl, SCOPE_DECL_TTL_MS)) return undefined
+  return decl
+}
+
+/**
+ * 一条 claim 是否可以回收。
+ *
+ * 判据顺序（与旧 shell 锁完全一致，只是对象从「树」换成「目录」）：
+ *   ① **心跳在跳 ⇒ 不抢**：`age > ttl && !heartbeating` 才允许超时回收。心跳说明
+ *      持有者的命令还在跑（长构建、长安装），时间过去多久都不该被抢。
+ *   ② 持有者已死（`livenessOf === 'dead'`）。
+ *   ③ 持有者回合已结束（idle / finished / ended / disposed）。
+ */
+function reapableScopeClaim(ctx, claim, now, ttlMs) {
+  if (claim?.heartbeating === true) return false
+  const age = now - (Number.isFinite(claim?.at) ? claim.at : now)
+  if (age > ttlMs) return true
+  if (livenessOf(ctx, claim.ownerSessionId) === 'dead') return true
+  if (agentTurnStateOf(ctx, claim.ownerSessionId) === 'ended') return true
+  return false
+}
+
+/** 命令结束即释放该票登记的全部 claim（并清掉它自己的心跳）。 */
+function releaseScopeTicket(bag, ticketId) {
+  if (typeof ticketId !== 'string' || ticketId === '') return 0
+  let removed = 0
+  for (const [key, claim] of [...bag.scope]) {
+    if (claim?.ticketId !== ticketId) continue
+    bag.scope.delete(key)
+    removed += 1
+  }
+  stopScopeHeartbeat(bag, ticketId)
+  for (const [key, entry] of [...bag.scopeActive]) {
+    if (entry?.ticketId === ticketId) bag.scopeActive.delete(key)
+  }
+  if (removed > 0) bag.scopeStats.releasedTickets += 1
+  return removed
+}
+
+/** 心跳周期：`max(30000, ttl/3)` —— 一个 TTL 里至少跳三次，且不短于 30 s。 */
+function scopeHeartbeatPeriodMs(ttlMs) {
+  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS
+  return Math.max(30000, Math.floor(ttl / 3))
+}
+
+/** 起一条命令的心跳（同 ticketId 先停旧的，避免叠加）。 */
+function startScopeHeartbeat(bag, ticketId, ttlMs, warn = () => {}) {
+  stopScopeHeartbeat(bag, ticketId)
+  const period = scopeHeartbeatPeriodMs(ttlMs)
+  let timer
+  try {
+    timer = setInterval(() => {
+      try {
+        const now = Date.now()
+        for (const claim of bag.scope.values()) {
+          if (claim?.ticketId !== ticketId) continue
+          claim.at = now
+          claim.heartbeating = true
+        }
+      } catch (error) {
+        try {
+          warn(`scope heartbeat threw: ${error instanceof Error ? error.message : String(error)}`)
+        } catch {
+          // 同上。
+        }
+      }
+    }, period)
+    // 不许让一个心跳定时器把进程钉住（宿主退出时 pid 该能走）。
+    timer?.unref?.()
+  } catch {
+    return
+  }
+  bag.scopeTimers.set(ticketId, timer)
+}
+
+/** 停一条命令的心跳（命令结束 / 异常 / 卸载时都必须调）。 */
+function stopScopeHeartbeat(bag, ticketId) {
+  const timer = bag.scopeTimers.get(ticketId)
+  if (timer === undefined) return
+  try {
+    clearInterval(timer)
+  } catch {
+    // 清不掉也只能留着，unref 保证它不钉住进程。
+  }
+  bag.scopeTimers.delete(ticketId)
+}
+
+/**
+ * 为一次调用登记目录锁。
+ *
+ * **先全查、再全占**（两段式）：任一条目录冲突 ⇒ 抛 `scope-conflict`，一条都不登记。
+ * 一次全占是为了避免「A 拿到 d1 等 d2、B 拿到 d2 等 d1」的循环等待。
+ *
+ * 冲突 = 两目录关系是 `same` / `ancestor` / `descendant`；`sibling` 放行。
+ *
+ * @param ctx - 插件上下文（判活 / 判回合）。
+ * @param bag - {@link state} 的返回值。
+ * @param exec - ToolExecution（取树根、label）。
+ * @param self - 调用方 sessionId。
+ * @param decl - 声明票。
+ * @param ttlMs - 超时逃生口阈值。
+ * @param warn - 日志通道。
+ */
+function acquireScopeDirs(ctx, bag, exec, self, decl, ttlMs, warn = () => {}) {
+  const rootId = shellRootOf(exec) ?? self
+  const now = Date.now()
+  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS
+  const keys = [...decl.dirKeys].sort()
+  const doomed = new Set()
+  let conflict
+  for (const dirKey of keys) {
+    for (const [claimKey, claim] of bag.scope) {
+      if (claim.rootId !== rootId) continue
+      // 自己的 claim 不挡自己（同一会话并发调用自己的目录是常态）。
+      if (claim.ownerSessionId === self) continue
+      if (doomed.has(claimKey)) continue
+      if (relateDir(claim.dirKey, dirKey) === 'sibling') continue
+      if (reapableScopeClaim(ctx, claim, now, ttl)) {
+        doomed.add(claimKey)
+        continue
+      }
+      conflict = { claim, dirKey }
+      break
+    }
+    if (conflict !== undefined) break
+  }
+  if (conflict !== undefined) {
+    bag.scopeStats.conflicts += 1
+    throw new FsError(scopeConflictMessage(exec?.name, conflict.dirKey, conflict.claim, now), SCOPE_CONFLICT)
+  }
+  for (const claimKey of doomed) {
+    const claim = bag.scope.get(claimKey)
+    bag.scope.delete(claimKey)
+    if (claim !== undefined && claim.heartbeating !== true) {
+      try {
+        warn(
+          `scope claim escape: released ${claim.dirKey} (owner=${claim.ownerSessionId}) — the owner was dead, ` +
+            'its turn had ended, or the claim outlived the TTL. this is the escape hatch, not the normal path.',
+        )
+      } catch {
+        // 日志不可用不能反过来挡住放行。
+      }
+    }
+  }
+  for (const dirKey of keys) {
+    bag.scope.set(scopeClaimKey(rootId, dirKey), {
+      rootId,
+      dirKey,
+      ownerSessionId: self,
+      ownerLabel: labelOf(exec?.agent),
+      at: now,
+      ttlMs: ttl,
+      ticketId: decl.ticketId,
+      heartbeating: false,
+      note: decl.note,
+    })
+  }
+  startScopeHeartbeat(bag, decl.ticketId, ttl, warn)
+  bag.scopeStats.acquiredDirs += keys.length
+}
+
+/** 记住「这次调用正在执行」（post-execute 靠它把 claim 还回去 + 查 readOnly 违规）。 */
+function rememberActiveCall(bag, exec, sessionId, decl) {
+  const callId = callKeyOf(exec)
+  const key = callId === undefined ? `s:${sessionId}` : `c:${callId}`
+  bag.scopeActive.set(key, {
+    key,
+    sessionId,
+    ticketId: decl.ticketId,
+    readOnly: decl.readOnly === true,
+    // 这次调用期间响过写类 intent 的路径（readOnly 违规证据）。
+    paths: new Set(),
+    at: Date.now(),
+  })
+  // 漏掉的 post-execute 会让这张表慢慢长大：超过上限按插入顺序丢最旧的几条
+  // （丢掉的后果只是那一次不释放 —— 由 TTL / 判活兜底）。
+  if (bag.scopeActive.size > 256) {
+    for (const staleKey of [...bag.scopeActive.keys()].slice(0, 64)) bag.scopeActive.delete(staleKey)
+  }
+}
+
+/** 找回「这次调用」的登记（先按 callId，兜底按 sessionId）。 */
+function findActiveCall(bag, execOrActor) {
+  const callId = callKeyOf(execOrActor)
+  if (callId !== undefined) {
+    const hit = bag.scopeActive.get(`c:${callId}`)
+    if (hit !== undefined) return hit
+  }
+  const sessionId = sessionIdOf(execOrActor)
+  if (sessionId === undefined) return undefined
+  for (const entry of bag.scopeActive.values()) {
+    if (entry?.sessionId === sessionId) return entry
+  }
+  return undefined
+}
+
+/**
+ * 在工具结果正文里追加一行（readOnly 违规报警）。
+ *
+ * 为什么要「尽力而为」：`tools/post-execute` 是瀑布，第二个参数是宿主交给监听的
+ * **结果对象**（`{ content: [...] }` 形状）。改写它的 `content` 是唯一能让这行字出现在
+ * 模型上下文里的通道；形状认不出来时**只记账 + warn**，绝不改瀑布的返回值
+ * （改了返回值等于伪造宿主的 result，风险比少一行提示大得多）。
+ *
+ * @returns 是否真的追加成功。
+ */
+function appendToolResultText(result, text, warn = () => {}) {
+  try {
+    if (result === null || typeof result !== 'object') throw new Error('result is not an object')
+    if (Array.isArray(result.content)) {
+      result.content.push({ type: 'text', text })
+      return true
+    }
+    if (typeof result.content === 'string') {
+      result.content = `${result.content}\n${text}`
+      return true
+    }
+    if (typeof result.text === 'string') {
+      result.text = `${result.text}\n${text}`
+      return true
+    }
+    throw new Error('unrecognized tool result shape')
+  } catch (error) {
+    try {
+      warn(
+        'could not append the readOnly-violation notice to the tool result (' +
+          `${error instanceof Error ? error.message : String(error)}); the violation is still counted. Notice: ${text}`,
+      )
+    } catch {
+      // 日志不可用也不能影响这次调用。
+    }
+    return false
+  }
+}
+
+/**
+ * 装上 `blackpig_scope`：工具 + 声明闸 + 目录锁 + 释放 + readOnly 违规证据 + 可见性。
+ *
+ * 只在 `config.shellOnly === true` 的**根层实例**装（与锁表同一实例）：preset 作用域收不到
+ * 别的会话的 `tools/pre-execute`，装在 preset 里就只能看见自己的工人。
+ *
+ * ⚠️ 工具注册失败 ⇒ **整道闸关掉**并 warn：没有声明工具，任何工人都不可能拿到票，
+ * 「无票即拒」会把黑猪树里所有写类调用焊死 —— 那比「这一版没有闸」糟得多。
+ *
+ * @param ctx - profile 根层插件上下文。
+ * @param warn - 日志通道（已带 `blackpig-shell-guard:` 前缀）。
+ * @param ttlMs - 目录锁的超时逃生口阈值（= 旧 shell claim TTL）。
+ */
+function installScopeGate(ctx, warn, ttlMs) {
+  const bag = state()
+  if (!registerScopeTool(ctx, warn)) {
+    try {
+      warn(
+        `"${SCOPE_TOOL_NAME}" could NOT be registered: NO LOCK protects writes in this process. ` +
+          'The directory-scope gate is OFF and there is no tree-level fallback, so every write call runs ' +
+          'unprotected (no per-tree serialization, no per-directory exclusion) until the tool registers. ' +
+          'The underlying reason is the line logged just above this one.',
+      )
+    } catch {
+      // 日志不可用不影响决定。
+    }
+    return
+  }
+
+  // ── ① 声明闸 + 目录锁（命令执行前）──
+  //
+  // 判定顺序是硬要求（每一条都在省开销或决定安全方向）：
+  //   1. 名字不是非空字符串 ⇒ 放行（不是工具调用）。
+  //   2. **豁免表**（Set.has，最便宜）⇒ 放行。读类工具在**所有**会话里占绝大多数，
+  //      这一步先挡掉它们，别的会话付的代价就是一次哈希查找。
+  //   3. **非黑猪树 ⇒ 最前面短路 `return next()`**：判据见 {@link treeVerdictOf}，
+  //      判不出来（'unknown'）同样放行 —— 绝不把别人的会话拦下来。
+  //   4. 有票 ⇒ 用掉（票必须在这之后才烧，否则一次豁免调用会偷走票）。
+  //   5. 无票 ⇒ 抛 `scope-required`。
+  //   6. `readOnly` ⇒ 只登记「这次调用在飞」，不占目录。
+  //   7. `dirs` ⇒ 一次全占（冲突抛 `scope-conflict`）。
+  try {
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      if (typeof next !== 'function') return undefined
+      let tool
+      try {
+        tool = exec?.name
+      } catch {
+        tool = undefined
+      }
+      if (typeof tool !== 'string' || tool === '') return next()
+      // 2. 豁免表（比下面的爬树判据便宜得多，且对任何会话早退）。
+      if (SCOPE_EXEMPT.has(tool)) return next()
+      // 3. 非黑猪树：一点开销都不加（缓存命中是一次 Map 查找）。
+      let blackpig = false
+      try {
+        blackpig = isBlackpigTree(ctx, exec)
+      } catch {
+        blackpig = false
+      }
+      if (!blackpig) return next()
+      // 3.5 自保：工具面里真有声明工具才加闸（看不到 ⇒ 它无法声明，加闸等于全拒）。
+      if (!scopeToolReachable(exec?.agent, warn)) return next()
+      try {
+        const self = sessionIdOf(exec)
+        if (self === undefined) return next() // 没有身份就没有票可用：放行且不登记
+        const stats = bag.scopeStats
+        const decl = takeScopeDeclaration(bag, self, ttlMs)
+        if (decl === undefined) {
+          stats.refusedRequired += 1
+          throw new FsError(scopeRequiredMessage(tool), SCOPE_REQUIRED)
+        }
+        if (decl.readOnly === true) {
+          rememberActiveCall(bag, exec, self, decl)
+          return next()
+        }
+        acquireScopeDirs(ctx, bag, exec, self, decl, ttlMs, warn)
+        rememberActiveCall(bag, exec, self, decl)
+        return next()
+      } catch (error) {
+        // 本模块自己的拒绝原样抛出（那是唯一的产出）；其余异常一律放行并响一声。
+        if (error instanceof FsError) throw error
+        try {
+          const stats = bag.scopeStats
+          stats.lastError = error instanceof Error ? (error.stack ?? error.message) : String(error)
+          warn(
+            'the blackpig_scope gate threw; this call is ALLOWED. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        } catch {
+          // 连 warn 都炸：仍然放行。
+        }
+        return next()
+      }
+    }, { prepend: true })
+  } catch (error) {
+    try {
+      warn(`could not subscribe to tools/pre-execute for the scope gate: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      // 同上。
+    }
+  }
+
+  // ── ② 命令结束立即释放（**不等回合结束**）──
+  //
+  // `tools/post-execute` 一到就删掉该票的全部 claim 与心跳。三种结束形态一视同仁：
+  // 正常返回、工具报错、以及 `pwsh` 的 `kind: 'promoted'`（转后台 job）—— 转后台同样算
+  // 「这条命令的同步阶段结束了」，按 spec 释放（后台 job 的后续写入不再由本闸跟踪）。
+  //
+  // 瀑布契约：**先 `await next()` 再加工**（`next()` 至多一次），否则会把下游结果吞掉。
+  try {
+    ctx.on('tools/post-execute', async (exec, result, next) => {
+      let decision
+      try {
+        decision = await next()
+      } catch (error) {
+        // 下游抛错：这次调用确实结束了，claim 必须还回去（否则最长挂到 TTL）。
+        try {
+          const entry = findActiveCall(bag, exec)
+          if (entry !== undefined) {
+            bag.scopeActive.delete(entry.key)
+            releaseScopeTicket(bag, entry.ticketId)
+          }
+        } catch {
+          // 释放失败不影响把原错误抛回调用方。
+        }
+        throw error
+      }
+      try {
+        const entry = findActiveCall(bag, exec)
+        if (entry === undefined) return decision
+        bag.scopeActive.delete(entry.key)
+        releaseScopeTicket(bag, entry.ticketId)
+        // ── readOnly 违规：只报警，不惩罚、不拒绝后续调用 ──
+        if (entry.readOnly === true && entry.paths.size > 0) {
+          const stats = bag.scopeStats
+          stats.readOnlyViolations += 1
+          const changed = [...entry.paths][0]
+          const line = `${READONLY_VIOLATION_TAG} you declared readOnly, but this call changed a file (${changed}). ` +
+            'The declaration was false. Declare the directories this call writes next time.'
+          appendToolResultText(result, line, warn)
+        }
+      } catch (error) {
+        try {
+          warn(
+            'releasing the blackpig_scope claim in tools/post-execute threw; the tool result is passed through unchanged. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        } catch {
+          // 同上。
+        }
+      }
+      return decision
+    })
+  } catch (error) {
+    try {
+      warn(`could not subscribe to tools/post-execute for the scope gate: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      // 同上。
+    }
+  }
+
+  // ── ③ readOnly 违规的**证据**：写类 intent 响过就算「改了文件」──
+  //
+  // 只记录、绝不改瀑布结果（`return next()` 原样交回）。这三条 intent 覆盖 write /
+  // edit / apply_patch / delete 全部落盘路径，与文件 claim 用的是同一组事件。
+  for (const event of ['fs/write-intent', 'fs/edit-intent', 'fs/delete-intent']) {
+    try {
+      ctx.on(event, async (target, actor, next) => {
+        try {
+          const entry = findActiveCall(bag, actor)
+          if (entry !== undefined && entry.readOnly === true) {
+            const changed = target?.displayPath ?? target?.targetKey
+            if (typeof changed === 'string' && changed !== '') entry.paths.add(changed)
+          }
+        } catch {
+          // 记账失败只丢一条证据，绝不影响这次写入。
+        }
+        return next()
+      })
+    } catch (error) {
+      try {
+        warn(`could not subscribe to ${event} for readOnly evidence: ${error instanceof Error ? error.message : String(error)}`)
+      } catch {
+        // 同上。
+      }
+    }
+  }
+
+  // ── ④ 可见性：确证非黑猪的代理把 `blackpig_scope` 从工具面摘掉 ──
+  //
+  // 只处理 verdict === 'no'。`'unknown'` 一律不动：猜错方向的代价不对称 ——
+  // 把一个黑猪工人误判成非黑猪并摘掉工具，它就拿不到票，而「无票即拒」会让它的
+  // 每一次写类调用都被拒（死锁）；反过来只是工具面多一个用不上的名字。
+  const hides = new Map()
+  const hideFrom = (agent) => {
+    try {
+      if (agent === null || typeof agent !== 'object') return
+      if (hides.has(agent)) return
+      if (treeVerdictOf(ctx, agent) !== 'no') return
+      const tools = agent?.ctx?.tools
+      if (tools === undefined || tools === null || typeof tools.restrict !== 'function') return
+      const dispose = tools.restrict({ deny: [SCOPE_TOOL_NAME] })
+      hides.set(agent, typeof dispose === 'function' ? dispose : undefined)
+    } catch (error) {
+      try {
+        warn(
+          `could not withhold "${SCOPE_TOOL_NAME}" from a non-blackpig session; it stays on that tool surface ` +
+            '(the gate does not apply there, so it is inert). Underlying error: ' +
+            (error instanceof Error ? error.message : String(error)),
+        )
+      } catch {
+        // 同上。
+      }
+    }
+  }
+  try {
+    ctx.on('agent/created', (payload) => {
+      try {
+        hideFrom(payload?.agent)
+      } catch {
+        // 摘不掉最多少一个名字，不影响闸门。
+      }
+    })
+  } catch (error) {
+    try {
+      warn(`could not subscribe to agent/created for scope visibility: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      // 同上。
+    }
+  }
+  // 启动回填：`agent/created` 只对 apply 之后创建的会话发（同本文件快照位那段的教训）。
+  try {
+    const agentsAtApply = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+    for (const agent of agentsAtApply?.list?.() ?? []) hideFrom(agent)
+  } catch {
+    // 回填失败只影响「重启后已存在的会话仍能看到工具」（无害）。
+  }
+
+  // ── ⑤ 会话消失时把它持有的 claim / 票 / 在飞登记全部清掉 ──
+  try {
+    ctx.on('agent/disposed', (payload) => {
+      try {
+        const agent = payload?.agent
+        const id = agentSessionIdOf(agent)
+        // 摘工具的 disposer 一并回收。
+        if (hides.has(agent)) {
+          try {
+            hides.get(agent)?.()
+          } catch {
+            // 回收失败最多留一层限制，会话已经没了。
+          }
+          hides.delete(agent)
+        }
+        if (id === undefined) return
+        clearTreeVerdictCache()
+        bag.scopePending.delete(id)
+        for (const [key, claim] of [...bag.scope]) {
+          if (claim?.ownerSessionId === id) {
+            bag.scope.delete(key)
+            stopScopeHeartbeat(bag, claim.ticketId)
+          }
+        }
+        for (const [key, entry] of [...bag.scopeActive]) {
+          if (entry?.sessionId === id) bag.scopeActive.delete(key)
+        }
+      } catch {
+        // 清理失败由 TTL / 判活兜底。
+      }
+    })
+  } catch (error) {
+    try {
+      warn(`could not subscribe to agent/disposed for scope cleanup: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      // 同上。
+    }
+  }
+
+  // ── ⑥ 卸载清理（HMR / scope 拆除）：claim、票、心跳一起清 ──
+  try {
+    ctx.effect(
+      () => () => {
+        try {
+          for (const ticketId of [...bag.scopeTimers.keys()]) stopScopeHeartbeat(bag, ticketId)
+          bag.scope.clear()
+          bag.scopePending.clear()
+          bag.scopeActive.clear()
+          clearTreeVerdictCache()
+          for (const agent of [...hides.keys()]) {
+            try {
+              hides.get(agent)?.()
+            } catch {
+              // 单个 disposer 失败不影响其余清理。
+            }
+          }
+          hides.clear()
+        } catch {
+          // 卸载清理失败不影响进程退出。
+        }
+      },
+      'blackpig-file-guard scope teardown',
+    )
+  } catch {
+    // effect 不可用时不清理（进程退出即消失）。
+  }
+}
+
 export function apply(ctx, config) {
   if (config?.enabled === false) return
 
@@ -1870,9 +3189,45 @@ export function apply(ctx, config) {
       } catch {
         // 同上：console 不可用也不影响互斥。
       }
-    }    // TTL 在 apply 时解析一次（环境变量 `DSH_BLACKPIG_SHELL_CLAIM_TTL_MS`，下限 30 s）。
+    }
+    // TTL 在 apply 时解析一次（环境变量 `DSH_BLACKPIG_SHELL_CLAIM_TTL_MS`，下限 30 s）。
     const shellTtlMs = resolveShellClaimTtlMs()
+    // 树级 shell 锁：入口已短路（见 {@link registerShellClaim}），保留待下一批删除。
     registerShellClaim(ctx, shellWarn, shellTtlMs)
+    // 目录级声明闸 + 目录锁（2026-12-14 起实际生效的那一层）。**必须与锁表同一实例**：
+    // preset 作用域收不到别的会话的 `tools/pre-execute`，装在那里只能看见自己的工人。
+    //
+    // ⚠️ **必须等 `tools` 服务就绪再装**（2026-12-14 修）。早先直接在 `apply()` 里
+    // `ctx.get('tools')`，而 Cordis 的激活是「服务可用性驱动」、与 patch 行序无关
+    // （基础 bundle 的 cordis.patch.yml 头注释原话：Row order carries no load semantics），
+    // 所以一个**没有声明依赖**的插件会在 profile patch 应用的那一刻立即激活 —— 那时
+    // tools 服务的提供方还没 provide，`ctx.get('tools')` 返回
+    // `undefined`，注册必然失败（离线真宿主实测日志：`ctx.get('tools') -> undefined`）。
+    //
+    // 修法用 Cordis 的**声明式**等待：`ctx.inject(deps, cb)` 就是
+    // `ctx.plugin({ inject, apply })` 的简写，宿主保证依赖就绪后才回调 —— 任意机器、
+    // 任意 bundle 组合、任意加载顺序都成立，没有 sleep、没有重试、没有本机假设。
+    // 不用模块级 `export const inject = ['tools']` 的原因：那会把同模块里**与 tools
+    // 无关**的文件 claim 守卫（`fs/write-intent` 等）也一起挂起 —— 在没挂 tools 服务的
+    // 宿主上会连文件 claim 一起消失，是净退步；这里只让「目录锁」这一层等它。
+    // 兼容兜底：宿主若没有 `ctx.inject`（非 Cordis 的测试壳 / 更老的宿主），退回「当场
+    // 注册」。这一路不是给本机用的时序 hack —— 它只在**没有**声明式等待 API 时才走，
+    // 且 `registerScopeTool()` 的失败诊断照常输出。
+    if (typeof ctx?.inject === 'function') {
+      try {
+        ctx.inject(['tools'], (scopeCtx) => {
+          installScopeGate(scopeCtx, shellWarn, shellTtlMs)
+        })
+      } catch (error) {
+        shellWarn(
+          'could not wait for the "tools" service; falling back to immediate registration: ' +
+            (error instanceof Error ? error.message : String(error)),
+        )
+        installScopeGate(ctx, shellWarn, shellTtlMs)
+      }
+    } else {
+      installScopeGate(ctx, shellWarn, shellTtlMs)
+    }
     return
   }
 
