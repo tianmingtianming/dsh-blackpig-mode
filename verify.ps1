@@ -126,17 +126,17 @@ $expected = [ordered]@{
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
-    'guard-v10.mjs'       =  228364  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
-    'blackpig-roster.mjs' =   220936  # 2026-12-14 实测（批次 2：名册与派活面未改，字节与批次 15 相同）
+    'guard-v10.mjs'       =  227274  # 2026-12-15 实测（删投递层死代码后定稿；字节以本表为准）
+    'blackpig-roster.mjs' =   224625  # 2026-12-15 实测（B1：workingDirectory.ensure 传 agent；字节以本表为准）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 38724  # 2026-12-11 实测（原 29923：markCtxAtStart + 用量指标行 + 白名单三字段）
     'blackpig-worklog.mjs' = 30932  # 2026-12-11 实测（原 29117：write 精确字节 + read sizeMax）
     'blackpig-ctx-reminder.mjs' =  20208  # 2026-12-13 实测（问题维度：待齐提醒快照）
-    'blackpig-task-list.mjs' =  65718  # 2026-12-14 实测（批次 2：[STALE-OPEN] + answered-without-dispatch）
-    'blackpig-coverage-gate.mjs' = 11412  # 2026-12-09 新增登记（原在「非清单文件」里不校验）
+    'blackpig-task-list.mjs' =  71189  # 2026-12-15 实测（待齐提醒 header/footer 定稿；字节以本表为准）
+    'blackpig-coverage-gate.mjs' = 16281  # 2026-12-15 实测（rc.2 无 tools.resolve ⇒ visible/names/getAll 三路探测；字节以本表为准）
     'blackpig-msg-ack.mjs' =  33888  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
-    'blackpig-file-guard.mjs' =   164093  # 2026-12-14 实测（批次 2.9：删除旧会话树 shell 锁，由 blackpig_scope 目录锁取代）
+    'blackpig-file-guard.mjs' =   173010  # 2026-12-15 实测（修 rc.2 工具面读取：schemas 已删 ⇒ 改走 visible/getAll/names；判不出来时跳过闸门）
     'blackpig-watchdog.mjs'   =   143071  # 2026-12-13 实测（问题维度：结算分类/超时扫描/待齐提醒）
     'subtalk.mjs'         =  65301  # 2026-12-13 实测（本轮 0.3.0-rc.1 适配）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）

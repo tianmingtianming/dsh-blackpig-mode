@@ -452,18 +452,120 @@ function logLines(ctx, agent, warn, details) {
   } catch { /* ignore */ }
 }
 
-/** 工具面兜底判定（缺 preset 服务/头时用）。 */
+/**
+ * 工具面兜底判定（缺 preset 服务 / header 时用）。
+ *
+ * ⚠️ 宿主 0.3.0-rc.2 的 ToolsService **已删除 `resolve()`**（方法表现存：`visible` /
+ * `names` / `get` / `getAll` / `registered`…）。旧代码 `typeof tools.resolve !== 'function'`
+ * ⇒ 直接 return false，于是 preset 服务与 header 都读不到时（冷恢复、服务未就绪）压缩提醒
+ * **静默失效**。现在按 rc.2 存在的同级 API 逐路读（见 {@link toolNamesOf}）。
+ *
+ * @param ctx - 插件上下文。
+ * @param agent - 宿主 Agent。
+ * @returns 是否黑猪工具面（读不到 ⇒ false，并 warn 一次）。
+ */
 async function isBlackpigToolSurface(ctx, agent) {
   let tools
   try { tools = typeof ctx.get === 'function' ? ctx.get('tools') : undefined } catch { tools = undefined }
-  if (tools === undefined || typeof tools.resolve !== 'function') return false
-  let toolSet
-  try {
-    toolSet = await tools.resolve({ agent })
-    const visible = toolSet?.view?.(agent)
-    return visible !== undefined && visible !== null && typeof visible.has === 'function'
-      ? visible.has('blackpig_progress_update')
-      : false
-  } catch { return false }
-  finally { try { toolSet?.dispose?.() } catch { /* ignore */ } }
+  if (tools === undefined || tools === null || typeof tools !== 'object') {
+    warnNoToolSurface(ctx)
+    return false
+  }
+  const names = toolNamesOf(tools, agent)
+  if (names === undefined) {
+    warnNoToolSurface(ctx)
+    return false
+  }
+  return names.has('blackpig_progress_update')
+}
+
+/**
+ * 一次性 warn：工具面读不到 ⇒ 本次跳过提醒判定（不许静默）。
+ *
+ * `warnOf()` 的去重表在 `stateOf().warned`（globalThis，HMR 重载也记得住），所以同一条
+ * 文案每个进程只打一次。
+ *
+ * @param ctx - 插件上下文。
+ */
+function warnNoToolSurface(ctx) {
+  warnOf(ctx)('could not read the tool surface (tools.visible / tools.names / tools.getAll all unavailable); skipping the context reminder check for this session')
+}
+
+/**
+ * 一个 agent 的可见工具名集合（**能力探测**，rc.2 无 `tools.resolve()`）。
+ *
+ * 取数顺序（逐路 try，第一个能给出**非空**名字集合的一路说了算）：
+ *   ① `tools.visible(agent)` —— 已按 restriction 过滤的可见面（Map，key 是工具名）；
+ *   ② `tools.names(agent)` —— `{ known, restrictable }` 取并集（不反映 restriction，只作兜底）；
+ *   ③ `tools.getAll(agent)` —— 可见工具定义数组（取 `.name`）。
+ *
+ * 读不到就当否（`undefined` ⇒ 调用方 false）：这里是能力探测，不是 fail-open ——
+ * 否则会给非黑猪会话注入黑猪提醒。
+ *
+ * @param tools - `ctx.get('tools')` 服务。
+ * @param agent - 宿主 Agent（也是合法的 ScopeKey）。
+ * @returns 名字集合；三路全读不到、或面是空的（组装未完成）⇒ `undefined`。
+ */
+function toolNamesOf(tools, agent) {
+  for (const read of [visibleNamesOf, knownNamesOf, allNamesOf]) {
+    let names
+    try { names = read(tools, agent) } catch { continue }
+    if (names === undefined || names === null || names.size === 0) continue
+    return names
+  }
+  return undefined
+}
+
+/**
+ * 读 `tools.visible(scope)` 的工具名集合（已按 restriction 过滤的可见面，Map）。
+ *
+ * @param tools - 工具服务。
+ * @param agent - 宿主 Agent。
+ * @returns `Set<string>`；没有这条 API 或形状不对时 `undefined`。
+ */
+function visibleNamesOf(tools, agent) {
+  if (typeof tools?.visible !== 'function') return undefined
+  const visible = tools.visible(agent)
+  if (visible === undefined || visible === null || typeof visible.keys !== 'function') return undefined
+  const names = new Set()
+  for (const name of visible.keys()) if (typeof name === 'string' && name !== '') names.add(name)
+  return names
+}
+
+/**
+ * 读 `tools.names(scope)` 的 `known`（+ `restrictable`）并集（不反映 restriction，只作兜底）。
+ *
+ * @param tools - 工具服务。
+ * @param agent - 宿主 Agent。
+ * @returns `Set<string>`；没有这条 API、形状不对或集合为空时 `undefined`。
+ */
+function knownNamesOf(tools, agent) {
+  if (typeof tools?.names !== 'function') return undefined
+  const view = tools.names(agent)
+  if (view === undefined || view === null) return undefined
+  const names = new Set()
+  for (const raw of [view.known, view.restrictable]) {
+    if (raw === undefined || raw === null || typeof raw[Symbol.iterator] !== 'function') continue
+    for (const name of raw) if (typeof name === 'string' && name !== '') names.add(name)
+  }
+  return names.size === 0 ? undefined : names
+}
+
+/**
+ * 读 `tools.getAll(scope)` 的可见工具定义（原生根下每条可见工具），取 `.name`。
+ *
+ * @param tools - 工具服务。
+ * @param agent - 宿主 Agent。
+ * @returns `Set<string>`；没有这条 API、形状不对或集合为空时 `undefined`。
+ */
+function allNamesOf(tools, agent) {
+  if (typeof tools?.getAll !== 'function') return undefined
+  const definitions = tools.getAll(agent)
+  if (!Array.isArray(definitions)) return undefined
+  const names = new Set()
+  for (const definition of definitions) {
+    const name = definition?.name
+    if (typeof name === 'string' && name !== '') names.add(name)
+  }
+  return names.size === 0 ? undefined : names
 }

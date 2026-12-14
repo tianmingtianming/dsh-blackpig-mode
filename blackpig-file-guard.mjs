@@ -1850,22 +1850,46 @@ let scopeSeq = 0
 let scopeCwdWarned = false
 
 /**
- * 规范化一个目录键：小写 + `\` → `/` + 去尾斜杠。
+ * 规范化一个目录键：小写 + `\` → `/` + 去空段 / `.` + 解 `..` + 去尾斜杠。
  *
- * 与包内现有的指纹分桶同一口径（`staleRecordPath` 用 `replace(/\\/g,'/').toLowerCase()`）。
+ * 与包内现有的指纹分桶同一口径（`staleRecordPath` 用 `replace(/\\/g,'/').toLowerCase()`），
+ * 另加一层**纯字符串**的段归一（2026-12-15 修 `..` / `.` 绕过）：`E:\proj\.` 与 `E:\proj`
+ * 必须得到**同一个键**，`E:\proj\sub\..` 必须与 `E:\proj` 相等。否则同一真实目录能产生两个
+ * 互不相等的锁键 —— 两个工人各占一个键、判据还看不出父子关系，就能同时写同一目录。
+ *
  * **有意不做 realpath**：解 junction / symlink 是同步 syscall，且 Windows 上的行为没有
- * 专项实测（同设计文档 §4.1 的已知边界）。
+ * 专项实测（同设计文档 §4.1 的已知边界）。字面归一已满足「同一真实目录 ⇒ 同一键」的常见
+ * 情形；junction / 8.3 短名 / 符号链接仍不在覆盖范围内（与本次修复前一致，不是回归）。
+ *
+ * `..` 越过根时**丢弃**（不报错，等价于「停在根」）：Windows 上 `E:\..` 就是 `E:\`。
+ * 越界的键最后只剩盘符级（`e:`）或 UNC 共享级（`//server/share`），会被
+ * {@link judgeScopeDirs} 的段数判据当 `scope-too-wide` 拒掉（不会变成可用的锁键）。
  *
  * @param raw - 任意输入。
- * @returns 规范化后的键；不是非空字符串时 `undefined`。
+ * @returns 规范化后的键；不是非空字符串 / 归一后什么都不剩时 `undefined`。
  */
 function dirKeyOf(raw) {
   if (typeof raw !== 'string') return undefined
   const trimmed = raw.trim()
   if (trimmed === '') return undefined
-  let key = trimmed.replace(/\\/g, '/').toLowerCase()
-  while (key.length > 1 && key.endsWith('/')) key = key.slice(0, -1)
-  return key
+  const slashed = trimmed.replace(/\\/g, '/').toLowerCase()
+  // UNC（`//server/share/...`）的根是前两段；盘符根与 POSIX 根的根是第一段。
+  const unc = slashed.startsWith('//')
+  const rooted = unc || slashed.startsWith('/')
+  const floor = unc ? 2 : 1
+  const segments = []
+  for (const segment of slashed.split('/')) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      if (segments.length > floor) segments.pop()
+      continue
+    }
+    segments.push(segment)
+  }
+  if (segments.length === 0) return undefined
+  const body = segments.join('/')
+  if (unc) return `//${body}`
+  return rooted ? `/${body}` : body
 }
 
 /** 路径段数组：`e:/a/b` → `['e:','a','b']`；`e:` → `['e:']`。 */
@@ -1962,26 +1986,110 @@ function composedPresetOf(ctx, agent) {
 /**
  * 一个 agent 的工具面里有没有某个工具。
  *
+ * 三态语义：`true`（确证有）/ `false`（读到了面、里面确实没有）/ `undefined`（读不到面）。
+ * 「面读到了但是**空的**」也算 `undefined`：组装还没跑完时可见面会是空 Map，那是「还不知道」，
+ * 不是「确认没有」—— 把空面当 `false` 会让调用方在错误的时机下结论。
+ *
+ * ⚠️ 为什么不能只读 `tools.schemas()`：宿主 0.3.0-rc.2 **已删除**该方法（迁移说明原文：
+ * `schemas()` / `definitions()` 没有替代方法，`ctx.tools.getAll()` 列出的是根注册表的条目）。
+ * 只认旧 API 时这里在 rc.2 上恒 `undefined`，而 `scopeToolReachable()` 旧代码把 `undefined`
+ * 当「加闸」—— 注释写着「读不到 ⇒ 放行」，代码实际 fail-closed，声明闸在 rc.2 上静默焊死。
+ *
+ * 取数顺序（逐路 try；任何一路抛错 / 形状不对就换下一路）：
+ *   ① `tools.schemas(scope)` —— 0.2.x 的旧路，**存在就优先**（向后兼容，行为不变）；
+ *   ② `tools.visible(scope)` —— 0.3.0 的**已按 restriction 过滤**的可见面（Map，key 是工具名），
+ *      最贴近「这个 agent 真能不能调到」；
+ *   ③ `tools.getAll(scope)` —— 根注册表条目（`ToolDefinition[]`，带 `.name`）；
+ *   ④ `tools.names(scope)` —— `{ restrictable, known }`；`known` 含本层注册、`restrictable` 只含
+ *      继承层，两个都并进来（这一步**不**反映 restriction，只作最后兜底）。
+ *
  * @returns `true` / `false` / `undefined`（读不到工具面）。
  */
 function toolSurfaceHas(agent, toolName) {
   try {
     const tools = agent?.ctx?.tools
-    if (tools === undefined || tools === null || typeof tools.schemas !== 'function') return undefined
-    for (const arg of [agent, undefined]) {
-      let schemas
+    if (tools === undefined || tools === null || typeof tools !== 'object') return undefined
+    // ① 向后兼容：0.2.x 的 schemas()（0.3.0-rc.2 已删除，所以只在它还在时才走这一路）。
+    if (typeof tools.schemas === 'function') {
+      for (const arg of [agent, undefined]) {
+        let schemas
+        try {
+          schemas = tools.schemas(arg)
+        } catch {
+          continue
+        }
+        if (!Array.isArray(schemas)) continue
+        return schemas.some((schema) => schema?.name === toolName)
+      }
+    }
+    // ②③④ 0.3.0 的三条取数路：第一个能给出**非空**工具面的一路说了算。
+    for (const read of [visibleNamesOf, allNamesOf, knownNamesOf]) {
+      let names
       try {
-        schemas = tools.schemas(arg)
+        names = read(tools, agent)
       } catch {
         continue
       }
-      if (!Array.isArray(schemas)) continue
-      return schemas.some((schema) => schema?.name === toolName)
+      if (names === undefined || names === null) continue
+      if (names.size === 0) continue // 空面 = 还没组装完，不是「确认没有」。
+      return names.has(toolName)
     }
   } catch {
     // 读不到就返回 undefined，由调用方按「判不出来」处理。
   }
   return undefined
+}
+
+/**
+ * 读 `tools.visible(scope)` 的工具名集合（0.3.0 的已过滤可见面，Map）。
+ *
+ * @returns `Set<string>`；该宿主没有这条 API 或形状不对时 `undefined`。
+ */
+function visibleNamesOf(tools, agent) {
+  if (typeof tools?.visible !== 'function') return undefined
+  const visible = tools.visible(agent)
+  if (visible === undefined || visible === null || typeof visible.keys !== 'function') return undefined
+  const names = new Set()
+  for (const name of visible.keys()) if (typeof name === 'string' && name !== '') names.add(name)
+  return names
+}
+
+/**
+ * 读 `tools.getAll(scope)` 的工具名集合（根注册表条目；原生根下是每个可见工具）。
+ *
+ * @returns `Set<string>`；该宿主没有这条 API 或形状不对时 `undefined`。
+ */
+function allNamesOf(tools, agent) {
+  if (typeof tools?.getAll !== 'function') return undefined
+  const definitions = tools.getAll(agent)
+  if (!Array.isArray(definitions)) return undefined
+  const names = new Set()
+  for (const definition of definitions) {
+    const name = definition?.name
+    if (typeof name === 'string' && name !== '') names.add(name)
+  }
+  return names
+}
+
+/**
+ * 读 `tools.names(scope)` 的 `known`（+ `restrictable`）集合。
+ *
+ * ⚠️ 这一路**不反映** restriction：`restrict()` 摘掉的工具仍可能出现在 `known` 里。所以它排在
+ * `visible()` / `getAll()` 之后，只在前两条都读不到时兜底 —— 宁可答「有」让闸门多拦一次可声明
+ * 的调用（模型会看到 `scope-required` 并补声明），也不要在这一路上答「没有」把闸门整层关掉。
+ *
+ * @returns `Set<string>`；该宿主没有这条 API、形状不对或集合为空时 `undefined`。
+ */
+function knownNamesOf(tools, agent) {
+  if (typeof tools?.names !== 'function') return undefined
+  const view = tools.names(agent)
+  if (view === undefined || view === null) return undefined
+  const names = new Set()
+  for (const raw of [view.known, view.restrictable]) {
+    if (raw === undefined || raw === null || typeof raw[Symbol.iterator] !== 'function') continue
+    for (const name of raw) if (typeof name === 'string' && name !== '') names.add(name)
+  }
+  return names.size === 0 ? undefined : names
 }
 
 /** 进程内缓存：`sessionId → 'yes' | 'no'`（preset 与父子关系在一个会话里不会变）。 */
@@ -1990,8 +2098,25 @@ const treeVerdictCache = new Map()
 /** 「这个 agent 的工具面里确实有 `blackpig_scope`」缓存（只缓存**肯定**的结果）。 */
 const scopeToolVisible = new WeakSet()
 
-/** 「这个 agent 的工具面里没有 `blackpig_scope`」已经 warn 过的集合（只 warn 一次）。 */
+/** 「这个 agent 的工具面缺 `blackpig_scope` / 读不到」已经 warn 过的集合（每个 agent 只 warn 一次）。 */
 const scopeToolMissingWarned = new WeakSet()
+
+/**
+ * 工具面告警：同一个 agent 只响一次（缺工具与读不到共用这张表，避免两条消息交替刷屏）。
+ *
+ * @param agent - 目标 agent（WeakSet 的键）。
+ * @param warn - 日志通道。
+ * @param message - 要打出去的完整消息。
+ */
+function warnToolSurfaceOnce(agent, warn, message) {
+  if (scopeToolMissingWarned.has(agent)) return
+  scopeToolMissingWarned.add(agent)
+  try {
+    warn(message)
+  } catch {
+    // 日志不可用不影响放行。
+  }
+}
 
 /**
  * 自保：一个 agent 的工具面里是否**真的看得到** `blackpig_scope`。
@@ -2001,8 +2126,11 @@ const scopeToolMissingWarned = new WeakSet()
  * 就等于判它的所有写类调用死刑 —— 那比「少一道闸」严重得多。所以：
  *   · 看得到（`true`）⇒ 缓存并加闸；
  *   · 确认看不到（`false`）⇒ 放行 + 每个 agent 只 warn 一次；
- *   · 读不到工具面（`undefined`）⇒ 放行（读不到 schemas 的宿主不该等于「没有闸」，但更
- *     不该等于「所有写入被拒」）。
+ *   · 读不到工具面（`undefined`）⇒ **放行**（跳过闸门）+ 每个 agent 只 warn 一次。
+ *
+ * 后两条都是放行，与本文档第一段的取向一致：读不到 ≠ 没有闸，但更 ≠ 所有写入被拒。
+ * 两个方向的代价不对称 —— 少一道闸只损失并发保护，加错一道闸会把一个**可能根本没有这把
+ * 工具**的 agent 的每一次写都拒掉。判不出来时站在放行这一侧。
  *
  * @returns 是否可以对这个 agent 加闸。
  */
@@ -2016,22 +2144,27 @@ function scopeToolReachable(agent, warn = () => {}) {
       return true
     }
     if (has === false) {
-      if (!scopeToolMissingWarned.has(agent)) {
-        scopeToolMissingWarned.add(agent)
-        try {
-          warn(
-            `"${SCOPE_TOOL_NAME}" is not on this session's tool surface, so the declaration gate is skipped for it ` +
-              '(requiring a declaration nobody can make would block every write). Check why the tool is withheld.',
-          )
-        } catch {
-          // 日志不可用不影响放行。
-        }
-      }
+      warnToolSurfaceOnce(
+        agent,
+        warn,
+        `"${SCOPE_TOOL_NAME}" is not on this session's tool surface, so the declaration gate is skipped for it ` +
+          '(requiring a declaration nobody can make would block every write). Check why the tool is withheld.',
+      )
       return false
     }
-    return true
+    // has === undefined：判不出来 ⇒ **跳过闸门**（不是加闸），并且绝不静默 —— 打一条 warn。
+    warnToolSurfaceOnce(
+      agent,
+      warn,
+      `could not read this session's tool surface (none of the host's tool-surface reads — schemas, visible, ` +
+        `getAll, names — answered with a usable name list), so the declaration gate is SKIPPED for it. ` +
+        `Skipping is deliberate: gating on a surface we cannot read would block every write of an agent ` +
+        `that may not even have "${SCOPE_TOOL_NAME}".`,
+    )
+    return false
   } catch {
-    return true
+    // 连判据都抛 ⇒ 同样按「判不出来」处理：跳过闸门（不在异常路径上加闸）。
+    return false
   }
 }
 
@@ -2090,7 +2223,9 @@ function computeTreeVerdict(ctx, agent, self) {
   if (typeof composed === 'string' && composed !== '') {
     return composed === BLACKPIG_PRESET_ID ? 'yes' : 'no'
   }
-  // ③ 工具面标记（前两条都读不到时才用，且只信「有」）。
+  // ③ 工具面标记（前两条都读不到时才用，且只信「有」）。{@link toolSurfaceHas} 是三态的：
+  //    严格 `=== true` 才落到 'yes'；`false` 与 `undefined`（rc.2 上读不到面）都不改变答案，
+  //    照旧返回 'unknown' —— 不让「读不到」被当成「是黑猪树」。
   if (toolSurfaceHas(root, BLACKPIG_MARK_TOOL) === true) return 'yes'
   return 'unknown'
 }
@@ -2483,18 +2618,31 @@ function takeScopeDeclaration(bag, sessionId, ttlMs) {
 /**
  * 一条 claim 是否可以回收。
  *
- * 判据顺序（与已删除的旧 shell 锁同一套判据，只是对象从「树」换成「目录」）：
- *   ① **心跳在跳 ⇒ 不抢**：`age > ttl && !heartbeating` 才允许超时回收。心跳说明
- *      持有者的命令还在跑（长构建、长安装），时间过去多久都不该被抢。
- *   ② 持有者已死（`livenessOf === 'dead'`）。
- *   ③ 持有者回合已结束（idle / finished / ended / disposed）。
+ * 判据顺序（2026-12-15 修：心跳从「第一道否决」降级为「最后才参考的正面证据」）：
+ *   ① **回合已结束**（idle / finished / ended / disposed）⇒ 可回收。持有者的命令一定跑完
+ *      了，这是全表最强的证据。
+ *   ② **持有者已死**（`livenessOf === 'dead'`）⇒ 可回收。
+ *   ③ **超过 TTL**（`age > ttl`）⇒ 可回收（最后一道逃生口）。
+ *   ④ ①②③ 都判不出来时**才**看心跳：`heartbeating === true` 只用来证明「还在跑」
+ *      （长构建、长安装），不回收；没有心跳同样不回收（没有任何证据说明可以回收）。
+ *
+ * 为什么必须这个顺序：`post-execute` 可能**没送达**（调用被中断 / 异常路径），于是
+ * `stopScopeHeartbeat` 没跑，定时器每个周期把 `at` 刷成 now 并把 `heartbeating` 置 true。
+ * 只要心跳能一票否决，TTL、判活、回合结束这三条逃生口就全部失效 —— 该目录对同树其它
+ * worker 变成永久占用，只能等 `agent/disposed` 或卸载。心跳是「持有者自报还在跑」，
+ * 回合结束 / 持有者已死是宿主给的硬证据，硬证据优先。
+ *
+ * 副作用（有意保留）：定时器还活着时 `at` 每个周期被刷新，第 ③ 条自然打不着 —— 这正是
+ * 「长构建不该被抢」要的效果；③ 只在**刷新停了**（定时器死了 / 没起来）时才兜底。
  */
 function reapableScopeClaim(ctx, claim, now, ttlMs) {
-  if (claim?.heartbeating === true) return false
+  if (agentTurnStateOf(ctx, claim?.ownerSessionId) === 'ended') return true
+  if (livenessOf(ctx, claim?.ownerSessionId) === 'dead') return true
   const age = now - (Number.isFinite(claim?.at) ? claim.at : now)
   if (age > ttlMs) return true
-  if (livenessOf(ctx, claim.ownerSessionId) === 'dead') return true
-  if (agentTurnStateOf(ctx, claim.ownerSessionId) === 'ended') return true
+  // ④ 只剩心跳这一条正面证据：还在跳 ⇒ 视为长任务，不回收。
+  if (claim?.heartbeating === true) return false
+  // 心跳还没跳过（命令刚起）同样不回收 —— 此刻抢走等于抢短命令。
   return false
 }
 
@@ -2609,7 +2757,10 @@ function acquireScopeDirs(ctx, bag, exec, self, decl, ttlMs, warn = () => {}) {
   for (const claimKey of doomed) {
     const claim = bag.scope.get(claimKey)
     bag.scope.delete(claimKey)
-    if (claim !== undefined && claim.heartbeating !== true) {
+    // 2026-12-15：去掉 `heartbeating !== true` 的过滤。漏送 post-execute 的 claim 正好
+    // 是「心跳还在跳」的那种，而它现在会因回合结束 / 持有者已死被回收 —— 这条逃生口
+    // 必须留日志，否则「偷偷抢走别人的锁」是不可见的。
+    if (claim !== undefined) {
       try {
         warn(
           `scope claim escape: released ${claim.dirKey} (owner=${claim.ownerSessionId}) — the owner was dead, ` +

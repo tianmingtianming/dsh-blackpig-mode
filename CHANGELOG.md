@@ -1,6 +1,26 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-01
+## 2026-12-15（版本号仍 1.1.0）：删 guard-v10.mjs 投递层死代码
+
+**版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改 `guard-v10.mjs`（228,364 → 221,620 B）与包内 `verify.ps1`（同步字节表），其它文件一行未动。
+
+- **删除**：`guard-v10.mjs` 里 `system-prompt/assemble` 的投递层裁剪监听（原 `:3876-3992`，含 `decision.tools ?? assembly?.tools` 取数、`filter`、下限保护与日志/warn）。宿主 0.3.0 起该瀑布入参 `PromptPresentation` 只有 `{sections, contexts, variables}`、不携带 `tools`，且宿主在瀑布之后用自己算出的局部 `tools` 覆盖返回值 ⇒ 该监听每次都在「工具数组不存在就原样返回」处退出，裁剪一次都不会执行，属确认失效的死代码。
+- **保留**：工具面裁剪仍由 `restrict()`（视图层，工具面变化时重装 deny）与 `guard()`（执行层，逐次拒绝）两层负责，行为未变；视图层 deny、执行层 guard、`isCoordinatorTool` 判据一字未动。
+- **注释**：原成段「不许删 / 三道防线」注释改为一句话说明该层已删除，避免后人误以为投递层仍在生效。
+- **verify.ps1**：字节表 `guard-v10.mjs` 期望值改为 2026-12-15 实测 221,620；无断言锚定被删字符串，未放宽任何断言。
+
+**同日第二轮（离线 10/10 验通后同步进生产）：rc.2 兼容修复 + 目录锁复活顺序 + `setRoot` 根注册表。** 版本号仍 1.1.0，不新建 tag；本轮回写 10 个文件：`guard-v10.mjs`（221,620 → 227,274 B）、`blackpig-file-guard.mjs`（164,093 → 173,010 B）、`blackpig-task-list.mjs`（66,032 → 71,189 B）、`blackpig-roster.mjs`（220,936 → 224,625 B）、`blackpig-coverage-gate.mjs`（11,412 → 16,281 B）、`blackpig-ctx-reminder.mjs`（20,208 → 24,452 B）、包内 `cordis.patch.yml`（52,178 → 52,269 B）、`README.md`（98,599 → 98,658 B）、`verify.ps1`（104,666 → 104,754 B）、`dsh-bp-worker-restrict\index.mjs`（6,991 → 9,703 B）。同步方式为逐文件 `Copy-Item` 覆盖（离线副本为准），10 个文件 sha256 与离线逐位相同；`verify.ps1` 保持 `EF BB BF` + LF。
+
+- **修 `toolSurfaceHas()` / `tools.resolve()` / `agentTeams.tryMembership()` 的 rc.2 失效**：宿主 rc.2 删掉了 `tools.schemas` / `tools.resolve` / `tryMembership`，这三处按旧形状取数全部落空（工具面判据恒假、成员关系恒空），改走 rc.2 现存入口后恢复。
+- **修 `workingDirectory.ensure()` 空参签名错配**：rc.2 该方法是 `(agent, signal?)`，旧调用空参调用导致解析失败；按新签名传参后恢复。
+- **修目录锁复活判定顺序**：心跳原先排在「回合已结束 / 持有者已死」之前判定，会让已死的持有者因心跳残留而被判成活着、锁不回收；改为先判终态再看心跳，心跳不再否决「回合已结束 / 持有者已死」。另修 `dirKeyOf` 对 `.` / `..` 的字面归一，避免同一目录因写法不同被判成不冲突。
+- **修三条误报**：① 派活登记失败时不再旁路（原先登记失败会静默继续，导致后续判据拿到空登记）；② `[STALE-OPEN]` 加去重与次数上限，不会对同一条目重复刷；③ 有 worker 真在跑时不再提醒。
+- **删 `teamMembershipOf` 死代码 + 清过期注释**：该函数已无调用方，连同指向它的过期注释一并删除。
+- **删 `guard-v10.mjs` 投递层死代码**：rc.2 起 `system-prompt/assemble` 不再携带 `tools`，该层每次都在「工具不存在就原样返回」处退出，属确认失效的死代码。
+- **新增 `setRoot` 透传 + 过滤根注册表**：worker 白名单 13 项、协调者白名单按 `DEFAULT_KEEP`，`cua_run_code` 从两边工具面彻底消失，且为 fail-open（根注册表没命中时放行，不会把工具面误删空）。
+- **人格第 1 段两处处方冲突已分清时点**：同一段里两条互相矛盾的处方各标注生效时点，不再互相打架。
+
 ## 2026-12-14（版本号仍 1.1.0）：shell 锁在长命令运行期间心跳续期，TTL 逃生口不再抢走活命令的锁
 
 **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改 `blackpig-file-guard.mjs`（111,990 → 119,275 B）与包内 `verify.ps1`（96,720 → 98,557 B，字节表同步为新值并加 4 条防回退断言），`package.json` / `cordis.patch.yml` / `blackpig-roster.mjs` 一行未动。

@@ -61,6 +61,7 @@ import { absolutePath, readWorklogOf as readWorklogRecord, recordCtxPct, WORKLOG
 // 这里只 import 纯函数，不调用 task-list 的 `apply()`（工具仍在 preset 层注册）。
 import {
   inheritableQuestionOf,
+  noteDispatchWithoutLedger,
   questionIdsOf,
   questionItemOf,
   registerQuestionWorker,
@@ -214,27 +215,64 @@ function warnOnceFactory(ctx) {
 /**
  * 当前工作目录 —— 技能枚举必须带 cwd，否则会漏掉项目级技能。
  *
+ * ⚠️ 宿主 0.3.0-rc.2 的 `workingDirectory.ensure(agent, signal?)` **必须带 agent**
+ * （`dsh-working-directory/src/index.ts` 的 `ensure()` 第一句就读 `agent.session`）。
+ * 空参调用必抛 `TypeError`，被下面的 catch 吞掉 ⇒ 退回 `process.cwd()`（**插件宿主**的 cwd），
+ * 多工作区 / 多会话下**静默漏掉项目级技能**。所以调用方必须把 `exec.agent` 传进来；
+ * 真拿不到 agent 时**明确 warn** 再退回 process.cwd()。
+ *
  * @param ctx - 插件上下文。
+ * @param agent - 调用方 agent（`blackpig_query` 的 `exec.agent`）。
+ * @param signal - 可选 AbortSignal，透传给 `ensure()`。
  * @returns 非空字符串 cwd（取不到时退回 process.cwd()）。
  */
-async function currentCwd(ctx) {
+async function currentCwd(ctx, agent, signal) {
+  let wd
   try {
-    const wd = typeof ctx?.get === 'function' ? ctx.get('workingDirectory') : undefined
-    if (wd !== undefined && wd !== null && typeof wd.ensure === 'function') {
-      const current = await wd.ensure()
-      if (typeof current === 'string' && current.trim() !== '') return current
-      if (current !== null && typeof current === 'object' && typeof current.cwd === 'string' && current.cwd.trim() !== '') {
-        return current.cwd
+    wd = typeof ctx?.get === 'function' ? ctx.get('workingDirectory') : undefined
+  } catch {
+    wd = undefined
+  }
+  if (wd !== undefined && wd !== null && typeof wd.ensure === 'function') {
+    if (agent === undefined || agent === null) {
+      warnCwdFallback(ctx, 'the calling agent is unavailable, so workingDirectory.ensure(agent) was not called')
+    } else {
+      try {
+        const current = await wd.ensure(agent, signal)
+        if (typeof current === 'string' && current.trim() !== '') return current
+        if (current !== null && typeof current === 'object' && typeof current.cwd === 'string' && current.cwd.trim() !== '') {
+          return current.cwd
+        }
+        warnCwdFallback(ctx, 'workingDirectory.ensure(agent) returned no usable directory')
+      } catch (error) {
+        warnCwdFallback(ctx, 'workingDirectory.ensure(agent) threw: ' + (error instanceof Error ? error.message : String(error)))
       }
     }
-  } catch {
-    // 服务缺失 / 抛错 → 退回 process.cwd()。
+  } else {
+    warnCwdFallback(ctx, 'the workingDirectory service is unavailable')
   }
   try {
     return process.cwd()
   } catch {
     return '.'
   }
+}
+
+/** 进程内已 warn 过的 cwd 兜底原因（同一条每个进程只打一次）。 */
+const cwdFallbackWarned = new Set()
+
+/**
+ * cwd 退回 `process.cwd()` 时必须留一行日志 —— 静默退回会让「技能表少了项目级条目」查不出来。
+ *
+ * @param ctx - 插件上下文。
+ * @param reason - 退回原因（英文，进日志）。
+ */
+function warnCwdFallback(ctx, reason) {
+  if (cwdFallbackWarned.has(reason)) return
+  cwdFallbackWarned.add(reason)
+  const line = `blackpig-roster: ${reason}; skills will be enumerated from process.cwd() instead of the session directory`
+  try { ctx?.logger?.warn?.(line) } catch { /* ignore */ }
+  try { console.warn(line) } catch { /* ignore */ }
 }
 
 /**
@@ -605,7 +643,9 @@ async function collectLive(ctx, selfId, options = {}) {
   if (typeof presets?.acquireScope !== 'function' || typeof tools?.visible !== 'function') return null
 
   const skills = get('skills')
-  const cwd = await currentCwd(ctx)
+  // B1（2026-12-15）：`ensure(agent, signal?)` 必须带调用方 agent —— 空参在 rc.2 上必抛
+  // TypeError，退回 process.cwd()（插件宿主）后 skills.list 会漏掉项目级技能。
+  const cwd = await currentCwd(ctx, parent, options.signal)
   let rows
   try {
     rows = await presets.list()
@@ -3849,17 +3889,42 @@ export function apply(ctx, config) {
       // 位置在拿到 childSessionId 之后：派失败 / 没拿到 id 时，问题条目不该留下
       // 一个永远 running 的幽灵 worker（那会让 answered 被永久硬闸住）。
       // `questionId === ''` = 非 root 没继承到父问题：允许派活，只是不登记。
-      // 登记失败不回滚派活（worker 已经在跑），只 warn —— 但回执里不会出现 [PENDING] 行。
+      // 登记失败不回滚派活（worker 已经在跑）：走 `lastDispatch` 旁路留痕，回执里仍不会出现 [PENDING] 行。
       let questionPendingLine = ''
       if (questionId !== '') {
+        let registerFailed = ''
         try {
           const registered = registerQuestionWorker(questionOwnerSessionId, questionId, childSessionId, { deadlineMs: args?.deadlineMs })
           if (registered.ok === true) questionPendingLine = registered.line
-          else warn(`registering the dispatched worker against question ${questionId} failed: ${registered.reason}`)
+          else registerFailed = String(registered.reason ?? 'unknown')
         } catch (error) {
+          registerFailed = 'threw'
           warn(
             'registering the dispatched worker against the question threw; the dispatch itself succeeded. ' +
               'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        }
+        // M1（2026-12-15）：登记失败 ≠ 没派活。台账写不进去时走**旁路**把 childSessionId
+        // 记到条目上（`item.lastDispatch`），否则 `workers`/`worker`/`childSessionId` 三处
+        // 都没有留痕 ⇒ `itemHasWorker()` 永假 ⇒ 3 轮后被误报 [STALE-OPEN]，标 answered
+        // 还会被 `answered-without-dispatch` 误拒（理由「你没派过活」）。
+        // 这里**绝不阻断派活**（worker 已经在跑，回滚也救不回来），旁路失败同样只 warn。
+        if (registerFailed !== '') {
+          let bypassed = false
+          try {
+            const noted = noteDispatchWithoutLedger(questionOwnerSessionId, questionId, childSessionId, { reason: registerFailed })
+            bypassed = noted.ok === true
+          } catch (error) {
+            warn(
+              'recording the failed-registration dispatch on the entry threw; the dispatch itself succeeded. ' +
+                'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+            )
+          }
+          warn(
+            `registering the dispatched worker against question ${questionId} failed (${registerFailed}); the dispatch itself succeeded. ` +
+              (bypassed
+                ? 'the childSessionId is recorded on the entry via lastDispatch, so it still counts as dispatched.'
+                : 'the fallback record on the entry could not be written, so [STALE-OPEN] may fire for it.'),
           )
         }
       }

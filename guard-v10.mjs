@@ -52,7 +52,7 @@
  * ── 时机在组装瀑布之外 ──────────────────────────────────────────────────────
  *
  * `SystemPrompt.assemble()` 先收集工具提供方、渲染 section，**然后**才跑
- * `system-prompt/assemble` 瀑布。在瀑布内部装限制改变不了它服务的那次请求。
+ * 系统提示组装瀑布。在瀑布内部装限制改变不了它服务的那次请求。
  * 所以只在两个安全窗口装：`agent/created`（首次组装之前）与 `tools/post-execute`。
  *
  * ── 失败取向：放行而不是拦死，但要响亮 ──────────────────────────────────────
@@ -428,6 +428,19 @@ const DEFAULT_KEEP = [
   //
   // ⚠️ 这 17 个名字**不在下面**：需要时由部署自己加进 `config.keep`。
 ]
+
+/**
+ * `setRoot()` 过滤 registry 的白名单 = 上面 `DEFAULT_KEEP` 的 24 项。
+ *
+ * 刻意**不另抄一份**：抄一份就会与 `DEFAULT_KEEP` 漂移，而两处判据不一致
+ * 是本文件反复强调过的故障形态（可见面 24 项、执行层却按另一张表放行）。
+ * 用同一份数组，改 `DEFAULT_KEEP` 时 root 白名单自动跟着变。
+ *
+ * 与 `keep`（DEFAULT_KEEP + `config.keep` 追加项）的区别：root 白名单只认
+ * 通用 24 项，部署追加的第三方工具**不会**被 root 放行 —— 这是本改动的既定口径
+ * （见任务书「白名单 = DEFAULT_KEEP 那 24 项，别自己增减」）。
+ */
+const ROOT_KEEP = new Set(DEFAULT_KEEP)
 
 /**
  * 绝不执行、也绝不放行的那批工具名 —— 见上方 `DEFAULT_KEEP` 的反向清单。
@@ -1319,17 +1332,18 @@ function isDelegatedChild(agent) {
 }
 
 /**
- * 读一个 agent 的 **Team 成员身份**（权威判据，非抛错版）。
+ * 历史记录（2026-12-15）：这里原来定义 `teamMembershipOf(ctx, agent)`，用于旧的「投递层
+ * 裁剪」监听。宿主 0.3.0 起 system prompt 组装瀑布不再携带 tools，该层已整层删除，
+ * 本函数全包 0 调用，已随这一轮删除。下面保留它当年记下的 `tryMembership` 误判坑
+ * （事实，不许丢），后人若再用 Team 成员身份判大脑，先看这一段。
  *
- * 为什么用它、而不是继续看 preset 归属（2026-11-02 改）：
+ * 以前第一版投递层用「`isDelegatedChild` 且继承黑猪 preset」来认队友，依赖宿主
+ * `spawnTeammate()` 不传 `agentPreset` 的隐含前提；宿主一旦允许「派出指定 preset
+ * 的队友」，队友就会带着 团队派活工具 溜过去。这个理由也是当年引入 tryMembership
+ * 判据的背景。
  *
- *   第一版投递层用的是「`isDelegatedChild` 且继承黑猪 preset」来认队友。那个判据
- *   当前恰好正确，但依赖宿主的隐含前提（`spawnTeammate()` 不传 `agentPreset`，
- *   所以队友必然继承父 preset）。宿主一旦允许「派出指定 preset 的队友」，那个队友
- *   就会带着 `团队派活工具` 溜过去。
- *
- *   `agentTeams.tryMembership(agent)` 是宿主的**公开方法**（不抛错版，非队员返回
- *   `undefined`），返回 `{ root, id, role: 'lead' | 'teammate', name }`。
+ * `agentTeams.tryMembership(agent)` 是宿主的**公开方法**（不抛错版，非队员返回
+ * `undefined`），返回 `{ root, id, role: 'lead' | 'teammate', name }`。
  *
  * ⚠️⚠️ **必须自己再判一次「是不是真的 leader」**（2026-11-02 审计 R2 抓到的 P1）。
  *
@@ -1353,88 +1367,28 @@ function isDelegatedChild(agent) {
  * 它会拿到 `role: 'lead'`。宿主自己在 `spawnAdmitted` 里判 `role !== 'lead'` 时
  * 也会被这个误判坑到（那是宿主的问题），但**我们不能跟着错**。
  *
- * 实测后果（复现过）：一个**黑猪 preset 的子代理**（队友用 `blackpig_subagent_preset` 派出的）
- * 若被误判成 lead，`guard` 的投递层会把它当大脑收窄 —— pwsh / write / subagent
+ * 实测后果（复现过）：一个**黑猪 preset 的子代理**（队友用 `blackpig_subagent_preset`
+ * 派出的）若被误判成 lead，`guard` 的投递层会把它当大脑收窄 —— pwsh / write / subagent
  * 全被摘掉，代理直接干不了活，而且**它不能再派代理**（少了 subagent）。
  * 从 24 个工具掉到 16 个。
  *
- * 所以这里的判据是：**只有「role 是 lead 且确实是 root session（没有 parentSession）」
- * 才认作大脑**；其余情况（role 是 teammate，或 role 是 lead 但有 parentSession
- * —— 即上表的误判路径）都当作「不是大脑」处理。
+ * 所以当时这里的判据是：**只有「role 是 lead 且确实是 root session（没有 parentSession）」
+ * 才认作大脑**；其余情况（role 是 teammate，或 role 是 lead 但有 parentSession）
+ * 都当作「不是大脑」处理。
  *
  * 这个判据更根本：**大脑的定义是「本会话的根」**，而 `parentSession` 是宿主自己写在
  * session header 里的、不可伪造的父子关系。用它比用 `role` 字符串稳。
+ *
+ * 另有 fork / 种子会话的例外：`isSeeded === true` 且不是 subagent（无 origin）、
+ * 无委派深度时，`parentSession` 只是历史来源，它是新的一条根，必须先排除、不能
+ * 丢进 `tryMembership`；真队友即使 `context: "fork"` 也带 `origin: 'subagent'` 且
+ * `delegationDepth >= 1`，不能被这条早退误伤。
  *
  * 失败取向：**取不到服务就返回 `undefined`（当作「不是大脑、也不是队友」，走代理分支）**。
  * 这样最坏结果是「队友的 团队派活工具 没被摘掉」—— 回到改动前的状态，宿主仍会在
  * 调用时拒绝它。反过来（取不到就当大脑）会误收窄代理，那是不可接受的方向
  * （代理失去干活能力，且没有任何报错）。
- *
- * @param ctx - 插件上下文（沿父链上溯取服务）。
- * @param agent - 待判定的 agent。
- * @returns `{ role: 'lead', ... }`（真大脑）/ `{ role: 'teammate', ... }` / undefined。
  */
-function teamMembershipOf(ctx, agent) {
-  if (agent === undefined || agent === null) return undefined
-
-  const header = agent?.session?.header
-  const hasParent =
-    header !== undefined &&
-    header !== null &&
-    typeof header.parentSession === 'string' &&
-    header.parentSession !== ''
-
-  // ⚠️ 先按「有没有父会话」这条硬事实拦一道：有父会话的**通常是**子会话。
-  // **例外是 fork / 种子会话**：它的 parentSession 只是历史来源，它是新的一条根
-  // （见本文件 isDelegatedChild 里的 isSeeded 排除）。必须先把它排除，否则会被当成
-  // 子会话丢进 tryMembership，误判成 teammate/lead。
-  // 排除条件收窄为「种子会话 + 不是 subagent（无 origin）+ 无委派深度」：
-  // 真队友即使 context:"fork"（isSeeded=true）也带 origin:'subagent' 且 delegationDepth>=1，
-  // 不能被这条早退误伤（否则它会丢掉 团队派活工具 的摘除）。
-  if (header?.isSeeded === true && header?.origin !== 'subagent' &&
-      !(typeof header?.delegationDepth === 'number' && header.delegationDepth > 0)) {
-    return undefined
-  }
-  // 这样即使 agentTeams 服务整个不可用、或者宿主把 role 判错，也不会把子会话
-  // 当大脑收窄。这是比 role 字符串更根本的一层。
-  if (hasParent) {
-    // 有父会话 = 通常是子会话（队友要摘 团队派活工具，代理不动）；fork/种子会话已在上面早退。
-    // 队友判定仍需要宿主的数据（谁是 team member 只有 Team journal 知道）。
-    let teams
-    try {
-      teams = ctx.get('agentTeams')
-    } catch {
-      return undefined
-    }
-    if (teams === undefined || teams === null || typeof teams.tryMembership !== 'function') return undefined
-    try {
-      const m = teams.tryMembership(agent)
-      if (m === null || typeof m !== 'object') return undefined
-      // 只接受 teammate：宿主的 lead 分支对子会话来说必然是误判（见上方注释）。
-      if (m.role !== 'teammate') return undefined
-      return m
-    } catch {
-      return undefined
-    }
-  }
-
-  // 到这里：没有父会话 = root session。它可能是大脑，也可能根本不是 Team 用户。
-  let teams
-  try {
-    teams = ctx.get('agentTeams')
-  } catch {
-    return undefined
-  }
-  if (teams === undefined || teams === null || typeof teams.tryMembership !== 'function') return undefined
-  try {
-    const m = teams.tryMembership(agent)
-    if (m === undefined || m === null || typeof m !== 'object') return undefined
-    if (m.role !== 'lead') return undefined
-    return m
-  } catch {
-    return undefined
-  }
-}
 
 /**
  * 读一个 agent scope 当前**可见**的工具名（滤掉 `run_code`：PTC 保留传输名）。
@@ -2168,16 +2122,16 @@ export function apply(ctx, config) {
   /**
    * **唯一**的「这个工具对大脑是否可见/可执行」判据。
    *
-   * ⚠️⚠️ 三个地方必须用同一个函数，不能各写一份：
+   * ⚠️⚠️ 两个地方必须用同一个函数，不能各写一份：
    *   ① `deny` 计算（restrict 隐藏哪几个）
    *   ② 执行层 guard（拒绝哪几个）
-   *   ③ 投递层裁剪（从 assembly.tools 里摘哪几个）
    *
-   * 原来 ② 和 ③ 只查 `keep`，而 ① 还查 `extraDeny` —— 于是配置里一旦写了
-   * `extraDeny: ['read']`，restrict 会隐藏 read、guard 会拒绝 read，但**投递层仍把
-   * read 的 schema 发给模型**（模型看得到、调了才被拒）。三处判据漂移是这类
-   * 「看起来装了、实际有缝」问题的根源。
-   * （独立代码审计 2026-10-30 指出，已核实三处确实不一致。）
+   * 原来 ② 只查 `keep`，而 ① 还查 `extraDeny` —— 于是配置里一旦写了
+   * `extraDeny: ['read']`，restrict 会隐藏 read、guard 会放行 read（它不查
+   * `extraDeny`）。已删除的投递层当时也不看 `extraDeny`，仍把 read 的 schema
+   * 发给模型（模型看得到、调了才被拒）。判据漂移是这类「看起来装了、实际有缝」
+   * 问题的根源。（独立代码审计 2026-10-30 指出，已核实当时三处判据不一致；
+   * 投递层裁剪已于 2026-12-15 整层删除，现在只由 restrict 与 guard 两层负责。）
    *
    * @param name - 工具名。
    * @param agent - 发起这次询问的 agent（**团队三件套**随它的团队开关显隐，必须传；
@@ -2191,7 +2145,7 @@ export function apply(ctx, config) {
     // 批次 2（改动 1）：`send_message` / `list_agents` / `interrupt_agent` 是**全局层**注册的
     // 团队控制工具（`dsh-tool-subagent-control` 的 apply() 无条件注册、且不看团队开关），
     // 所以 restrict 摘得掉 ⇒ 这里再加一道「团队关就判 false」：它们会进 deny、进 withheld、
-    // 被执行层拒、并投递层摘掉。`team_task_*` **不在**这个集合里 —— 它们注册在 agent
+    // 被执行层拒。`team_task_*` **不在**这个集合里 —— 它们注册在 agent
     // 自己的 scope 层，restrict 摘不掉、也不能写进 deny（会抛 unknown）。
     if (TEAM_CONTROL_TOOLS.has(name) && teamOn.get(agent) !== true) return false
     return true
@@ -2303,6 +2257,31 @@ export function apply(ctx, config) {
   const live = new WeakMap()
   /** 正在收窄的 agent：sessionId -> agent（切换广播只带 id）。 */
   const tracked = new Map()
+
+  /**
+   * 过滤 root 的在线状态：agent -> { root }。
+   *
+   * `root` 三态：`undefined` = 尚未尝试；`null` = 失败或不需要（fail-open，
+   * 宿主默认 registry 原样保留）；函数 = 已装上（`setRoot()` 的 disposer）。
+   * 每个 agent 只尝试一次 —— 失败不重试，避免每次事件都刷同一条 warn。
+   */
+  const rootState = new WeakMap()
+
+  /** 卸掉过滤 root（会话被销毁 / 切走其它 preset 时不能把 24 项留给别人）。 */
+  const releaseRoot = (agent) => {
+    const state = rootState.get(agent)
+    if (state === undefined) return
+    rootState.delete(agent)
+    if (typeof state.root !== 'function') return
+    try {
+      state.root()
+    } catch (error) {
+      warn(
+        `releasing the filtered tool root failed: ${error instanceof Error ? error.message : String(error)}`,
+        agentScopeKeyOf(agent),
+      )
+    }
+  }
 
   /**
    * 该大脑**这一刻**有没有团队协作工具：agent -> boolean。
@@ -2533,6 +2512,7 @@ export function apply(ctx, config) {
     // 队友 / 代理走原路：他们必须有完整工具集来干活。
     if (isDelegatedChild(agent)) {
       release(agent)
+      releaseRoot(agent)
       return
     }
 
@@ -2545,6 +2525,7 @@ export function apply(ctx, config) {
     const owner = ownerPresetId(ctx, agent, warn)
     if (owner !== undefined && owner !== presetId) {
       const lifted = release(agent)
+      releaseRoot(agent)
       if (lifted) {
         logInfo(
           `blackpig-guard: released the restriction for a session of another mode (${owner}); its tool roster is left untouched`,
@@ -2635,7 +2616,7 @@ export function apply(ctx, config) {
           // 就是唯一的自我发现点）。
           //
           // 现在：写 teamOn **只允许**发生在重算路径（下面主路径的 `teamOn.set`）。快路径
-          // 只**比较**团队判据 —— 没变才跳过；变了就继续往下走，把 deny / guard / 投递层
+          // 只**比较**团队判据 —— 没变才跳过；变了就继续往下走，把 deny / guard
           // 一起重装。接受口径：**切开关后，下一次工具调用之前工具面必须是新的**。
           const nextTeamOn = teamEnabledOf(agent, new Set(nowVisible))
           const prevTeamOn = teamOn.get(agent) === true
@@ -3034,9 +3015,9 @@ export function apply(ctx, config) {
           }
           // 白名单兜底：即使 restrict 完全失效，这一层仍然拦住所有不该有的工具。
           //
-          // ⚠️ 判据走 `isCoordinatorTool`，与 `deny` 计算、投递层裁剪**同源**。
+          // ⚠️ 判据走 `isCoordinatorTool`，与 `deny` 计算**同源**。
           // 原来这里只查 keep、不查 extraDeny，于是 `extraDeny: ['read']` 时
-          // guard 会放行 read（restrict 隐藏了它，但 guard 不认），三处判据漂移。
+          // guard 会放行 read（restrict 隐藏了它，但 guard 不认），两处判据漂移。
           if (!isCoordinatorTool(toolName, agent)) {
             return (
               `blackpig mode: "${toolName}" is not on the coordinator's tool surface ` +
@@ -3549,7 +3530,7 @@ export function apply(ctx, config) {
 
   // ── 「守卫未完全生效」的 runtime-context snapshot：安装 / 回收 / 启动回填 ──
   //
-  // 改造点（2026-12-03）：旧实现挂在 `system-prompt/assemble` 的 `decision.contexts` 上，
+  // 改造点（2026-12-03）：旧实现挂在系统提示组装瀑布的 `decision.contexts` 上，
   // 而宿主抑制态下只保留**通过 `systemPrompt.context()` 注册**（按 `contextByName` 查名）
   // 的 required 项 —— 我们那条不在表里，抑制时会被整条过滤掉（本文件 P0-3 注释已写明）。
   // 而且它是一次性注入 + `guardNoticeShown` WeakSet 记账：注进去就永久留着，
@@ -3618,6 +3599,138 @@ export function apply(ctx, config) {
     // effect 不可用时不清（进程退出即消失，且 agent/disposed 仍会逐个回收）。
   }
 
+  /**
+   * 过滤 root：把协调者的工具面收窄到 `ROOT_KEEP`（= `DEFAULT_KEEP` 24 项）。
+   *
+   * 为什么需要它（2026-12-15 实测前提）：`restrict()` 对注册在 agent **自层**的
+   * 工具无效，所以 `cua_run_code` 一旦由桌面层在 `agent/created` 之后注册，就
+   * 既不在 deny、也进不了 withheld，模型照样看得到。`setRoot()` 换掉的是
+   * 「这个 scope 有哪些工具」的那一层，且宿主把 registrations 以**活视图**
+   * 交给 root（`include(this.registrations)`），所以 setRoot **之后**才注册的
+   * 工具也会在每次查询时被这里按白名单丢掉；被丢掉的名字调 `tools.execute`
+   * 会得到 `UNKNOWN_TOOL`。
+   *
+   * 必须是「透传 + 过滤」而不是快照：`include()` 只存来源，每次 `get` /
+   * `getAll` 现读来源，后注册的工具因此仍会被收集、再被过滤。
+   *
+   * 手写而不继承宿主 `NativeToolRegistry`：宿主对 root 只调用
+   * `include` / `get` / `getAll`（`register` 只在本层注册时用），不 import
+   * 也能跑；同时避免给这个已经很大的同步模块加一条顶层 await。
+   */
+  const createFilteredRoot = () => {
+    const own = new Map()
+    const sources = []
+    const visible = (scope) => {
+      const found = new Map()
+      for (const tool of own.values()) {
+        if (ROOT_KEEP.has(tool.name)) found.set(tool.name, tool)
+      }
+      for (const source of sources) {
+        let listed
+        try {
+          listed = source.getAll(scope)
+        } catch {
+          // 来源读不到时不能把整个工具面清空：跳过这一源，其余照常过滤。
+          continue
+        }
+        for (const tool of listed) {
+          if (ROOT_KEEP.has(tool.name) && !found.has(tool.name)) found.set(tool.name, tool)
+        }
+      }
+      return found
+    }
+    return {
+      register(tool) {
+        own.set(tool.name, tool)
+        return () => {
+          if (own.get(tool.name) === tool) own.delete(tool.name)
+        }
+      },
+      include(source) {
+        sources.push(source)
+        let live = true
+        return () => {
+          if (!live) return
+          live = false
+          const at = sources.indexOf(source)
+          if (at >= 0) sources.splice(at, 1)
+        }
+      },
+      get(name, scope) {
+        if (!ROOT_KEEP.has(name)) return undefined
+        const mine = own.get(name)
+        if (mine !== undefined) return mine
+        for (let i = sources.length - 1; i >= 0; i -= 1) {
+          const found = sources[i].get(name, scope)
+          if (found !== undefined) return found
+        }
+        return undefined
+      },
+      getAll(scope) {
+        return [...visible(scope).values()]
+      },
+      visible,
+      names(scope) {
+        const names = new Set(visible(scope).keys())
+        return { restrictable: names, known: new Set(names) }
+      },
+    }
+  }
+
+  /**
+   * 给「根会话 / 黑猪协调者」装过滤 root。
+   *
+   * **fail-open 硬红线**：整段 try/catch，任何异常（`setRoot` 抛错、scope 没有
+   * `setRoot`、判定用的 getter 抛错）都只是**不装** —— 宿主默认 registry 原样
+   * 保留，只 warn 一次；绝不允许因为这里失败让大脑失去工具。
+   *
+   * 判定与 `sync()` 同源（不另造判据）：不是被委派子会话，且 preset 活绑定
+   * 命中本 preset（读不出归属时按本 preset 处理，与 guard 的 fail-closed 一致）。
+   *
+   * 幂等：每个 agent 只尝试一次（`rootState`），失败也不重试。
+   */
+  const installCoordinatorRoot = (agent) => {
+    if (agent === undefined || agent === null) return
+    let state = rootState.get(agent)
+    if (state === undefined) {
+      state = { root: undefined }
+      rootState.set(agent, state)
+    }
+    if (state.root !== undefined) return
+
+    try {
+      if (isDelegatedChild(agent)) return
+      const owner = ownerPresetId(ctx, agent, warn)
+      if (owner !== undefined && owner !== presetId) return
+
+      const tools = agent?.ctx?.tools
+      if (tools === undefined || tools === null || typeof tools.setRoot !== 'function') {
+        state.root = null
+        warn(
+          'this coordinator scope exposes no tools.setRoot(); the tool surface stays on the host default (fail-open). ' +
+            `Expected ${ROOT_KEEP.size} names with no cua_run_code.`,
+          agentScopeKeyOf(agent),
+        )
+        return
+      }
+
+      // 与 restrict 一样吞回自己的 tools/change 回声，避免安装窗口里重入 sync。
+      state.root = quietly(() => tools.setRoot(createFilteredRoot()))
+      logInfo(
+        `blackpig-guard: filtered tool root installed for coordinator ${agent?.id ?? '<unknown id>'} — ` +
+          `${ROOT_KEEP.size} names allowed; anything outside the keep-list is not offered to the model.`,
+      )
+    } catch (error) {
+      // Fail-open：不留下半装状态，宿主继续用它自己的 registry。
+      state.root = null
+      warn(
+        `tools.setRoot() threw; the coordinator keeps the host's default tool surface (fail-open): ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+        agentScopeKeyOf(agent),
+      )
+    }
+  }
+
   // ── 主路径：agent 一出现就装，赶在首次 prompt 组装之前 ──
   // payload 是对象，必须从 payload 里取 agent（把第一个参数当 agent 读会静默跳过）。
   //
@@ -3667,6 +3780,20 @@ export function apply(ctx, config) {
           'Contained here on purpose: agent/created is dispatched with ctx.serial(), which has no per-listener ' +
           'try/catch, so letting this escape would also skip every later listener (including legacy persona modules). ' +
           'Underlying error: ' + detail,
+      )
+    }
+    // ⚠️ 过滤 root 必须在 `sync()` **之后**：`sync()` 计算 deny 用的是「未过滤」
+    // 的完整工具面，先换 root 会让后续 deny 从被过滤的 24 项里反推、把 restrict
+    // 层悄悄架空（纵深防御就少一层）。
+    //
+    // 单独一段 try/catch（不复用上面那段）：即使 sync 抛错，root 仍值得尝试 ——
+    // 它只放行白名单，不会让大脑失去工具；而它自己的失败已在内部吞掉并 warn。
+    try {
+      installCoordinatorRoot(payload?.agent)
+    } catch (error) {
+      logError(
+        'blackpig-guard: installing the filtered tool root threw — this coordinator keeps the host default tool surface. ' +
+          'Underlying error: ' + (error instanceof Error ? (error.stack ?? error.message) : String(error)),
       )
     }
   })
@@ -3873,123 +4000,7 @@ export function apply(ctx, config) {
     warn,
   })
 
-  // ── 投递层裁剪：**兜底**，不是主路径（2026-11-03 降级）────────────────
-  //
-  // ⚠️ 宿主文档明文：「Do not listen to `system-prompt/assemble` to add or remove
-  // tools or text」。在这层裁 `assembly.tools` 依赖的是**未文档化行为**：只要下游在
-  // `next()` 之后再加工一次，裁剪就会被静默覆盖且无报错。
-  //
-  // 定位：主路径是 `restrict()`（视图层）+ `guard()`（执行层），这里只是第三道防线。
-  // **不许删** —— restrict 失效时它是最后一道防线，覆盖两个真实的洞：
-  //
-  //   ① **首次装配**：`assemble()` 先收集工具、渲染 section，**然后**才跑本瀑布，
-  //      所以 `agent/created` 里装的 restriction 对**第一次**请求无效。
-  //   ② **本层注册的工具**：`view()` 里 `own.tools` 无条件进 `visible`，restriction
-  //      收不动它们（团队工具相关 7 个名字中的 4 个 team_task_*；另 3 个控制工具名中
-  //      interrupt_agent 本部署不注册），而大脑必然是 `role: 'lead'` → 必装。
-  //
-  // （来源：dsh-agent-studio 的 apply.ts 也是「视图层 + 投递层 + 执行层」三层落实。）
-  // 判据与 guard 的 keep 白名单**同源**，避免两处清单漂移。
-  ctx.on(
-    'system-prompt/assemble',
-    async (assembly, context, next) => {
-      const decision = await next()
-      // ⚠️⚠️ 2026-11-07 修（R10，#7）：next() 之后的整段也必须包 try/catch。
-      // 同文件下方（guard-status 注入）的 assemble 监听早就是这样做的，注释写明
-      // 「注入失败不许打断组装」。这里原来只把 next() 放在外面，之后读 decision.tools
-      // 或 tools 元素上的 getter 一旦抛错，就会 reject 整条 system-prompt/assemble
-      // waterfall，而且零日志。现在：任何异常都原样返回 decision（不裁剪、不改写）
-      // 并记一条 error。正常路径输出逐字节不变。
-      // （try 内的原代码保持原缩进，便于与备份逐行对照。）
-      try {
-      const agent = context?.agent ?? assembly?.agent
-      if (agent === undefined || agent === null) return decision
-
-      // 下游返回 undefined/非对象时**原样交回**，绝不「修补」。
-      //
-      // ⚠️ 独立审计实测：原实现 `return { ...decision, tools: kept }` 会在
-      // decision 为 undefined 时造出 `{ tools }` 这个残废对象，把下游的软故障
-      // 放大成硬崩溃 —— 宿主 `SystemPrompt.assemble()` 紧接着读
-      // `transformed.sections` / `transformed.contexts`，缺字段直接 TypeError。
-      // 我们没有资格替别人擦屁股。
-      if (decision === undefined || decision === null || typeof decision !== 'object') return decision
-
-      // ── 队友 / 代理：默认拿到完整工具面 ──
-      //
-      // 队友的判据用宿主权威来源 `agentTeams.tryMembership(agent)`（公开方法，非队员返回 undefined），
-      // 与宿主 `spawnAdmitted` 同一份事实；代理（非 Team 成员的子会话）保持完整工具面。
-      const membership = teamMembershipOf(ctx, agent)
-      if (membership !== undefined) {
-        // 大脑（role: 'lead'）：继续往下走原有收窄路径；队友不裁。
-        if (membership.role !== 'teammate') {
-          // fallthrough
-        } else {
-          return decision
-        }
-      } else if (isDelegatedChild(agent)) {
-        return decision
-      }
-
-      // 大脑（root，本 preset）：走原有收窄。
-
-      // 只裁属于本 preset 的会话（切走的会话要立刻恢复全量，不能静默少工具）。
-      const owner = ownerPresetId(ctx, agent, warn)
-      if (owner !== presetId) return decision
-
-      const tools = Array.isArray(decision.tools) ? decision.tools : Array.isArray(assembly?.tools) ? assembly.tools : undefined
-      if (!Array.isArray(tools)) return decision
-
-      const kept = tools.filter((tool) => {
-        const name = tool?.name
-        if (typeof name !== 'string' || name === '') return true
-        // run_code 是 PTC 保留传输名，永不在白名单里但也不能裁（执行层会拒），
-        // 所以 `isCoordinatorTool` 已经把它特判为 false —— 这里必须再放行一次。
-        if (name === 'run_code') return true
-        // ⚠️ 与 `deny` 计算、执行层 guard **同源**：三处都走 `isCoordinatorTool`。
-        return isCoordinatorTool(name, agent)
-      })
-
-      // **下限保护**：绝不允许把工具数组裁成空。
-      //
-      // 独立审计实测：`assembly.tools = [{pwsh}, {write}]` 时原实现返回 `[]` ——
-      // 那次请求模型**一个工具都没有**（连 ask_user_question / send_message 都没），
-      // 整轮瘫痪且没有告警。触发条件现实存在：插件重载、preset 切换中途的瞬时状态。
-      // 宁可这一轮少裁几个，也不能让协调者变成哑巴。
-      if (kept.length === 0) {
-        logError(
-          'blackpig-guard: the delivery-layer trim would have emptied the tool list ' +
-            `(${tools.length} tool(s) all outside the keep-set) — keeping the original list for this request`,
-        )
-        return decision
-      }
-
-      if (kept.length === tools.length) return decision
-
-      // ⚠️ 兜底生效了 —— 说明主路径（restrict 视图层）这次没挡住。
-      // 这条日志是**诊断信号**，不是常规信息：正常情况下永远不该出现。
-      logInfo(
-        `blackpig-guard: delivery-layer trim dropped ${tools.length - kept.length} tool schema(s) from this request (assembly.tools ${tools.length} → ${kept.length})`,
-      )
-      warn(
-        `the delivery-layer trim (system-prompt/assemble) had to remove tool schemas from a request (scope=${agentScopeKeyOf(agent)}). ` +
-          'That layer is only a FALLBACK: the host documents that listeners must not add or remove tools there, ' +
-          'so a downstream listener may silently override it. The primary paths are tools.restrict() and ' +
-          'tools.guard() — if this message appears, check whether the restriction actually installed for that session.',
-        agentScopeKeyOf(agent),
-      )
-      return { ...decision, tools: kept }
-      } catch (error) {
-        // 投递层裁剪失败不许打断组装（与下方 guard-status 注入监听同一取向），但必须留痕。
-        logError(
-          'blackpig-guard: trimming the delivered tool list in system-prompt/assemble threw — ' +
-            'the upstream decision is passed through unchanged (no trim applied). Underlying error: ' +
-            (error instanceof Error ? (error.stack ?? error.message) : String(error)),
-        )
-        return decision
-      }
-    },
-    { prepend: true },
-  )
+  // 2026-12-15：宿主 0.3.0 的 system-prompt/assemble 不再携带 tools，本层投递裁剪已删除；工具面由 restrict（:2942）与 guard（:2992）两层负责。
 
   // ── 守卫未完全生效时：快照在 apply 里注册，不在本瀑布里注入 ────────────────
   //
@@ -4002,7 +4013,7 @@ export function apply(ctx, config) {
   // 「看得见 = 我可以用」，就会去调、被拒、然后按人格要求改派 —— 白烧一轮。
   // 提前告诉它「这份可见面不可信、这些工具调了会被拒」，它就不会试。
   //
-  // ⚠️⚠️ 2026-12-03 改造：这里原来是一个 `system-prompt/assemble` 监听器，往
+  // ⚠️⚠️ 2026-12-03 改造：这里原来是一个系统提示组装瀑布监听器，往
   // `decision.contexts` 追加 `{ name, order: 115, required: true }`，并用
   // `guardNoticeShown`（WeakSet）保证「每会话只注一次」。两个病：
   //   ① 那样追加的项**不在 `contextByName` 里**，宿主抑制 runtime-context 时会按
@@ -4086,6 +4097,9 @@ export function apply(ctx, config) {
             'Underlying error: ' + (error instanceof Error ? (error.stack ?? error.message) : String(error)),
         )
       }
+      // 过滤 root 与 restrict 分开回收：scope key 会被复用，留着一个 24 项 root
+      // 会把下一个会话的工具面一起收窄。
+      releaseRoot(agent)
       for (const statusKey of statusKeys) GUARD_INSTALL_STATUS.delete(statusKey)
     } catch (error) {
       logError(

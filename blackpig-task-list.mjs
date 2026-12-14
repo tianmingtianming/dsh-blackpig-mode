@@ -66,7 +66,7 @@ export const PENDING_MARKER = '[PENDING]'
 
 /** 待齐提醒的抬头：证据没回来之前不许作答（英文，面向大脑）。 */
 export const PENDING_REMINDER_HEADER =
-  'Investigation is NOT back. Do not answer, do not conclude, do not guess, and do not soften it into "probably / should / might be" while any worker here is still running.'
+  'Investigation is NOT back. Do not answer, do not conclude, do not guess, and do not soften it into "probably / should / might be" while any worker here is still running. Do not forecast the outcome, do not sketch an "if this does not work" branch, and do not promise how you will report a failure later — each of those is a conclusion about evidence you do not have. A dispatch is not news: speak only when the user needs it to act, and otherwise wait for the investigation to end.'
 
 /** 待齐提醒的落款：让协调者自己判手里的证据够不够开口。 */
 export const PENDING_REMINDER_FOOTER =
@@ -80,6 +80,13 @@ export const OPEN_STALE_TURNS = 3
 
 /** 「open 超时未派活」提醒行的前缀（英文；机器可读，逐字不改）。 */
 export const STALE_OPEN_MARKER = '[STALE-OPEN]'
+
+/**
+ * 同一条 `open` 条目最多提醒几次（M2，2026-12-15）。
+ *
+ * 长期 `open` 无上限会一直刷；按**不同回合**计数，超过本值后 `staleOpenLine()` 一律返回 ''。
+ */
+export const STALE_OPEN_MAX_REMINDERS = 3
 
 /** 「声称已派」硬闸的错误码：`open` 直接跳 `answered`，且这条从来没派过 worker。 */
 export const ANSWERED_WITHOUT_DISPATCH = 'answered-without-dispatch'
@@ -501,6 +508,40 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
 }
 
 /**
+ * 登记失败时的**旁路记账**（M1，2026-12-15）：派活已经成功，只是台账没写进去。
+ *
+ * 只写 `item.lastDispatch`，**不碰** `workers`：台账坏了不该再造一条可能永远 `running`
+ * 的幽灵 worker（那会让 `answered` 被永久硬闸住）。`itemHasWorker()` 认这个字段，
+ * 所以 `staleOpenLine()` 与 `answered-without-dispatch` 都不会再把「派了」判成「没派」。
+ *
+ * 返回 `ok:false` 表示连旁路都没写成（会话 id 缺失 / 条目不存在）——调用方只 warn，
+ * 绝不能因为这里失败去阻断已经成功的派活。
+ *
+ * @param sessionId - 协调者会话 id（清单所有者）。
+ * @param questionId - 清单条目 id。
+ * @param childSessionId - 宿主返回的子会话 id（派活成功的凭据）。
+ * @param options - `{ now?, reason? }`；`reason` 是登记失败的原因码，留档用。
+ * @returns `{ ok: true, questionId, item }` 或 `{ ok: false, reason }`。
+ */
+export function noteDispatchWithoutLedger(sessionId, questionId, childSessionId, options = {}) {
+  if (typeof sessionId !== 'string' || sessionId === '') return { ok: false, reason: 'no-session' }
+  const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
+  if (childId === '') return { ok: false, reason: 'no-child' }
+  const item = questionItemOf(sessionId, questionId)
+  if (item === undefined) return { ok: false, reason: 'question-unknown' }
+  const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  const reason = typeof options.reason === 'string' && options.reason !== '' ? options.reason : ''
+  item.lastDispatch = {
+    childSessionId: childId,
+    at: now,
+    registerFailed: true,
+    ...reason === '' ? {} : { reason },
+  }
+  item.updatedAt = now
+  return { ok: true, questionId: String(item.id), item }
+}
+
+/**
  * 结算一个 worker（看门狗 / 超时扫描调用）。
  *
  * 幂等：同一个 childSessionId 只认第一次结算（已结算的再次结算返回
@@ -549,7 +590,8 @@ export function settleQuestionWorker(sessionId, childSessionId, status, options 
 /**
  * 条目上是否**曾经**有过 worker（历史上派过就算，结算/超时不算「没派」）。
  *
- * 判据（任一为真）：`workers` 数组非空、旧的单值 `worker` 非空、旧的 `childSessionId` 非空。
+ * 判据（任一为真）：`workers` 数组非空、旧的单值 `worker` 非空、旧的 `childSessionId` 非空、
+ * `lastDispatch.childSessionId` 非空（登记失败的旁路留痕）。
  * 只看「现在是否 running」是不够的 —— 派过一轮又失败的问题仍然不是「没派活」。
  *
  * @param item - 清单条目。
@@ -560,7 +602,24 @@ export function itemHasWorker(item) {
   if (Array.isArray(item.workers) && item.workers.length > 0) return true
   if (typeof item.worker === 'string' && item.worker !== '') return true
   if (typeof item.childSessionId === 'string' && item.childSessionId !== '') return true
+  // M1（2026-12-15）：派活成功但登记失败时，roster 走旁路把 childSessionId 写进
+  // `lastDispatch` —— 那也是一次**真的**派活，不能因为台账写失败就判「没派过」。
+  const last = item.lastDispatch
+  if (last !== null && typeof last === 'object' &&
+    typeof last.childSessionId === 'string' && last.childSessionId !== '') return true
   return false
+}
+
+/**
+ * 条目上是否**还有** worker 在跑（M3 用；旧单值 `worker` 也当 running）。
+ *
+ * @param item - 清单条目。
+ * @returns 是否仍有 running worker。
+ */
+function workerRunningOn(item) {
+  if (item === null || typeof item !== 'object') return false
+  if (typeof item.worker === 'string' && item.worker !== '') return true
+  return Array.isArray(item.workers) && item.workers.some((worker) => worker?.status === QUESTION_WORKER_RUNNING)
 }
 
 /**
@@ -570,17 +629,27 @@ export function itemHasWorker(item) {
  * `turns - firstSeenTurn >= OPEN_STALE_TURNS`。条目首次被看到时记 `firstSeenTurn`
  * （创建时由 `applyNewItems` 写；老状态缺字段时在这里补记、当轮不提醒）。
  *
+ * M3（2026-12-15）：调用方传 `{ busy: true }`（本会话还有 worker 在跑）时一律不提醒 ——
+ * 大脑正忙，`open` 条目排队等前置是正常调度，不是遗忘。
+ *
+ * M2（2026-12-15）：回合数每轮都变，把它写进正文会让 ctx-reminder 的「正文逐字相同」
+ * 5 分钟去重永不命中。改法：`elapsed` 只写进**第一次**出现的正文，之后正文固定；并按
+ * **不同回合**计数，同一条最多提醒 {@link STALE_OPEN_MAX_REMINDERS} 次，超过后静默。
+ *
  * 停止条件由状态本身给出：标成 `checking` / `answered` / `dropped` 后
  * `status !== 'open'`，这一行立刻消失（`applyUpdates` 会立即重算快照）。
  *
  * @param item - 清单条目。
  * @param turns - 当前会话回合号（undefined 表示未知，按「不提醒」处理）。
+ * @param options - `{ busy? }`：`busy === true` 表示本会话还有 worker 在跑。
  * @returns 一行文本或 ''。
  */
-export function staleOpenLine(item, turns) {
+export function staleOpenLine(item, turns, options = {}) {
   if (item === null || typeof item !== 'object') return ''
   if (item.status !== 'open') return ''
   if (itemHasWorker(item)) return ''
+  // M3：判据放在计数之前 —— 忙的那几轮不消耗提醒配额。
+  if (options?.busy === true) return ''
   if (typeof turns !== 'number' || !Number.isFinite(turns)) return ''
   const seen = item.firstSeenTurn
   if (typeof seen !== 'number' || !Number.isFinite(seen)) {
@@ -589,7 +658,22 @@ export function staleOpenLine(item, turns) {
   }
   const elapsed = Math.floor(turns - seen)
   if (elapsed < OPEN_STALE_TURNS) return ''
-  return `${STALE_OPEN_MARKER} ${String(item.id)} has been open for ${elapsed} turns with no worker on it. ` +
+  // M2：同一回合只计一次（turn/start 与 watchdog 在同一回合里都会调到这里）。
+  const counted = typeof item.staleRemindCount === 'number' && Number.isFinite(item.staleRemindCount) ? item.staleRemindCount : 0
+  const lastTurn = typeof item.staleRemindTurn === 'number' && Number.isFinite(item.staleRemindTurn) ? item.staleRemindTurn : null
+  let count = counted
+  if (lastTurn !== turns) {
+    count = counted + 1
+    item.staleRemindCount = count
+    item.staleRemindTurn = turns
+  }
+  if (count > STALE_OPEN_MAX_REMINDERS) return ''
+  // 去重键固定为 `[STALE-OPEN] <id>`：第二次起正文逐字不变，ctx-reminder 的
+  // `existing.text === value` 去重才可能命中（`elapsed` 只在第一次出现时写）。
+  const head = count <= 1
+    ? `${STALE_OPEN_MARKER} ${String(item.id)} has been open for ${elapsed} turns with no worker on it. `
+    : `${STALE_OPEN_MARKER} ${String(item.id)} is still open with no worker on it. `
+  return head +
     'You said you would handle it — dispatch a worker for it, or drop it with `blackpig_progress_update`. ' +
     'Do not report an item as done while it is still open.'
 }
@@ -670,10 +754,13 @@ export function pendingReminderText(sessionId, now, turn) {
   const turns = typeof turn === 'number' && Number.isFinite(turn) ? turn : turnOfSession(sessionId)
   const lines = []
   const stale = []
+  // M3（2026-12-15）：会话里还有 worker 在跑 ⇒ 不出 [STALE-OPEN]。
+  // `open` 条目在排队等前置，是正常调度，不是「忘了派活」。
+  const busy = bucket.items.some((item) => workerRunningOn(item))
   for (const item of bucket.items) {
     const line = questionWorkerLine(item, at)
     if (line !== '') lines.push(line)
-    const staleLine = staleOpenLine(item, turns)
+    const staleLine = staleOpenLine(item, turns, { busy })
     if (staleLine !== '') stale.push(staleLine)
   }
   const blocks = []
@@ -1289,6 +1376,8 @@ export function applyUpdates(sessionId, updates, turn) {
     }
     // 「说了做、其实没派」：`open` 直接跳 `answered`，而这条从来没注册过 worker。
     // 判据看**历史**（`workers` 数组留痕），不是「现在有没有 running」。
+    // M1（2026-12-15）：登记失败时 roster 把 childSessionId 写进 `lastDispatch`，
+    // 那也算留痕（`itemHasWorker` 统一认）—— 否则台账写失败一次就把 `answered` 永久拒掉。
     if (entry?.status === 'answered') {
       const target = existing.items.find((candidate) => candidate?.id === entry.id)
       if (target !== undefined && target.status === 'open' && !itemHasWorker(target)) {

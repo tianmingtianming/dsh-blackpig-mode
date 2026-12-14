@@ -721,7 +721,7 @@ UNCLOSED: t-audit-2 (no settlement, 12m ago) — 重派或 `task: t-audit-2 CLOS
   | **1.0.3** | ❌ **丢了** | 7,426 |
   | 1.0.4 / 1.0.5 / 1.0.6a | ❌ | 7,852 / 8,406 / 7,009 |
 - **为什么是缺陷不是精简**：
-  - guard 的同类提醒**只在异常路径注入**（`guard-v10.mjs` 的 `system-prompt/assemble`，条件是 `guardInstallStatus() !== engaged`）。**正常状态下 guard 一句话都不说**，人格里这条没了，正面引导归零。
+  - guard 的同类提醒**只在异常路径注入**（`guard-v10.mjs` 的 `blackpig-guard:install-status` 快照，经 `systemPrompt.context()` 注册；状态不是 `engaged` 时 `text()` 才返回正文）。**正常状态下 guard 一句话都不说**，人格里这条没了，正面引导归零。
   - 剩下的 `A failed tool call is not a result` 只覆盖**事后**（已经报错必须改派）；丢的这条是**事前**（别试，直接派），防的是「先试一次、白烧一轮」。
   - v1.0.3 顺手把原段里 `(a guard refusal ...)` 的括注也删了，「失败工具调用」那段的错误来源举例因此少一半。
   - 宿主**确实会**注入这种噪音：`dsh-mnemon` 挂在 bundles 上，记忆协议被无条件注入人格，工具却被 guard 摘掉（见「已知限制 1」）。README 写得再清楚，**模型读不到 README，只读人格**。
