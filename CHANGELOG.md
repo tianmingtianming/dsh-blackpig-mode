@@ -17,6 +17,19 @@
 - **verify.ps1 反向验证**：注入三种回退写法（裸 `age > ttl` 判据、删掉 `tools/post-execute` 监听、把 `startShellHeartbeat` 改名）后**逐一 FAIL**（exit 1）；未注入时 FAIL 0 / WARN 0、exit 0（离线 livetest 与生产 desktop 各跑一次）。
 - **踩过的坑**：离线副本用 robocopy 从生产同步时，`verify.ps1` 的 UTF-8 BOM 会丢（`23 52 65` 起头），5.1 解析立刻报 186 个错误；同步/编辑 `.ps1` 后必须回写 `EF BB BF` 并用 `Parser::ParseFile` 复核 0 errors。
 
+**同日第二轮（发包前最终状态）：声明式写锁 `blackpig_scope` 取代会话树级 shell 锁。** 版本号仍 1.1.0，不新建 tag；上面那轮的 shell 锁心跳随「会话树级 shell 锁」整体停用，写并发闸门改由按目录的声明式写锁承担。
+
+- **新增 `blackpig_scope` 工具**：写类调用前必须先声明 `dirs`（1–8 个绝对目录）或 `readOnly: true`；不在豁免表里的工具没有声明票一律拒 `scope-required`。豁免表 39 项只读工具（`read` / `grep` / `glob` / `web_fetch` / `todo_write` 等）。
+- **目录锁按路径段判冲突**：`same` / `ancestor` / `descendant` 冲突，`sibling` 放行 —— 不是裸 `startsWith`，`/a/b` 不会误锁 `/a/bc`。声明等于或宽于 cwd 的**严格祖先** ⇒ `scope-too-wide`；**cwd 本身合法**。
+- **释放与心跳按命令**：命令结束即释放（`tools/post-execute`），心跳按**命令**发而非按回合。
+- **`readOnly` 只报警不惩罚**：声明 `readOnly: true` 却实际写了文件 ⇒ `post-execute` 追加 `[READONLY-VIOLATED]` 报警并计数。
+- **可见范围**：`blackpig_scope` 只在**黑猪会话树**内可见，非黑猪会话树完全不受影响。
+- **移除会话树级 shell 锁**：旧的「一棵树一把 shell 锁」短路停用，由 `blackpig_scope` 的目录锁替代 —— 并发 worker 在**不同目录**可并行，不再互等。
+- **修注册时序**：`tools` 服务未就绪导致注册失败 → 改用 `ctx.inject(['tools'], …)` 等就绪再装；注册失败时打印具体原因并明确「无锁」，**不回退树锁**。
+- **任务清单（`blackpig-task-list.mjs`）**：修 `[PENDING]` 在「所有 worker 都在跑」时返回空 → 只要有 running 就出提醒；`[PENDING]` 提示加头尾硬话（未回不许下结论 / 自己判断证据够不够）；新增 `[STALE-OPEN]`（`open` 条目超过 3 轮没有 worker 就提醒）与 `answered-without-dispatch`（从未派过 worker 的条目不许直接标 answered）；派活回执、`question-workers-pending`、`answered-needs-basis` 文案改命令式。
+- **人格（`cordis.patch.yml`）**：新增「先查后答」（任何断言 / 推断 / 评价前必须说得出出处，说不出就是还没查）、「结论唯一」（一个回答只给一个结论，发现错了重写整段，不许追加「更正」让两版并存）、「输出预算」（每步一行进度，不写小作文）；指不出来源时只说「不知道」，去掉「这是推断」这个免罪选项。
+- **工具描述**：`blackpig_query` 的 `near:"*"` 从劝退式（「只在完全不知道去哪找时用」）改为邀请式（「想知道谁还在跑就用它」）；派活回执里指错的工具名改正（无参 `blackpig_query` 只返回模式名册，不是 worker 树）；`blackpig_subagent_preset` 的 description 砍掉复述参数描述的部分：3,282 B → 约 942 B。
+
 ## 2026-12-14（版本号仍 1.1.0）：verify.ps1 否定式断言改为先剥注释再结构化匹配
 
 **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改包内 `verify.ps1`（92,962 → 96,720 B），`blackpig-file-guard.mjs` / `blackpig-roster.mjs` / `package.json` 一行未动。

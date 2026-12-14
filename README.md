@@ -411,6 +411,14 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 豁免四类：`ask_user_question`、派活工具自身的失败、黑猪自己的策略拒绝、`ABORTED` 系（`ABORTED` / `ABORTED_BEFORE_DISPATCH`）。闸门自身任何异常一律放行，绝不因它崩了堵死派活。
 
+### 声明式写锁 `blackpig_scope`（2026-12-14 新增）
+
+写之前先声明范围：黑猪会话树里的写类调用必须先调 `blackpig_scope` 声明 `dirs`（1–8 个绝对目录）或 `readOnly: true`；没有声明票的写类调用被拒 `scope-required`，豁免表里 39 项只读工具（`read` / `grep` / `glob` / `web_fetch` / `todo_write` 等）不用声明。
+
+目录锁按路径段判冲突：`same` / `ancestor` / `descendant` 都算冲突、`sibling` 放行，不是裸 `startsWith`（`/a/b` 不会误锁 `/a/bc`）；声明等于或宽于 cwd 的严格祖先被拒 `scope-too-wide`，声明 cwd 本身合法。命令结束即释放（`tools/post-execute`），心跳按命令发而不是按回合；`readOnly: true` 若实际写了文件，只追加 `[READONLY-VIOLATED]` 报警并计数，不惩罚。
+
+`blackpig_scope` 只在黑猪会话树内可见，非黑猪会话完全不受影响。旧的「一棵会话树一把 shell 锁」随本版停用，由按目录的锁替代：并发 worker 在不同目录可以并行。注册时序也修了：`tools` 服务未就绪时用 `ctx.inject(['tools'], …)` 等就绪再装，装不上就打印原因并明确「无锁」，不回退树锁。〔2026-12-14 新建〕
+
 ### 派发路径重叠提醒（`Overlap:` —— **2026-11-30 已移除**）
 
 > **已移除**：`blackpig_subagent_preset` 成功回执末尾那行 `Overlap: worker …`、以及维护它的进程内台账（`dispatch-paths:v1`）已随批次 2/3 整段删除。依据是实测：120 次派活里它出现 16 次（13.3%）、**改变模型行为 0 次**，却每次都要花字节和注意力。
