@@ -20,6 +20,7 @@
 - **删 `guard-v10.mjs` 投递层死代码**：rc.2 起 `system-prompt/assemble` 不再携带 `tools`，该层每次都在「工具不存在就原样返回」处退出，属确认失效的死代码。
 - **新增 `setRoot` 透传 + 过滤根注册表**：worker 白名单 13 项、协调者白名单按 `DEFAULT_KEEP`，`cua_run_code` 从两边工具面彻底消失，且为 fail-open（根注册表没命中时放行，不会把工具面误删空）。
 - **人格第 1 段两处处方冲突已分清时点**：同一段里两条互相矛盾的处方各标注生效时点，不再互相打架。
+- **新增自动锁**：`AUTO_SCOPE_TOOLS`（`write`/`edit` 从 `file_path` 推目录，`apply_patch` 从 `input` 的 patch 语法解析 `*** Add/Update/Delete File` 与 `*** Move to` 路径），不声明也能过闸、但仍做目录冲突检查并登记 claim；`pwsh` 仍需手动声明；通用规则因误判/漏判已放弃（保留说明）。
 
 ## 2026-12-14（版本号仍 1.1.0）：shell 锁在长命令运行期间心跳续期，TTL 逃生口不再抢走活命令的锁
 

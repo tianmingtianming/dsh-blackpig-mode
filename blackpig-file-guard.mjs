@@ -1924,7 +1924,9 @@ export function relateDir(a, b) {
 function isAbsDirPath(raw) {
   if (typeof raw !== 'string') return false
   const text = raw.trim()
-  return /^[a-zA-Z]:[\\/]/.test(text) || text.startsWith('\\\\') || text.startsWith('//')
+  // 2026-12-15：单个 `/` 开头也算绝对路径（文案一直这么写；否则 `/srv/proj` 会被判 scope-invalid，
+  // 自动声明从 POSIX 路径推出来的父目录也会走不进来）。
+  return /^[a-zA-Z]:[\\/]/.test(text) || text.startsWith('\\\\') || text.startsWith('/')
 }
 
 /** 目录锁的键：`(树根, 规范化目录)` 两段式。 */
@@ -2353,6 +2355,234 @@ function judgeScopeDirs(dirs, cwdKey, warn = () => {}) {
     }
   }
   return keys
+}
+
+// ── 自动声明（2026-12-15）：退回显式工具名单 AUTO_SCOPE_TOOLS ─────────────────────
+// 2026-12-15 先试过通用规则「任意参数值是绝对路径 ⇒ 自动锁父目录」；离线误判/漏判测试表明它不够稳：
+//   · 误判：pwsh 的命令文本若是裸绝对路径（如 C:\Windows\System32\where.exe）会被当成路径自动锁；
+//     write 的 content 里若恰好是一条绝对路径也会被扫描进去（还可能触发 scope-too-wide）。
+//   · 漏判：write/edit 的 file_path 是相对路径、或含空格时，严格规则都推不出来（两者都是常见调用）。
+// 所以按用户裁定退回显式名单。**新增写类工具时，必须把工具名和它的路径参数字段加进 AUTO_SCOPE_TOOLS**；
+// 已知字段名来自宿主 schema：dsh-tool-fs 的 write / edit 都叫 `file_path`。
+// `apply_patch` 没有独立路径参数：它只有一个多行 patch 文本字段 `input`。条目
+// `{ field: 'input', patch: true }` 表示「这个字段是 patch 文本，要按宿主 @deepseek-ai/dsh-fs-patch
+// 的语法按行解析路径」；普通字符串条目仍是普通路径字段。
+const AUTO_SCOPE_TOOLS = Object.freeze({
+  write: ['file_path'],
+  edit: ['file_path'],
+  apply_patch: [{ field: 'input', patch: true }],
+})
+
+/** 从一条路径字段值解析出「目标文件的归一化键」；相对路径按会话 cwd 解析。 */
+function autoScopeTargetKey(raw, cwdKey) {
+  if (typeof raw !== 'string') return undefined
+  if (raw.trim() === '' || raw.length > 4096) return undefined
+  if (/[\u0000-\u001f\u007f"<>|?*]/u.test(raw)) return undefined
+  const isAbs = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/u.test(raw)
+  if (!isAbs) {
+    if (cwdKey === undefined) return undefined
+    if (/^[A-Za-z]:/u.test(raw)) return undefined
+    return dirKeyOf(cwdKey + '/' + raw)
+  }
+  return dirKeyOf(raw)
+}
+
+/** 目标文件路径键 → 父目录键（盘符根 / POSIX 根自身没有可锁的父目录）。 */
+function parentDirKeyOfAutoTarget(targetKey) {
+  if (targetKey === undefined) return undefined
+  const segs = segmentsOf(targetKey)
+  if (segs.length <= 1) return undefined
+  if (targetKey.startsWith('//')) return '//' + segs.slice(0, -1).join('/')
+  if (targetKey.startsWith('/')) return '/' + segs.slice(0, -1).join('/')
+  const parent = segs.slice(0, -1).join('/')
+  return /^[A-Za-z]:$/u.test(parent) ? parent + '/' : parent
+}
+
+/**
+ * 从 `apply_patch` 的 `input`（整段 patch 文本）里按行抽出全部目标文件路径（保持原拼写）。
+ *
+ * 语法以宿主 `@deepseek-ai/dsh-fs-patch` 的 parse.ts 为准（2026-12-15 只读 app.asar 核对）：
+ *   BEGIN `*** Begin Patch` / END `*** End Patch` / EOF `*** End of File`
+ *   ADD `*** Add File: ` / UPDATE `*** Update File: ` / DELETE `*** Delete File: ` / MOVE `*** Move to: `
+ * 整段先 trim（只按 Unicode White_Space，不吃 BOM）；可带 `<<EOF` / `<<'EOF'` / `<<"EOF"` 包壳。
+ * 文件头在非 update 体里按 trim 后前缀识别；update 体内只 trimEnd（行首有缩进就不算文件头）。
+ * `*** Move to: ` 只在 Update File 之后、第一个 hunk 之前被宿主认作移动目标，这里同位置收路径。
+ * 其它任何一行不符合这套语法 ⇒ 返回 null（= 解析失败，调用方不接受任何自动声明）。
+ * 返回 [] = 语法合法但没有文件操作（空 patch）；也与解析失败同样回退到 scope-required。
+ *
+ * @param input - `apply_patch` 的 `input` 参数原文。
+ * @returns 路径数组；解析失败 / 非法 patch 返回 null。
+ */
+function autoScopeApplyPatchPaths(input) {
+  if (typeof input !== 'string' || input === '') return null
+  const BEGIN = '*** Begin Patch'
+  const END = '*** End Patch'
+  const EOF = '*** End of File'
+  const MOVE = '*** Move to: '
+  const ADD = '*** Add File: '
+  const DELETE = '*** Delete File: '
+  const UPDATE = '*** Update File: '
+  const WHITE_SPACE = /\p{White_Space}/u
+  const trimEnd = (value) => {
+    let end = value.length
+    while (end > 0 && WHITE_SPACE.test(value.charAt(end - 1))) end -= 1
+    return value.slice(0, end)
+  }
+  const trim = (value) => {
+    let start = 0
+    while (start < value.length && WHITE_SPACE.test(value.charAt(start))) start += 1
+    return trimEnd(value.slice(start))
+  }
+  let lines = trim(input).split(/\r?\n/u)
+  if (lines.length < 2) return null
+  const first = lines[0]
+  const last = lines[lines.length - 1]
+  if (['<<EOF', "<<'EOF'", '<<"EOF"'].includes(first) && last.endsWith('EOF') && lines.length >= 4) {
+    lines = lines.slice(1, -1)
+  }
+  if (trim(lines[0]) !== BEGIN || trim(lines[lines.length - 1]) !== END) return null
+  // 宿主 patchLines：除最后一行外把行尾的 \r 再去掉一次（split 后仍可能留下）。
+  lines = lines.map((text, index) => (index < lines.length - 1 ? text.replace(/\r$/u, '') : text))
+
+  const paths = []
+  const ops = []
+  let ended = false
+  const emptyHunk = (hunk) => hunk.oldCount === 0 && hunk.newCount === 0
+  const ensureUpdate = (operation) => {
+    if (operation === undefined || operation.kind !== 'update') return true
+    const previous = operation.hunks[operation.hunks.length - 1]
+    return previous !== undefined && !emptyHunk(previous)
+  }
+  for (let index = 1; index < lines.length; index += 1) {
+    const line = lines[index]
+    const isLast = index === lines.length - 1
+    const operation = ops[ops.length - 1]
+    const header = operation?.kind === 'update' && !isLast ? trimEnd(line) : trim(line)
+    if (ended && !isLast) {
+      if (trim(line) !== '') return null
+      continue
+    }
+    if (header === END) {
+      if (!ensureUpdate(operation)) return null
+      ended = true
+    } else if (header.startsWith(ADD)) {
+      if (!ensureUpdate(operation)) return null
+      paths.push(header.slice(ADD.length))
+      ops.push({ kind: 'add', hunks: [], moveTo: undefined })
+    } else if (header.startsWith(DELETE)) {
+      if (!ensureUpdate(operation)) return null
+      paths.push(header.slice(DELETE.length))
+      ops.push({ kind: 'delete', hunks: [], moveTo: undefined })
+    } else if (header.startsWith(UPDATE)) {
+      if (!ensureUpdate(operation)) return null
+      paths.push(header.slice(UPDATE.length))
+      ops.push({ kind: 'update', hunks: [], moveTo: undefined })
+    } else if (ops.length === 0 && header.startsWith('*** Environment ID:')) {
+      return null
+    } else if (operation?.kind === 'add' && line.startsWith('+')) {
+      // add 内容行，没有路径。
+    } else if (operation?.kind === 'update') {
+      const text = trimEnd(line)
+      const previous = operation.hunks[operation.hunks.length - 1]
+      const marker = text === '@@' || text.startsWith('@@ ')
+      if (previous?.isEndOfFile) {
+        if (text === '') continue
+        if (!marker) return null
+      }
+      if (previous === undefined && operation.moveTo === undefined && text.startsWith(MOVE)) {
+        operation.moveTo = text.slice(MOVE.length)
+        paths.push(operation.moveTo)
+        continue
+      }
+      if (marker) {
+        if (previous !== undefined && emptyHunk(previous)) return null
+        operation.hunks.push({ oldCount: 0, newCount: 0, isEndOfFile: false })
+        continue
+      }
+      if (text === EOF) {
+        if (previous !== undefined) {
+          if (emptyHunk(previous)) return null
+          previous.isEndOfFile = true
+        }
+        continue
+      }
+      const prefix = line[0]
+      if (line !== '' && prefix !== ' ' && prefix !== '+' && prefix !== '-') return null
+      if (previous === undefined) operation.hunks.push({ oldCount: 0, newCount: 0, isEndOfFile: false })
+      const hunk = operation.hunks[operation.hunks.length - 1]
+      if (prefix === '+') hunk.newCount += 1
+      else if (prefix === '-') hunk.oldCount += 1
+      else {
+        hunk.oldCount += 1
+        hunk.newCount += 1
+      }
+    } else {
+      return null
+    }
+  }
+  return paths
+}
+
+/** 名单内工具 → 参数里的路径字段 → 父目录键（去重）。名单外 / 取不到路径 / patch 解析失败 ⇒ []。 */
+function autoScopeDirsFromArgs(tool, args, cwdKey) {
+  const fields = Object.prototype.hasOwnProperty.call(AUTO_SCOPE_TOOLS, tool) ? AUTO_SCOPE_TOOLS[tool] : undefined
+  if (fields === undefined) return []
+  const dirs = []
+  const seen = new Set()
+  const addPath = (raw) => {
+    const parent = parentDirKeyOfAutoTarget(autoScopeTargetKey(raw, cwdKey))
+    if (parent === undefined) return false
+    if (!seen.has(parent)) {
+      seen.add(parent)
+      dirs.push(parent)
+    }
+    return true
+  }
+  for (const spec of fields) {
+    const isPatchField = typeof spec === 'object' && spec !== null && spec.patch === true
+    const field = typeof spec === 'string' ? spec : spec.field
+    const value = args === null || args === undefined ? undefined : args[field]
+    if (isPatchField) {
+      const paths = autoScopeApplyPatchPaths(value)
+      // 解析失败 / 非字符串 / 一条路径都没有 ⇒ 整次自动声明作废（调用方仍按无票 scope-required 拒）。
+      if (paths === null || paths.length === 0) return []
+      for (const raw of paths) {
+        // 抽到却无法归一的路径（超长 / 非法字符 / 相对路径没有 cwd）⇒ 宁可整次自动声明作废，也不漏锁。
+        if (!addPath(raw)) return []
+      }
+      continue
+    }
+    const values = Array.isArray(value) ? value : [value]
+    for (const raw of values) {
+      const parent = parentDirKeyOfAutoTarget(autoScopeTargetKey(raw, cwdKey))
+      if (parent === undefined || seen.has(parent)) continue
+      seen.add(parent)
+      dirs.push(parent)
+    }
+  }
+  return dirs
+}
+
+/**
+ * 没有手动票且工具在 {@link AUTO_SCOPE_TOOLS} 名单里时的自动声明：
+ * 取路径 → 父目录 → 归一 → 与手动声明同一套宽度检查 → 同一 {@link acquireScopeDirs} 登记。
+ * 返回 undefined = 不在名单 / 参数里没有可推导路径（调用方按原逻辑抛 scope-required）。
+ */
+function autoScopeDeclaration(exec, tool, self, warn = () => {}) {
+  const cwdKey = sessionCwdKey(exec)
+  const dirs = autoScopeDirsFromArgs(tool, exec?.arguments, cwdKey)
+  if (dirs.length === 0) return undefined
+  const dirKeys = judgeScopeDirs(dirs, cwdKey, warn)
+  return {
+    ticketId: nextScopeTicketId(self, dirKeys, false),
+    sessionId: self,
+    at: Date.now(),
+    dirs,
+    dirKeys,
+    readOnly: false,
+    note: undefined,
+    auto: true,
+  }
 }
 
 /** 一条新声明票的 id（8 位十六进制，回执里的 `[SCOPE <id8>]` 锚点）。 */
@@ -2929,10 +3159,20 @@ function installScopeGate(ctx, warn, ttlMs) {
         const self = sessionIdOf(exec)
         if (self === undefined) return next() // 没有身份就没有票可用：放行且不登记
         const stats = bag.scopeStats
-        const decl = takeScopeDeclaration(bag, self, ttlMs)
+        let decl = takeScopeDeclaration(bag, self, ttlMs)
         if (decl === undefined) {
-          stats.refusedRequired += 1
-          throw new FsError(scopeRequiredMessage(tool), SCOPE_REQUIRED)
+          // 2026-12-15：没有手动票 ⇒ 若工具在 AUTO_SCOPE_TOOLS 名单里，从它的路径参数自动推出父目录。
+          // 名单外（含 pwsh）或取不到路径 ⇒ 仍按原逻辑拒绝 scope-required（所以 pwsh 仍要手动声明）。
+          try {
+            decl = autoScopeDeclaration(exec, tool, self, warn)
+          } catch (error) {
+            if (error instanceof FsError && error.code === SCOPE_TOO_WIDE) stats.refusedTooWide += 1
+            throw error
+          }
+          if (decl === undefined) {
+            stats.refusedRequired += 1
+            throw new FsError(scopeRequiredMessage(tool), SCOPE_REQUIRED)
+          }
         }
         if (decl.readOnly === true) {
           rememberActiveCall(bag, exec, self, decl)
