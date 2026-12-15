@@ -178,33 +178,49 @@ export function apply(ctx, config) {
     ctx.on(
       'system-prompt/assemble',
       async (assembly, context, next) => {
-        const decision = await next()
-        // 下游返回 undefined/非对象时原样交回，绝不「修补」（与 guard 同一取向）。
-        if (decision === null || decision === undefined || typeof decision !== 'object') return decision
-        if (!Array.isArray(decision.sections)) return decision
-
-        let changed = false
-        const sections = []
-        for (const section of decision.sections) {
-          const sectionName = section?.name
-          if (typeof sectionName === 'string' && muteSections.has(sectionName)) {
-            changed = true
-            continue
-          }
-          if (typeof sectionName === 'string' && SILENCE_SECTIONS.has(sectionName)) {
-            changed = true
-            sections.push({ ...section, text: '' })
-            continue
-          }
-          const replacement = typeof sectionName === 'string' ? redactSections.get(sectionName) : undefined
-          if (replacement !== undefined) {
-            changed = true
-            sections.push({ ...section, text: replacement })
-            continue
-          }
-          sections.push(section)
+        let decision
+        try {
+          decision = await next()
+        } catch (error) {
+          // next() 自己抛错时还没有 decision 可原样返回：只记日志，然后把同一个错误
+          // 继续抛给宿主（不能伪造一个成功 decision，那会把下游崩溃吞掉）。
+          warn('the downstream system-prompt assembly threw; passing the error through unchanged: ' +
+            (error instanceof Error ? error.message : String(error)))
+          throw error
         }
-        return changed ? { ...decision, sections } : decision
+        try {
+          // 下游返回 undefined/非对象时原样交回，绝不「修补」（与 guard 同一取向）。
+          if (decision === null || decision === undefined || typeof decision !== 'object') return decision
+          if (!Array.isArray(decision.sections)) return decision
+
+          let changed = false
+          const sections = []
+          for (const section of decision.sections) {
+            const sectionName = section?.name
+            if (typeof sectionName === 'string' && muteSections.has(sectionName)) {
+              changed = true
+              continue
+            }
+            if (typeof sectionName === 'string' && SILENCE_SECTIONS.has(sectionName)) {
+              changed = true
+              sections.push({ ...section, text: '' })
+              continue
+            }
+            const replacement = typeof sectionName === 'string' ? redactSections.get(sectionName) : undefined
+            if (replacement !== undefined) {
+              changed = true
+              sections.push({ ...section, text: replacement })
+              continue
+            }
+            sections.push(section)
+          }
+          return changed ? { ...decision, sections } : decision
+        } catch (error) {
+          // section 形状意外 / 读取抛错时不能打断整条瀑布：记日志并原样交回下游 decision。
+          warn('muting a prompt section threw; the downstream decision is returned unchanged: ' +
+            (error instanceof Error ? error.message : String(error)))
+          return decision
+        }
       },
       { prepend: false },
     )

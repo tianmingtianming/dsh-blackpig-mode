@@ -50,7 +50,7 @@
 - **INPUT 格式强制**：段有实质内容却解析不到绝对路径 → 拒 `input-paths-unparseable`（空段 / `none` 放行；路径一行一个、绝对路径）。
 - kind 分层：强=`read`/`shell-read`/`search`（读过/找过），弱=`write`/`shell-write`（只写过，标「产出过此文件，未必读过原文」）；`blackpig_query({near})` 按 worker 汇总成 `hits: read×2, write×1`。
 
-**问题维度（2026-12-13）**：`blackpig_subagent_preset` 现在要求 `question`——root 协调者**必填**（缺 `question-required`、id 不存在 `question-unknown`），非 root worker 可省略并沿 `parentSessionId` 继承最近的、带 worker 条目的问题；成功回执末尾带 `[PENDING] <id>: N running`。`blackpig_progress_update` 把 `checking` 变成登记 worker，该问题仍有 `running` worker 时拒绝 `answered`（`question-workers-pending`）；`reported` / `failed` / `empty-report` / `timeout` 视为已结算。未齐提醒由 watchdog 写入 runtime-context 快照（`[PENDING]`），全部结算或清空后自动撤下。
+**问题维度（2026-12-13；2026-12-16 修订）**：`blackpig_subagent_preset` 现在要求 `question`——root 协调者**必填**（缺 `question-required`、id 不存在 `question-unknown`），非 root worker 可省略并沿 `parentSessionId` 继承最近的、带 worker 条目的问题；成功回执末尾带 `[PENDING] <id>: N running`。`blackpig_progress_update` 把 `checking` 变成登记 worker，该问题仍有 `running` worker 时拒绝 `answered`（`question-workers-pending`）；`reported` / `failed` / `empty-report` / `timeout` 先视为已结算（不再挡 `answered`）。其中 **`timeout` / `failed` 不是终局**：`timeout` 可被迟到的真实报告 / 失败 / 空报告升级，`failed` 可被迟到真实报告升级为 `reported`（`empty-report` 保持终态，`reported` 不再被覆盖）。回执的 `reported` 标记只看该问题下该 worker 自己的 `status`，不读 missions 的 `reportAt`。未齐提醒由 watchdog 写入 runtime-context 快照（`[PENDING]`）；同一状态 5 分钟同文去重时忽略 running 行的易变耗时（展示仍带耗时），worker 集合 / 状态 / 结算真的变化则立即推送，全部报告 / 清空后自动撤下。
 
 端到端证据见 `_bp-vhome\evidence\_inputgate-20261206\`（7 项 case A–G+GQ 全过）。`subagent` / `subagent_fork` 在主对话上被 `extraDeny` 摘掉——因为前者会固定回落到 `agentPreset: "standard"`，后者压根不支持选模式，两条旧路径都会让活派错人且**不报错**。 〔2026-12-06 改·事实〕
 
@@ -405,7 +405,7 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 ### 6. 失败必改派闸
 
-协调者某次工具失败后，下一次派活必须**派一个能处理的 worker 去解决它**；做法是把错误原文写进 brief 的 INPUT。**仅提及错误码 / 工具名不算处理**。没派 → 拒 **`failure-not-delegated`**。立刻重试同一工具视为已处理。
+协调者某次工具失败后，下一次派活必须**派一个能处理的 worker 去解决它**；做法是把错误原文写进 brief 的 INPUT。**仅提及错误码 / 工具名不算处理**。判据只认 `entry.snippet` 里的错误原文：brief 必须含原文本身或其中至少 16 个连续字符（大小写 / 空白归一）的片段；entry 没有原文 snippet 时 fail closed 拒，永不靠 code / tool 名放行。没派 → 拒 **`failure-not-delegated`**。立刻重试同一工具视为已处理。
 
 **这是形式判据**：保证你注意到了失败并做了交代，不保证真的处理。
 
@@ -413,9 +413,9 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 ### 声明式写锁 `blackpig_scope`（2026-12-14 新增）
 
-写之前先声明范围：黑猪会话树里的写类调用必须先调 `blackpig_scope` 声明 `dirs`（1–8 个绝对目录）或 `readOnly: true`；没有声明票的写类调用被拒 `scope-required`，豁免表里 39 项只读工具（`read` / `grep` / `glob` / `web_fetch` / `todo_write` 等）不用声明。
+写之前先声明范围：黑猪会话树里的写类调用必须先调 `blackpig_scope` 声明 `paths`（1–64 条绝对路径，文件或目录）或旧字段 `dirs` / `readOnly: true`；没有声明票的写类调用被拒 `scope-required`，豁免表里 39 项只读工具（`read` / `grep` / `glob` / `web_fetch` / `todo_write` 等）不用声明。
 
-目录锁按路径段判冲突：`same` / `ancestor` / `descendant` 都算冲突、`sibling` 放行，不是裸 `startsWith`（`/a/b` 不会误锁 `/a/bc`）；声明等于或宽于 cwd 的严格祖先被拒 `scope-too-wide`，声明 cwd 本身合法。命令结束即释放（`tools/post-execute`），心跳按命令发而不是按回合；`readOnly: true` 若实际写了文件，只追加 `[READONLY-VIOLATED]` 报警并计数，不惩罚。
+目录锁按路径段判冲突：`same` / `ancestor` / `descendant` 都算冲突、`sibling` 放行，不是裸 `startsWith`（`/a/b` 不会误锁 `/a/bc`）；声明等于或宽于 cwd 的严格祖先被拒 `scope-too-wide`，声明 cwd 本身合法；UNC 共享根 `\\server\share` 与盘符根同级，也是 `scope-too-wide`，其子目录 `\\server\share\sub` 合法。命令结束即释放（`tools/post-execute`），心跳按命令发而不是按回合；`readOnly: true` 若实际写了文件，只追加 `[READONLY-VIOLATED]` 报警并计数，不惩罚。**同回合可并存多张声明票**（后声明不覆盖旧票；每张各自按回合结束 / 兜底 TTL / uses 用完失效，按 FIFO 取用，旧票未用完仍能放行其声明目标）。
 
 `blackpig_scope` 只在黑猪会话树内可见，非黑猪会话完全不受影响。旧的「一棵会话树一把 shell 锁」随本版停用，由按目录的锁替代：并发 worker 在不同目录可以并行。注册时序也修了：`tools` 服务未就绪时用 `ctx.inject(['tools'], …)` 等就绪再装，装不上就打印原因并明确「无锁」，不回退树锁。〔2026-12-14 新建〕
 
@@ -465,7 +465,7 @@ claim 守卫只回答「此刻有没有人占着这个文件」，回答不了�
 
 ### 记账员：采集工人真实碰过的文件（profile 层，落盘）
 
-`blackpig-worklog.mjs` 在 **profile 层**（与 `preset-blackpigmodel` 那条 `- insert:` 并列的**第二条** `- insert:`，**不在** preset 的 `plugins` 里）监听 `session/event`，只处理 `event.type === 'tool/call'`，只记**子会话**（`session.header.origin === 'subagent'`，或 `parentSession` / `delegationDepth` 非空）—— 协调者自己的调用一条都不记。
+`blackpig-worklog.mjs` 在 **profile 层**（与 `preset-blackpigmodel` 那条 `- insert:` 并列的**第二条** `- insert:`，**不在** preset 的 `plugins` 里）监听 `session/event`，只处理 `event.type === 'tool/call'`，只记**子会话**（`origin === 'subagent'` 或 `delegationDepth > 0`；`isSeeded === true` 的 fork / 种子根**不算**；只有前面都不成立时才用非空 `parentSession` 兜底）—— 协调者自己的调用一条都不记。
 
 **为什么必须挂 profile 层**：profile 层（无 preset scope 标签）的 `ctx.on('session/event')` 能收到子会话**全部**事件（实测子会话 75 条事件含 10 条 `tool/call`，read/glob/grep/pwsh/write 全在）；一旦塞进 preset，监听器就带上了 preset 标签，只收得到本 preset 自己的事件。`{ global: true }` 在 profile 层**加不加零差异**（那选项的真实作用是穿透 preset 标签），所以本模块**不加**它，也不该依赖它。
 

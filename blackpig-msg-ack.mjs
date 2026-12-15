@@ -61,7 +61,7 @@ export const DEFAULT_MAX_LISTED = 5
  */
 export const MSG_ACK_KEY = Symbol.for('dsh-blackpig-mode:msg-ack:v1')
 
-/** 登记项状态：pending = 已发出未确认；claimed / discarded / timeout = 终态。 */
+/** 登记项状态：pending = 已发出未确认；timeout = 超时未认领（仍可被迟到 claimed / discarded 确认）；claimed / discarded = 终态。 */
 const PENDING = 'pending'
 
 /**
@@ -484,9 +484,14 @@ export function apply(ctx, config) {
     try { console.log(`blackpig-msg-ack: ${message}`) } catch { /* ignore */ }
   }
 
-  /** 标记一条消息的终态；已终态就不重复标（claimed 之后再来 discarded 不改写)。 */
+  /**
+   * 标记一条消息的终态；已终态就不重复标（claimed 之后再来 discarded 不改写)。
+   * 2026-12-16：`timeout` 不是最终态 —— 迟到的真实 claimed / discarded 仍能确认它
+   * （否则过期告警会永久留在快照里）。已 claimed/discarded 的不再被任何后续事件改写。
+   */
   const mark = (record, status, now) => {
-    if (record.status !== PENDING) return false
+    const lateConfirm = record.status === 'timeout' && (status === 'claimed' || status === 'discarded')
+    if (record.status !== PENDING && !lateConfirm) return false
     record.status = status
     if (status === 'claimed') record.claimedAt = now
     else if (status === 'discarded') record.discardedAt = now

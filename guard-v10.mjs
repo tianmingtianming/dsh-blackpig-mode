@@ -1823,21 +1823,25 @@ function delegationBriefText(exec) {
   return parts.join('\n')
 }
 
-/** 这条失败是否已在这次 brief 里被提到（大小写不敏感；code 允许只含前 20 字片段）。 */
+/** brief 里至少要引用这么多个连续字符的「错误原文」才算交代（16 个；不含 code / tool name）。 */
+const FAILED_STEP_MIN_ORIGINAL_CHARS = 16
+
+/**
+ * 这条失败是否已在这次 brief 里被交代（只看错误原文 snippet，大小写 / 空白不敏感）。
+ *
+ * fail-closed：entry.snippet 为空（没有可核验的原文）⇒ 永远不算「已提到」。
+ * 只写 tool 名或只写 code 不再放行；brief 必须含有错误原文本身或其中一段至少
+ * {@link FAILED_STEP_MIN_ORIGINAL_CHARS} 个连续字符的片段（便于引用长错误时只摘相关句）。
+ * 原文短于该长度时必须整段出现，不能用零碎碎片凑过去。
+ */
 function failureMentionedIn(brief, entry) {
-  const haystack = brief.toLowerCase()
-  const needles = []
-  const code = typeof entry?.code === 'string' ? entry.code : ''
-  const tool = typeof entry?.tool === 'string' ? entry.tool : ''
-  if (code !== '') {
-    needles.push(code)
-    if (code.length > 20) needles.push(code.slice(0, 20))
-  }
-  if (tool !== '') needles.push(tool)
-  for (const needle of needles) {
-    const text = needle.trim().toLowerCase()
-    if (text === '') continue
-    if (haystack.includes(text)) return true
+  const original = normalizeFailureText(entry?.snippet).toLowerCase()
+  if (original === '') return false
+  const haystack = normalizeFailureText(brief).toLowerCase()
+  if (haystack === '') return false
+  if (original.length < FAILED_STEP_MIN_ORIGINAL_CHARS) return haystack.includes(original)
+  for (let at = 0; at + FAILED_STEP_MIN_ORIGINAL_CHARS <= original.length; at += 1) {
+    if (haystack.includes(original.slice(at, at + FAILED_STEP_MIN_ORIGINAL_CHARS))) return true
   }
   return false
 }
@@ -1941,7 +1945,7 @@ function installFailedStepsGate(options) {
         cleared.push(entry)
         continue
       }
-      // ① brief 里已经带上这段失败（错误码 / 工具名 / 错误码前 20 字）→ 已处理。
+      // ① brief 里已经带上这段失败的可核验错误原文片段 → 已处理（只写工具名 / 错误码不算）。
       if (brief !== '' && failureMentionedIn(brief, entry)) {
         cleared.push(entry)
         continue
@@ -4109,3 +4113,9 @@ export function apply(ctx, config) {
     }
   })
 }
+
+/**
+ * 离线验证用只读探针：直接验证「错误原文是否在 brief 中」的形式判据。
+ * 生产逐字用的就是同一个 `failureMentionedIn()`。
+ */
+export const __testFailureGate = { failureMentionedIn, failureFrom, installFailedStepsGate }

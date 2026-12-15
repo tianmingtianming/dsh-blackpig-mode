@@ -207,8 +207,10 @@ function dispatchTaskState() {
 /**
  * 这条事件所属的会话是不是**子会话**（工人），而不是协调者自己。
  *
- * 三个判据任一为真即算：`origin === 'subagent'`（宿主给子会话打的分类）、
- * `parentSession` 非空（直接创建者）、`delegationDepth > 0`（持久化的派发深度）。
+ * 判据与 guard-v10 / subtalk 的 `isDelegatedChild` 同口径（四信号）：`origin === 'subagent'`、
+ * `delegationDepth > 0`、`isSeeded` 取反排除、兜底的 `parentSession` 非空。
+ * fork / 种子会话（`isSeeded: true` 且有 parentSession）的 parentSession 只是历史来源，
+ * 它是新的一条根、不是被委派的工人 —— 不能把 fork 根的 read/write 记成工人足迹。
  * 三条都读不到就当**不是**子会话 —— 宁可少记，绝不把协调者的调用记成工人的。
  *
  * @param session - `session/event` 的第一个参数。
@@ -219,8 +221,10 @@ function isSubagentSession(session) {
     const header = session?.header
     if (header === undefined || header === null) return false
     if (header.origin === 'subagent') return true
-    if (typeof header.parentSession === 'string' && header.parentSession !== '') return true
     if (typeof header.delegationDepth === 'number' && header.delegationDepth > 0) return true
+    // fork / 种子根会话：parentSession 只是历史来源，不是被委派的工具面。
+    if (header.isSeeded === true) return false
+    if (typeof header.parentSession === 'string' && header.parentSession !== '') return true
   } catch {
     // header 读抛错 ⇒ 当不是子会话（不记）。
   }

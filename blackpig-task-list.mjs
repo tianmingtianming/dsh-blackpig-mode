@@ -167,10 +167,11 @@ function render(_args, value) {
 /**
  * 回执正文的行（渲染的纯逻辑，导出给离线单测直接调；`render()` 只是包成协议要求的形状）。
  *
- * 带 worker 的行，报告状态只在「台账里这条 childId 还在」时出现：
- *   · 在、且 `reportAt > 0` ⇒ `已报告`；
- *   · 在、但没有 `reportAt` ⇒ `报告未到`；
- *   · 不在（条目已被 CLOSE 删掉）或台账读不到 ⇒ 只印 `worker <id8>`，**不印任何报告字样**。
+ * 带 worker 的行，报告状态取自**该问题下这个 worker 自己的 `status`**（`reported` ⇒ `reported`，
+ * 其余 ⇒ `no report yet`）；不再读 missions 台账的 `reportAt`——同一 childSessionId 会被复用，
+ * 按 childId 读 `reportAt` 会把前一个问题的报告错挂到后一个问题。
+ * 台账这里仍用来判断该 childId 是否还在（条目已被 CLOSE 删掉或台账读不到时只印
+ * `worker <id8>`，**不印任何报告字样**）和提供该 child 的用量行。
  *
  * @param value - 工具输出值（`message` / `reason` / `kept` / `items` / `sessionId`）。
  * @returns {string[]} 行数组（含可能的空串，调用方负责过滤）。
@@ -200,9 +201,17 @@ export function taskListReceiptLines(value) {
           return `${line} worker ${id8} [${workerStatus}]`
         }
         const entry = workerState.byChild.get(workerId)
-        const reported = Number.isFinite(entry?.reportAt) && entry.reportAt > 0
+        // 2026-12-16：报告是否到达只看该问题下这个 worker 自己的结算状态，不再按 childId
+        // 读 missions.reportAt（复用同一 worker 时那可能是上一个问题的旧报告）。
+        const reported = workerStatus === QUESTION_WORKER_REPORTED
+        // 本次派活的时间线用该 worker 自己的 startedAt/settledAt；台账的 reportAt 可能属于
+        // 上一次复用，绝不能拿来算 took（也不跨问题借 reportAt）。
+        const metricEntry = { ...entry, childId: workerId }
+        if (Number.isFinite(worker?.startedAt)) metricEntry.dispatchedAt = worker.startedAt
+        if (reported && Number.isFinite(worker?.settledAt)) metricEntry.reportAt = worker.settledAt
+        else delete metricEntry.reportAt
         // 2026-12-11（C3）：用量行跟在条目下面 —— 数字与括号注解必须同一行，取不到就整行不出现。
-        const metricLines = missionMetricsLines(entry, workerState.settled, Date.now())
+        const metricLines = missionMetricsLines(metricEntry, null, Date.now())
         return [
           `${line} worker ${id8} [${workerStatus}] ${reported ? 'reported' : 'no report yet'}`,
           ...metricLines.map((m) => '  ' + m),
@@ -251,6 +260,46 @@ export function taskListOf(sessionId) {
 
 /** 回合计数表最多记多少个会话（超出淘汰最早记的，防止进程内无限增长）。 */
 const MAX_TURN_SESSIONS = 256
+
+/** 会话桶（问题清单）最多记多少个会话。超出时先淘汰没有 running worker 的旧桶。 */
+const MAX_TASK_SESSIONS = 256
+
+/** 这个桶里是否还有 running worker（有则尽量不淘汰）。 */
+function bucketHasRunningWorker(bucket) {
+  try {
+    if (bucket === null || typeof bucket !== 'object' || !Array.isArray(bucket.items)) return false
+    return bucket.items.some((item) =>
+      Array.isArray(item?.workers) &&
+      item.workers.some((worker) => worker?.status === QUESTION_WORKER_RUNNING))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 会话桶超过上限时淘汰旧桶（当前会话绝不删）。
+ *
+ * 两轮：① 先淘汰**没有 running worker**的最旧桶（插入顺序最前 = 最早见到）；
+ * ② 仍超限（旧桶全在跑）才退到淘汰最旧的其余桶；当前会话始终保留。
+ * 这样有活动 worker 的桶不会被一个新会话随手踢掉，同时 size 仍有界。
+ */
+function evictTaskSessions(keepSessionId) {
+  const sessions = taskListState().sessions
+  if (sessions.size <= MAX_TASK_SESSIONS) return
+  const candidates = []
+  for (const [sessionId, bucket] of sessions) {
+    if (sessionId === keepSessionId) continue
+    candidates.push([sessionId, bucket])
+  }
+  for (const [sessionId, bucket] of candidates) {
+    if (sessions.size <= MAX_TASK_SESSIONS) return
+    if (!bucketHasRunningWorker(bucket)) sessions.delete(sessionId)
+  }
+  for (const [sessionId] of candidates) {
+    if (sessions.size <= MAX_TASK_SESSIONS) return
+    sessions.delete(sessionId)
+  }
+}
 
 /**
  * 记一个会话「见过的最大回合号」。
@@ -304,6 +353,7 @@ function ensureBucket(sessionId, turn) {
   if (bucket === undefined || bucket === null || typeof bucket !== 'object' || !Array.isArray(bucket.items)) {
     bucket = { items: [], turn: 0 }
     state.sessions.set(sessionId, bucket)
+    evictTaskSessions(sessionId)
   }
   if (bucket.turn === undefined || !Number.isFinite(bucket.turn)) bucket.turn = 0
   return bucket
@@ -544,16 +594,23 @@ export function noteDispatchWithoutLedger(sessionId, questionId, childSessionId,
 /**
  * 结算一个 worker（看门狗 / 超时扫描调用）。
  *
- * 幂等：同一个 childSessionId 只认第一次结算（已结算的再次结算返回
- * `already-settled`，不覆盖原状态），避免 `turn/end` 与 `subagent/end` 双入口
- * 把同一次失败记两遍。
+ * 同一个 childSessionId 可能同时登记在多个问题下（q1/q5 共用、q2/q7 复用），所以这里
+ * 遍历所有命中项、逐一结算，不再命中第一个就 break。
+ *
+ * 状态机：`running` 的首次结算生效；`timeout` 只是「还没回来」的降级标记，之后真实到达的
+ * 报告 / 失败 / 空报告可以把 timeout 升级成 reported / failed / empty-report（超时不是终局）。
+ * `failed` 之后若真实报告到达，也允许 failed → reported（用户 2026-12-16 裁定：非 completed
+ * 的 turn/end 可能只是暂时失败，closing report 才是最终事实）；`reported` 不再被覆盖，
+ * `empty-report` 保持终态不做升级（已经结算为「没有报告」，不能靠后来片段把「空」改写成有报告）。
+ * 其余已终态不重复结算（幂等，避免 turn/end 与 subagent/end 双入口重复结算同一状态）。
  *
  * @param sessionId - 协调者会话 id。
  * @param childSessionId - 子会话 id。
  * @param status - `reported | failed | empty-report | timeout`。
  * @param options - `{ now? }`。
- * @returns `{ ok: true, questionId, item, text }` 或 `{ ok: false, reason }`。
- *   `text` 是结算后整会话的待齐提醒正文（可能为空字符串）。
+ * @returns `{ ok: true, questionId, questionIds, item, items, settled, text }` 或
+ *   `{ ok: false, reason, questionId?, questionIds?, status? }`。
+ *   `questionIds` = 本次被更新状态的全部问题 id；`text` = 重算后的待齐提醒正文（可能为空串）。
  */
 export function settleQuestionWorker(sessionId, childSessionId, status, options = {}) {
   if (typeof sessionId !== 'string' || sessionId === '') return { ok: false, reason: 'no-session' }
@@ -564,25 +621,43 @@ export function settleQuestionWorker(sessionId, childSessionId, status, options 
   const bucket = taskListOf(sessionId)
   if (bucket === undefined) return { ok: false, reason: 'no-list' }
   const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
-  let found = null
+  const matches = []
   for (const item of bucket.items) {
     const workers = ensureWorkersOf(item, now)
-    const entry = workers.find((worker) => worker?.childSessionId === childId)
-    if (entry === undefined) continue
-    found = { item, entry }
-    break
+    for (const entry of workers) {
+      if (entry?.childSessionId === childId) matches.push({ item, entry })
+    }
   }
-  if (found === null) return { ok: false, reason: 'worker-unknown' }
-  if (found.entry.status !== QUESTION_WORKER_RUNNING) {
-    return { ok: false, reason: 'already-settled', questionId: String(found.item.id), status: found.entry.status }
+  if (matches.length === 0) return { ok: false, reason: 'worker-unknown' }
+  const settled = []
+  for (const match of matches) {
+    const current = match.entry.status
+    const canSettle = current === QUESTION_WORKER_RUNNING ||
+      (current === QUESTION_WORKER_TIMEOUT && status !== QUESTION_WORKER_TIMEOUT) ||
+      (current === QUESTION_WORKER_FAILED && status === QUESTION_WORKER_REPORTED)
+    if (!canSettle) continue
+    match.entry.status = status
+    match.entry.settledAt = now
+    match.item.updatedAt = now
+    settled.push(match)
   }
-  found.entry.status = status
-  found.entry.settledAt = now
-  found.item.updatedAt = now
+  if (settled.length === 0) {
+    return {
+      ok: false,
+      reason: 'already-settled',
+      questionId: String(matches[0].item.id),
+      questionIds: [...new Set(matches.map((match) => String(match.item.id)))],
+      status: matches[0].entry.status,
+    }
+  }
+  const questionIds = [...new Set(settled.map((match) => String(match.item.id)))]
   return {
     ok: true,
-    questionId: String(found.item.id),
-    item: found.item,
+    questionId: questionIds[0],
+    questionIds,
+    item: settled[0].item,
+    items: settled.map((match) => match.item),
+    settled: settled.length,
     text: pendingReminderText(sessionId, now),
   }
 }

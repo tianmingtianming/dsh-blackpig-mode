@@ -45,6 +45,21 @@ export const PENDING_MIN_INTERVAL_MS = 5 * 60 * 1000
 /** 进程内待齐提醒状态：`{ bySession: Map<sessionId, { text, at }> }`。 */
 const PENDING_STATE_KEY = Symbol.for('dsh-blackpig-mode:pending-reminder:v1')
 
+/**
+ * 去重用的规范化正文：把 running 明细里每个 `id8 时长` 的易变时长换成占位符。
+ *
+ * 展示文本仍保留真实耗时（`pendingReminderOf()` 返回原文本）；这里只用于
+ * 「同一状态是否没变」的比较。否则 `3s → 4s` 就像新文本，5 分钟同文闸门永远命中不了，
+ * 每轮 progress_update 都会产生一条新 runtime-context 快照。
+ * 只抹掉「8 位 worker id 后面的时长」，不动 timeout 的已结算时长（它不随时间变）。
+ */
+function pendingReminderDedupeKey(text) {
+  return String(text ?? '').replace(
+    /\b([0-9a-f]{8})\s+\d+(?:h(?:\d+m)?|m(?:\d+s)?|s)\b/gi,
+    '$1 #',
+  )
+}
+
 /** 取（或建）待齐提醒状态。 */
 function pendingStateOf() {
   let bag = globalThis[PENDING_STATE_KEY]
@@ -58,8 +73,10 @@ function pendingStateOf() {
 /**
  * 写入一条待齐提醒（由 watchdog 在「回来一个但未齐」时调用）。
  *
- * 去重口径：正文逐字相同且距上次写入不足 {@link PENDING_MIN_INTERVAL_MS}
- * ⇒ 不重复注入；正文变化 ⇒ 立即更新；空正文 ⇒ 撤下快照。
+ * 去重口径：把 running 明细里的易变耗时按 {@link pendingReminderDedupeKey} 抹平后
+ * 正文相同且距上次写入不足 {@link PENDING_MIN_INTERVAL_MS} ⇒ 不重复注入；
+ * 状态真的变化（worker 集合/状态/结算变了）⇒ 立即更新；空正文 ⇒ 撤下快照。
+ * 展示用的 `text` 仍含原耗时，不改文案。
  *
  * @param sessionId - 协调者会话 id。
  * @param text - 提醒正文（多行）；空串表示撤下。
@@ -78,7 +95,8 @@ export function setPendingReminder(sessionId, text, at) {
     try { console.log('blackpig-ctx-reminder: [PENDING] cleared') } catch { /* ignore */ }
     return { changed: true, text: '' }
   }
-  if (existing !== undefined && existing.text === value && now - existing.at < PENDING_MIN_INTERVAL_MS) {
+  if (existing !== undefined && now - existing.at < PENDING_MIN_INTERVAL_MS &&
+    pendingReminderDedupeKey(existing.text) === pendingReminderDedupeKey(value)) {
     return { changed: false, text: value }
   }
   state.bySession.set(sessionId, { text: value, at: now })

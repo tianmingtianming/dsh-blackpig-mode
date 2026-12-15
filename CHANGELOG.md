@@ -1,6 +1,21 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-01
+## 2026-12-16（版本 1.2.0）：待齐/回执/失败闸/声明票等 9 个已证实缺陷
+
+**版本 1.2.0（2026-12-16）：本版本由离线验证副本（inproc 41/41、fileguard 13/13、host 5/5、verify.ps1 -StrictSizes FAIL 0 / exit 0）同步进生产并发版；版本号由 1.1.0 升至 1.2.0；DSH 未重启，重启由下一阶段单独执行。**
+
+- **B-01 失败必改派闸**：`guard-v10.mjs` 的 `failureMentionedIn()` 只认 `entry.snippet` 里的错误原文（整段或至少 16 个连续字符，大小写/空白归一）；只写 tool 名或 error code 不再放行；entry 没有原文 snippet 时 fail closed。同步 `verify.ps1` 字节表。
+- **B-02 消息回执**：`blackpig-msg-ack.mjs` 的 `mark()` 允许 `timeout` 后被真实 `agent/inbox/claimed` / `discarded` 确认（刷新终态、撤下 overdue 告警）；已发超时唤醒的 `wakeSentAt` 不重置、不重复唤醒；PENDING 期行为不变。
+- **B-04 待齐提醒去重**：`blackpig-ctx-reminder.mjs` 的 5 分钟同文比较改用规范化正文——忽略 running 行里 `id8 时长` 的易变耗时（展示文本仍保留真实耗时）；`blackpig-task-list.mjs` 的 `progress_update(checking)` 在状态不变时 `changed=false`、无新快照，新 worker / 状态变化 / 结算立即推送。
+- **B-05 工人足迹**：`blackpig-worklog.mjs` 的 `isSubagentSession()` 加 `header.isSeeded === true → false`（与 guard-v10 / subtalk 同口径）；fork 根不再写 worklog，真子会话仍写。
+- **B-06 UNC 声明根**：`blackpig-file-guard.mjs` 识别 UNC 共享根（`\\server\share` → `//server/share` 两段）与盘符根同等判 `scope-too-wide`；`\\server\share\sub` 合法。
+- **B-07 多张声明票**：同 session `scopePending` 从单槽改为票数组，同回合可并存多张声明票（各自按 uses / TTL / 回合结束失效，FIFO 取用；后声明不再覆盖旧票的剩余 uses）；`tools/post-execute` 仍只释放本次 claim，回执文案与 `[SCOPE <id8>]` 锚点不变。
+- **B-08 会话桶上限**：`blackpig-task-list.mjs` 的 `sessions` Map 加 256 上限，超限先淘汰无 running worker 的最旧桶、再淘汰最旧桶；当前会话始终不丢。
+- **B-09 section-mute 失败取向**：`section-mute.mjs` 的 `system-prompt/assemble` 处理段异常时只 warn 并原样返回下游 decision；`next()` 自己抛错时记日志后原样 rethrow（没有 decision 可返还）。
+- **第 9 项 迟到报告升级**：`settleQuestionWorker()` 允许 `failed → reported`（用户裁定：非 completed 的 turn/end 可能只是暂时失败，closing report 是最终事实）；`timeout` 的迟到报告/失败/空报告升级保持；`empty-report` 保持终态不升级，`reported` 不再被覆盖；`questionWorkerLine` 随状态重算后提醒撤下。
+- **文档/断言**：README 的待齐提醒、失败闸、scope、worklog 段已按上述口径更新；`verify.ps1` 的 `$expected` 表同步全部改动的 7 个源码模块字节数（`guard-v10 228136`、`blackpig-msg-ack 34303`、`blackpig-task-list 75096`、`blackpig-ctx-reminder 26590`、`blackpig-worklog 31292`、`blackpig-file-guard 199917`、`section-mute 13654`），STRICT 跑过 FAIL 0 / WARN 0。
+
 ## 2026-12-15（版本号仍 1.1.0）：删 guard-v10.mjs 投递层死代码
 
 **版本号仍是 1.1.0**，不新建 tag；同版本按日期追加。本次只改 `guard-v10.mjs`（228,364 → 221,620 B）与包内 `verify.ps1`（同步字节表），其它文件一行未动。
@@ -10,19 +25,15 @@
 - **注释**：原成段「不许删 / 三道防线」注释改为一句话说明该层已删除，避免后人误以为投递层仍在生效。
 - **verify.ps1**：字节表 `guard-v10.mjs` 期望值改为 2026-12-15 实测 221,620；无断言锚定被删字符串，未放宽任何断言。
 
-**同日第二轮（离线 10/10 验通后同步进生产）：rc.2 兼容修复 + 目录锁复活顺序 + `setRoot` 根注册表。** 版本号仍 1.1.0，不新建 tag；本轮回写 10 个文件：`guard-v10.mjs`（221,620 → 227,274 B）、`blackpig-file-guard.mjs`（164,093 → 173,010 B）、`blackpig-task-list.mjs`（66,032 → 71,189 B）、`blackpig-roster.mjs`（220,936 → 224,625 B）、`blackpig-coverage-gate.mjs`（11,412 → 16,281 B）、`blackpig-ctx-reminder.mjs`（20,208 → 24,452 B）、包内 `cordis.patch.yml`（52,178 → 52,269 B）、`README.md`（98,599 → 98,658 B）、`verify.ps1`（104,666 → 104,754 B）、`dsh-bp-worker-restrict\index.mjs`（6,991 → 9,703 B）。同步方式为逐文件 `Copy-Item` 覆盖（离线副本为准），10 个文件 sha256 与离线逐位相同；`verify.ps1` 保持 `EF BB BF` + LF。
+**同日第二轮：修 `toolSurfaceHas()` 的 rc.2 兼容缺陷（工具面读不到 ⇒ 声明闸静默失效）。** 版本号仍 1.1.0，不新建 tag；本次只改 `blackpig-file-guard.mjs`（164,093 → 170,087 B）与包内 `verify.ps1`（104,666 → 104,691 B，仅同步字节表），`package.json` / `cordis.patch.yml` 一行未动。
 
-- **修 `toolSurfaceHas()` / `tools.resolve()` / `agentTeams.tryMembership()` 的 rc.2 失效**：宿主 rc.2 删掉了 `tools.schemas` / `tools.resolve` / `tryMembership`，这三处按旧形状取数全部落空（工具面判据恒假、成员关系恒空），改走 rc.2 现存入口后恢复。
-- **修 `workingDirectory.ensure()` 空参签名错配**：rc.2 该方法是 `(agent, signal?)`，旧调用空参调用导致解析失败；按新签名传参后恢复。
-- **修目录锁复活判定顺序**：心跳原先排在「回合已结束 / 持有者已死」之前判定，会让已死的持有者因心跳残留而被判成活着、锁不回收；改为先判终态再看心跳，心跳不再否决「回合已结束 / 持有者已死」。另修 `dirKeyOf` 对 `.` / `..` 的字面归一，避免同一目录因写法不同被判成不冲突。
-- **修三条误报**：① 派活登记失败时不再旁路（原先登记失败会静默继续，导致后续判据拿到空登记）；② `[STALE-OPEN]` 加去重与次数上限，不会对同一条目重复刷；③ 有 worker 真在跑时不再提醒。
-- **删 `teamMembershipOf` 死代码 + 清过期注释**：该函数已无调用方，连同指向它的过期注释一并删除。
-- **删 `guard-v10.mjs` 投递层死代码**：rc.2 起 `system-prompt/assemble` 不再携带 `tools`，该层每次都在「工具不存在就原样返回」处退出，属确认失效的死代码。
-- **新增 `setRoot` 透传 + 过滤根注册表**：worker 白名单 13 项、协调者白名单按 `DEFAULT_KEEP`，`cua_run_code` 从两边工具面彻底消失，且为 fail-open（根注册表没命中时放行，不会把工具面误删空）。
-- **人格第 1 段两处处方冲突已分清时点**：同一段里两条互相矛盾的处方各标注生效时点，不再互相打架。
-- **新增自动锁**：`AUTO_SCOPE_TOOLS`（`write`/`edit` 从 `file_path` 推目录，`apply_patch` 从 `input` 的 patch 语法解析 `*** Add/Update/Delete File` 与 `*** Move to` 路径），不声明也能过闸、但仍做目录冲突检查并登记 claim；`pwsh` 仍需手动声明；通用规则因误判/漏判已放弃（保留说明）。
-- `blackpig-ctx-reminder`：preset 读不到（冷启动）时改用工具面是否含 `blackpig_progress_update` 判定，不再因 preset 暂时不可读而永不提醒；preset 明确 false 时不激活；工具面也读不到时不激活并 warn
-- **同日同步离线改动（`blackpig-file-guard.mjs`、`section-mute.mjs`，版本号仍 1.1.0）**：`blackpig_scope` 票改为回合边界——默认本回合内可多次使用，`uses` 为 1–50，回合结束、1 小时兜底 TTL 到期或次数用完即作废；新增 `paths`（文件/目录，按 `fs.stat` 判定）与文件级锁几何（文件目标只锁该文件，目录目标锁其整棵子树）；自动锁改为锁文件本身；单次声明锁目标上限 8→64；工具说明补上 cooperative lock 三句与「多文件可声明目录」。`section-mute` 为协调者静音 CUA 段，并新增 `config.mode: 'worker'` 模式（摘 worker 的 CUA 段与 `present` 提醒）。`verify.ps1` 字节表同步：`blackpig-file-guard.mjs` 184,265→198,130、`section-mute.mjs` 8,696→12,762。〔2026-12-15 改·事实〕
+- **症状**：宿主 0.3.0-rc.2 **已删除** `ctx.tools.schemas()`（迁移说明原文：`schemas()` / `definitions()` 没有替代方法，`ctx.tools.getAll()` 列出的是根注册表的条目），而 `toolSurfaceHas()` 只认 `tools.schemas` ⇒ 在 rc.2 上恒返回 `undefined`。`scopeToolReachable()` 旧代码又把 `undefined` 当「加闸」⇒ 声明闸在黑猪树里**静默 fail-closed**，与它自己注释写的「读不到 ⇒ 放行」正好相反。
+- **修法 ①（让判据在 rc.2 上真能判）**：`tools.schemas()` 还在时仍走旧路（向后兼容，行为不变）；否则按 `tools.visible(scope)`（已按 restriction 过滤的可见面，Map）→ `tools.getAll(scope)`（原生根下每条可见工具定义）→ `tools.names(scope)`（`known` + `restrictable`）逐路 `try`，第一个能给出**非空**名字集合的一路说了算；全都读不到、或面是空的（组装未完成）⇒ 返回 `undefined`，不瞎猜。
+- **修法 ②（修兜底极性，与注释对齐）**：`has === undefined` 改为 **跳过闸门**（`return false`）并 `warn` 一次（每个 agent 一条、不静默）：`could not read this session's tool surface (...) so the declaration gate is SKIPPED for it.`。`has === false` 仍是跳过 + warn（原文案一字未动），`has === true` 仍是加闸；`catch` 分支同样改为跳过。取向：两个方向代价不对称 —— 少一道闸只损失并发保护，加错一道闸会把一个**可能根本没有这把工具**的 agent 的每一次写都拒掉。
+- **③ 那处不受影响**：`computeTreeVerdict()` 仍用 `toolSurfaceHas(root, BLACKPIG_MARK_TOOL) === true`；三态下 `false` 与 `undefined` 都不会落到 `'yes'`（已在调用点加注，避免后人把三态改成 `if (has)`）。
+- **验证（离线 HOME，三变量全指 `_bp-vhome`：`DSH_HOME` / `USERPROFILE` / `HOME`，开跑前回读打印）**：探针驱动离线副本里真实模块的 `apply({shellOnly:true})` 与 `tools/pre-execute` 闸门，六场景 `{A 面里有工具 ⇒ 拒 scope-required、B 被 restrict 掉 ⇒ 放行 + warn、C 无可读 API ⇒ 放行 + warn、D 空面 ⇒ 放行 + warn、E 黑猪判据读不到 ⇒ 保持 unknown 不加闸、F 旧宿主 schemas ⇒ 仍生效}`，判据 `"ok": true`。**不是完整 GUI 会话端到端**：探针直接调闸门处理器（假 cordis ctx + 真实模块 + `@deepseek-ai/dsh-fs` 的 FsError shim），宿主 AgentLoop 那一段未参与。
+- **verify.ps1**：字节表 `blackpig-file-guard.mjs` 改成 2026-12-15 实测 170,087；默认与 `-StrictSizes` 各跑一次，均 `FAIL 0 / WARN 0`、exit 0；无断言锚定被改字符串，未放宽任何断言。
+- **生产未动**：本轮只在离线副本（`_bp-vhome\.dsh\profiles\livetest\node_modules\dsh-blackpig-mode`）改；生产 `profiles\desktop\node_modules\dsh-blackpig-mode\blackpig-file-guard.mjs` 仍是 164,093 B / sha256 `DB6F98CB…E35D`。同步进生产与重启由用户决定。
 
 ## 2026-12-14（版本号仍 1.1.0）：shell 锁在长命令运行期间心跳续期，TTL 逃生口不再抢走活命令的锁
 

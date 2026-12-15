@@ -1176,7 +1176,7 @@ function state() {
       gone: new Map(),
       // ── blackpig_scope（2026-12-14）──
       // `scope`          : 目录锁表，键 = `${树根}\u0000${规范化目录}`，一个目录一条 claim
-      // `scopePending`   : 声明票 Map<sessionId, 票>（本回合内可多次使用，回合边界/兜底 TTL/uses 作废）
+      // `scopePending`   : 声明票 Map<sessionId, 票[]>（同回合可并存多张，各自按回合边界/兜底 TTL/uses 作废）
       // `scopeTurn`      : 每个会话当前回合号 Map<sessionId, turn>（agent/pre-step 记录）
       // `scopeActive`    : 正在执行的那次调用 Map<`c:<callId>`, { ticketId, readOnly, paths }>
       // `scopeTimers`    : 每条命令一个心跳 setInterval Map<ticketId, timer>
@@ -1928,6 +1928,19 @@ function segmentsOf(key) {
 }
 
 /**
+ * 目录声明是否宽到不该允许：盘符根 / POSIX 根（< 2 段），以及 **UNC 共享根**。
+ *
+ * UNC 的 `\\server\share` 经 dirKeyOf 归成 `//server/share` 恰好是 2 段，旧的
+ * `< 2` 段判据放它过去 —— 但共享根是整台共享的锁，和盘符根同级，必须同样
+ * `scope-too-wide`。合法的 `\\server\share\sub` 有 3 段、仍允许。
+ */
+function isScopeDirTooWide(key) {
+  const parts = segmentsOf(key)
+  if (parts.length < 2) return true
+  return String(key).startsWith('//') && parts.length === 2
+}
+
+/**
  * 两个目录的关系（**按路径段比较，不是裸 `startsWith`**）。
  *
  * `E:/ab` 与 `E:/a` 必须判成 `sibling`（裸 `startsWith` 会误判成父子），这是整个函数
@@ -2408,7 +2421,7 @@ function judgeScopeDirs(dirs, cwdKey, warn = () => {}, paths = []) {
   }
   for (const raw of dirList) {
     addTarget(raw, 'dir')
-    if (segmentsOf(dirKeyOf(raw)).length < 2) throw new FsError(scopeTooWideMessage(raw), SCOPE_TOO_WIDE)
+    if (isScopeDirTooWide(dirKeyOf(raw))) throw new FsError(scopeTooWideMessage(raw), SCOPE_TOO_WIDE)
   }
   for (const raw of pathList) {
     if (!isAbsDirPath(raw)) throw new FsError(scopeInvalidMessage(raw), SCOPE_INVALID)
@@ -2429,7 +2442,7 @@ function judgeScopeDirs(dirs, cwdKey, warn = () => {}, paths = []) {
     }
     if (info.isDirectory()) {
       addTarget(raw, 'dir')
-      if (segmentsOf(key).length < 2) throw new FsError(scopeTooWideMessage(raw), SCOPE_TOO_WIDE)
+      if (isScopeDirTooWide(key)) throw new FsError(scopeTooWideMessage(raw), SCOPE_TOO_WIDE)
     } else if (info.isFile()) {
       addTarget(raw, 'file')
     } else {
@@ -2807,7 +2820,14 @@ function declareScope(exec, args, ttlMs = SCOPE_DECL_TTL_MS) {
     turn: bag.scopeTurn.get(self),
     ttlMs: Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS,
   }
-  bag.scopePending.set(self, decl)
+  // 2026-12-16：同回合可以多张声明票并存。旧实现是单槽 `Map<sessionId, 票>`，
+  // 后声明会静默覆盖旧票、丢掉旧票剩余 uses；现在按会话存数组，追加新票、旧票保留。
+  const pendingBefore = bag.scopePending.get(self)
+  const pendingList = Array.isArray(pendingBefore)
+    ? pendingBefore
+    : (pendingBefore === undefined ? [] : [pendingBefore])
+  pendingList.push(decl)
+  bag.scopePending.set(self, pendingList)
   const stats = bag.scopeStats
   stats.declared += 1
   if (readOnly) stats.readOnlyDeclared += 1
@@ -3023,28 +3043,38 @@ function registerScopeTool(ctx, warn, ttlMs) {
  * @returns 票（ticketId 为本次使用的 id）或 `undefined`。
  */
 function takeScopeDeclaration(ctx, bag, sessionId, ttlMs) {
-  const decl = bag.scopePending.get(sessionId)
-  if (decl === undefined) return undefined
+  const pendingRaw = bag.scopePending.get(sessionId)
+  if (pendingRaw === undefined) return undefined
+  const pendingList = Array.isArray(pendingRaw) ? pendingRaw : [pendingRaw]
   const now = Date.now()
   const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS
-  const issuedAt = Number.isFinite(decl.at) ? decl.at : 0
-  const expired = now - issuedAt > ttl
   const turnState = agentTurnStateOf(ctx, sessionId)
   const ended = turnState === 'ended' || turnState === 'dead'
   const currentTurn = bag.scopeTurn.get(sessionId)
-  const turnChanged = decl.turn !== undefined && currentTurn !== decl.turn
-  if (expired || ended || turnChanged) {
+  const valid = []
+  for (const decl of pendingList) {
+    if (decl === null || typeof decl !== 'object') continue
+    const issuedAt = Number.isFinite(decl.at) ? decl.at : 0
+    const expired = now - issuedAt > ttl
+    const turnChanged = decl.turn !== undefined && currentTurn !== decl.turn
+    if (expired || ended || turnChanged) continue
+    if (decl.remaining !== null && decl.remaining !== undefined) {
+      if (!Number.isInteger(decl.remaining) || decl.remaining <= 0) continue
+    }
+    valid.push(decl)
+  }
+  if (valid.length === 0) {
     bag.scopePending.delete(sessionId)
     return undefined
   }
+  // FIFO：先用最老、仍有次数的有效票；新票不会把旧票挤掉。各自独立扣 uses。
+  const decl = valid[0]
   if (decl.remaining !== null && decl.remaining !== undefined) {
-    if (!Number.isInteger(decl.remaining) || decl.remaining <= 0) {
-      bag.scopePending.delete(sessionId)
-      return undefined
-    }
     decl.remaining -= 1
-    if (decl.remaining <= 0) bag.scopePending.delete(sessionId)
+    if (decl.remaining <= 0) valid.shift()
   }
+  if (valid.length === 0) bag.scopePending.delete(sessionId)
+  else bag.scopePending.set(sessionId, valid)
   return {
     ...decl,
     remaining: decl.remaining ?? null,
@@ -3370,7 +3400,13 @@ function installScopeGate(ctx, warn, ttlMs) {
           // 任何与当前 turn 对不上的票一律作废：包括「开票时没记录到 turn」的票
           // （插件中途加载等极端时序）——宁可让模型补一次声明，也不让它跨回合存活。
           const pending = bag.scopePending.get(id)
-          if (pending !== undefined && pending.turn !== turn) bag.scopePending.delete(id)
+          if (Array.isArray(pending)) {
+            const kept = pending.filter((decl) => decl?.turn === turn)
+            if (kept.length === 0) bag.scopePending.delete(id)
+            else if (kept.length !== pending.length) bag.scopePending.set(id, kept)
+          } else if (pending !== undefined && pending.turn !== turn) {
+            bag.scopePending.delete(id)
+          }
           bag.scopeTurn.set(id, turn)
         }
       } catch {
