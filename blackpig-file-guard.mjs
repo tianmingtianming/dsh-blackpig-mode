@@ -159,7 +159,8 @@ export const FS_STALE_OLD_VERSION_WRITE = 'FS_STALE_OLD_VERSION_WRITE'
  * TTL 基准值：默认 120 秒，可用环境变量覆盖（下限 30 秒）。
  *
  * 2026-12-14：树级 shell 锁已由 `blackpig_scope` 的**目录锁**替代（该实现已删除）；本值
- * 现在被 {@link SCOPE_DECL_TTL_MS} 复用为声明票寿命，因此常量名与数值都保留不动。
+ * 现在用于目录锁 claim 的回收 / 心跳 TTL。声明票的兜底 TTL 另见 {@link SCOPE_DECL_TTL_MS}
+ * （1 小时，不再复用本值），因此常量名与数值都保留不动。
  * 历史：2026-12-13 一个卡在 running 的 worker 曾把全进程 shell 锁住 200+ 秒，是当时引入
  * TTL 逃生口的直接原因；逃生口现在由 `acquireScopeDirs` 承担。
  */
@@ -205,7 +206,7 @@ export function resolveShellClaimTtlMs() {
 const SHELL_TURN_ENDED_STATES = new Set(['idle', 'finished', 'ended', 'disposed'])
 
 // ══════════════════════════════════════════════════════════════════════════════
-// blackpig_scope —— 目录级声明闸 + 目录锁（2026-12-14，取代上面的会话树级 shell 锁）
+// blackpig_scope —— 路径级声明闸 + 文件/目录锁（2026-12-14 目录锁；2026-12-15 文件粒度）
 // ══════════════════════════════════════════════════════════════════════════════
 //
 // ── 它解决什么 ────────────────────────────────────────────────────────────────
@@ -220,7 +221,7 @@ const SHELL_TURN_ENDED_STATES = new Set(['idle', 'finished', 'ended', 'disposed'
 //      有效声明票**，否则抛 `scope-required`。刻意不用「写类工具白名单」：宿主将来
 //      新增工具时，白名单漏登记会静默放行，而默认拒绝会让它先撞一次 `scope-required`
 //      —— 漏登记的方向反过来了。
-//   ② 目录锁：票里的目录**一次性全占**（任一条冲突 ⇒ 整单失败、一条都不登记，避免
+//   ② 路径锁：票里的文件 / 目录目标**一次性全占**（任一条冲突 ⇒ 整单失败、一条都不登记，避免
 //      半占造成「A 拿 d1 等 d2、B 拿 d2 等 d1」），命令结束（`tools/post-execute`
 //      回来）立即释放；心跳按**命令**续期，不按回合。
 //
@@ -282,8 +283,8 @@ const SCOPE_EXEMPT = new Set([
   'job_kill', 'remote_interrupt_session', 'remote_select_preset', 'remote_send_message',
 ])
 
-/** 一次声明最多几个目录（与工具 schema 的 `maxItems` 同源）。 */
-const SCOPE_DIRS_MAX = 8
+/** 一次声明最多几个锁目标（paths + dirs 合计；与工具 schema 的 `maxItems` 同源）。 */
+const SCOPE_DIRS_MAX = 64
 
 /** `note` 长度上限（只回显、不参与判定）。 */
 const SCOPE_NOTE_MAX = 120
@@ -294,8 +295,35 @@ const BLACKPIG_PRESET_ID = 'blackpigmodel'
 /** 黑猪树根的**工具面标记**：根会话工具面含这个工具 ⇒ 是黑猪树。 */
 const BLACKPIG_MARK_TOOL = 'blackpig_progress_update'
 
-/** 声明票寿命：与旧 shell claim TTL 同值（120 s），过期的票在取用时烧掉。 */
-const SCOPE_DECL_TTL_MS = DEFAULT_SHELL_CLAIM_TTL_MS
+/**
+ * 声明票兜底 TTL：**1 小时**（仅防「回合结束」信号丢失时票变永久）。
+ *
+ * 主边界是回合结束（当前 turn 改变 / agent 状态 ended）；本值是最后一道逃生口。
+ * 测试可用环境变量 {@link SCOPE_DECL_TTL_ENV} 临时调小；生产不设，恒为 1 小时。
+ */
+const SCOPE_DECL_TTL_MS = 60 * 60 * 1000
+
+/** 声明票兜底 TTL 的环境变量（**仅测试注入**；生产不设，默认用 1 小时）。 */
+const SCOPE_DECL_TTL_ENV = 'DSH_BLACKPIG_SCOPE_DECL_TTL_MS'
+
+/** `uses` 的合法范围（工具 schema 的 minimum / maximum 与此同源）。 */
+const SCOPE_USES_MIN = 1
+const SCOPE_USES_MAX = 50
+
+/** 解析声明票兜底 TTL：环境变量优先（仅测试调小），非法 / 缺失回落 1 小时。 */
+function resolveScopeDeclTtlMs() {
+  let raw
+  try {
+    raw = process.env?.[SCOPE_DECL_TTL_ENV]
+  } catch {
+    raw = undefined
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed)
+  }
+  return SCOPE_DECL_TTL_MS
+}
 
 /** 基线目录名（位于 `~/.dsh/` 下）。 */
 const STALE_DIR_NAME = 'blackpig-stale-guard'
@@ -1148,11 +1176,13 @@ function state() {
       gone: new Map(),
       // ── blackpig_scope（2026-12-14）──
       // `scope`          : 目录锁表，键 = `${树根}\u0000${规范化目录}`，一个目录一条 claim
-      // `scopePending`   : 声明票 Map<sessionId, 票>（一张票只覆盖**下一次**写类调用）
+      // `scopePending`   : 声明票 Map<sessionId, 票>（本回合内可多次使用，回合边界/兜底 TTL/uses 作废）
+      // `scopeTurn`      : 每个会话当前回合号 Map<sessionId, turn>（agent/pre-step 记录）
       // `scopeActive`    : 正在执行的那次调用 Map<`c:<callId>`, { ticketId, readOnly, paths }>
       // `scopeTimers`    : 每条命令一个心跳 setInterval Map<ticketId, timer>
       scope: new Map(),
       scopePending: new Map(),
+      scopeTurn: new Map(),
       scopeActive: new Map(),
       scopeTimers: new Map(),
     }
@@ -1160,7 +1190,7 @@ function state() {
   }
   // 旧副本 / HMR 留下的对象可能没有这几张表（或形状不对）：一律补成 Map，
   // 半损坏的状态比空状态更危险（可能让某个目录永远被判成「有主」）。
-  for (const table of ['scope', 'scopePending', 'scopeActive', 'scopeTimers']) {
+  for (const table of ['scope', 'scopePending', 'scopeActive', 'scopeTimers', 'scopeTurn']) {
     if (!(current[table] instanceof Map)) current[table] = new Map()
   }
   // 声明闸的诊断计数（只读、不参与判定）。
@@ -1929,9 +1959,15 @@ function isAbsDirPath(raw) {
   return /^[a-zA-Z]:[\\/]/.test(text) || text.startsWith('\\\\') || text.startsWith('/')
 }
 
-/** 目录锁的键：`(树根, 规范化目录)` 两段式。 */
-function scopeClaimKey(rootId, dirKey) {
-  return `${rootId}\u0000${dirKey}`
+/**
+ * 目录锁的键：`(树根, 规范化目录, 本次使用的 ticketId)` 三段式。
+ *
+ * 声明票可在本回合内多次使用（甚至被同一会话的并发调用同时使用），所以同一目录
+ * 可能同时有多条 claim；按每次使用的 ticketId 分键，post-execute 只释放本次调用的
+ * 那一条，不会把另一条还在运行的 claim 一起删掉。
+ */
+function scopeClaimKey(rootId, dirKey, ticketId) {
+  return `${rootId}\u0000${dirKey}\u0000${String(ticketId ?? '')}`
 }
 
 /** 读一个 agent 的 sessionId（`{ agent }` 形状即可）。 */
@@ -2253,22 +2289,25 @@ function sessionCwdKey(actor) {
 /** `scope-required` 的文案。 */
 function scopeRequiredMessage(tool) {
   return `cannot run "${String(tool)}": this call has no scope declaration. Call ${SCOPE_TOOL_NAME} first — ` +
-    'pass dirs (1-8 absolute directories the call will write) for a call that modifies files, ' +
+    `pass paths or dirs (1-${SCOPE_DIRS_MAX} absolute files or directories these calls will write) for calls that modify files, ` +
     'or readOnly: true for a call that modifies nothing. ' +
-    'One declaration covers exactly the next call and is consumed by it.'
+    'A declaration covers multiple calls for the rest of this turn (unlimited by default; pass uses: N to cap it). ' +
+    'It is voided when the turn ends, the fallback TTL expires, or its uses run out.'
 }
 
-/** `scope-conflict` 的文案（四要素：目录、持有者、已持有秒数、可执行的下一步）。 */
-function scopeConflictMessage(tool, dirKey, held, now) {
+/** `scope-conflict` 的文案（四要素：目标、持有者、已持有秒数、可执行的下一步）。 */
+function scopeConflictMessage(tool, target, held, now) {
   const seconds = Math.max(0, Math.round((now - (Number.isFinite(held?.at) ? held.at : now)) / 1000))
   const owner = held?.ownerSessionId ?? '<unknown>'
   const who = typeof held?.ownerLabel === 'string' && held.ownerLabel !== ''
     ? `"${held.ownerLabel}" (childSessionId=${owner})`
     : `childSessionId=${owner}`
-  return `cannot run "${String(tool)}": directory "${dirKey}" is claimed by another worker in the same session tree ` +
-    `(${who}, holding for ${seconds}s). they are serialized because the declared directories are the same, or one is a parent of the other. ` +
+  const targetKind = target?.kind === 'file' ? 'file' : 'directory'
+  const heldKind = held?.kind === 'file' ? 'file' : 'directory'
+  return `cannot run "${String(tool)}": ${targetKind} "${target?.key}" overlaps a ${heldKind} lock on "${held?.dirKey}" held by another worker in the same session tree ` +
+    `(${who}, holding for ${seconds}s). they are serialized because both lock the same target, or one declared directory contains the other target. ` +
     `next step, pick one: (1) wait for it to finish, then retry; (2) hand the command to that worker with blackpig_send_to_subagent ` +
-    `(agent_id=${owner}); (3) declare directories that do not overlap it.`
+    `(agent_id=${owner}); (3) declare paths or directories that do not overlap it.`
 }
 
 /** `scope-too-wide` 的文案。 */
@@ -2280,56 +2319,125 @@ function scopeTooWideMessage(dir) {
 }
 
 /** `scope-invalid` 的文案。 */
-function scopeInvalidMessage(dir) {
-  return `"${String(dir)}" is not an absolute directory path (expected e.g. E:\\work\\proj or /srv/proj), ` +
+function scopeInvalidMessage(raw) {
+  return `"${String(raw)}" is not an absolute path (expected e.g. E:\\work\\proj, E:\\work\\proj\\a.txt or /srv/proj), ` +
     'so it cannot be compared with other declarations. Declare absolute paths only.'
 }
 
 /** `scope-too-many` 的文案。 */
 function scopeTooManyMessage(count) {
-  return `this declaration lists ${String(count)} directories; at most ${SCOPE_DIRS_MAX} are supported. ` +
-    'Merge the ones that share a parent — but do not widen above the session working directory (the working directory itself is fine; a parent of it is refused as scope-too-wide).'
+  return `this declaration lists ${String(count)} lock targets (paths + dirs); at most ${SCOPE_DIRS_MAX} are supported. ` +
+    'If you are locking many files, declare their directory instead — one directory target covers them all. ' +
+    'Do not widen a directory above the session working directory (the working directory itself is fine; a parent of it is refused as scope-too-wide).'
+}
+
+/** 把声明票兜底 TTL 写成回执里的一小段。 */
+function describeScopeDeclTtl(ttlMs) {
+  const ms = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS
+  if (ms === SCOPE_DECL_TTL_MS) return '1 hour'
+  if (ms >= 60000) return `${Math.round(ms / 60000)} min`
+  if (ms >= 1000) return `${Math.round(ms / 1000)} s`
+  return `${Math.round(ms)} ms`
 }
 
 /** 声明成功后的回执正文（模型看到的那一行）。 */
 function scopeReceipt(decl) {
   const id = `[SCOPE ${decl.ticketId}]`
-  if (decl.readOnly === true) return `scope-declared: readOnly for your next call. ${id}`
+  const targets = Array.isArray(decl.targets)
+    ? decl.targets
+    : decl.dirKeys.map((key) => ({ key, kind: 'dir' }))
+  const scope = decl.readOnly === true
+    ? 'readOnly'
+    : `${targets.length} target(s) (${targets.map((target) => `${target.kind} ${target.key}`).join(', ')})`
+  const claim = decl.readOnly === true ? '' : ' will be claimed'
   const note = typeof decl.note === 'string' && decl.note !== '' ? ` note: "${decl.note}"` : ''
-  return `scope-declared: ${decl.dirKeys.length} dir(s) (${decl.dirKeys.join(', ')}) will be claimed by your next call.${note} ${id}`
+  const ttl = describeScopeDeclTtl(decl.ttlMs)
+  if (decl.uses === null || decl.uses === undefined) {
+    return `scope-declared: ${scope}${claim} for the rest of this turn; unlimited calls, ` +
+      `voided when the turn ends or the fallback TTL expires (${ttl}).${note} ${id}`
+  }
+  return `scope-declared: ${scope}${claim} for the rest of this turn, up to ${decl.uses} call(s); ` +
+    `voided when the turn ends, the uses run out, or the fallback TTL expires (${ttl}).${note} ${id}`
 }
 
 /**
- * 校验一次 `dirs` 声明。
+ * 校验一次声明：`dirs`（旧字段，全部按目录）与 `paths`（文件或目录，类型以 fs.stat 为准）。
  *
  * 判定顺序（第一条命中即抛，码与文案一一对应）：
- *   0. 条数不在 1..{@link SCOPE_DIRS_MAX} ⇒ `scope-too-many`
- *   1. 非绝对路径 ⇒ `scope-invalid`
- *   2. 只到盘符级 / UNC 根（段数 < 2，如 `E:\`）⇒ `scope-too-wide`
- *   3. 声明的是会话 cwd 的**严格祖先** ⇒ `scope-too-wide`（整盘根已被第 2 条先拦）
+ *   0. 条数合计不在 1..{@link SCOPE_DIRS_MAX} ⇒ `scope-too-many`
+ *   1. 非绝对路径 ⇒ `scope-invalid`；`paths` 里 stat 不到 / 既非文件也非目录同样 ⇒ `scope-invalid`
+ *   2. 目录目标只到盘符级 / UNC 根（段数 < 2，如 `E:\`）⇒ `scope-too-wide`
+ *   3. 目录目标是会话 cwd 的**严格祖先** ⇒ `scope-too-wide`（整盘根已被第 2 条先拦）
  *      cwd 本身（`same`）合法：工人 cwd 是 `E:\proj`、要写 `E:\proj\package.json` 时，
  *      唯一合法的窄声明就是 cwd 本身；cwd 的子目录（`descendant`）同样合法。
- *      ⚠️ 方向：`relateDir(decl, cwd)` 的 `'ancestor'` 表示 decl 是 cwd 的上级（更宽）⇒ 拒。
- *   4. 其余 ⇒ 通过；归一后去重（同一目录写两遍不算错，静默归一）。
+ *      ⚠️ `scope-too-wide` 只对目录目标适用：文件不是任何目录的祖先，文件目标不做宽度检查。
+ *   4. 其余 ⇒ 通过；归一后去重（同一目标写两遍不算错，静默归一）。
  *
  * 读不到 cwd（header 无 `cwd`）时**跳过第 3 条**而不是拒绝整张票：拒绝等于把黑猪树里
  * 所有写类调用焊死（没有票就一律 `scope-required`），方向错得比「少一道宽度检查」更严重。
  *
- * @param dirs - 原始 `args.dirs`。
+ * @param dirs - 原始 `args.dirs`（按目录）。
  * @param cwdKey - 会话 cwd 的规范化键（可能 undefined）。
  * @param warn - 日志通道。
- * @returns 规范化、去重后的目录键数组。
+ * @param paths - 原始 `args.paths`（绝对的现有文件或目录；类型以 fs.stat 为准）。
+ * @returns `{ dirKeys, pathKeys, targets }`，各自规范化、去重；targets 带 kind（'dir' | 'file'）。
  */
-function judgeScopeDirs(dirs, cwdKey, warn = () => {}) {
-  const list = Array.isArray(dirs) ? dirs : []
-  if (list.length > SCOPE_DIRS_MAX) throw new FsError(scopeTooManyMessage(list.length), SCOPE_TOO_MANY)
-  const keys = []
-  for (const raw of list) {
+function judgeScopeDirs(dirs, cwdKey, warn = () => {}, paths = []) {
+  const dirList = Array.isArray(dirs) ? dirs : []
+  const pathList = Array.isArray(paths) ? paths : []
+  const total = dirList.length + pathList.length
+  if (total > SCOPE_DIRS_MAX) throw new FsError(scopeTooManyMessage(total), SCOPE_TOO_MANY)
+  const targets = []
+  const seen = new Map()
+  const addTarget = (raw, kind) => {
     if (!isAbsDirPath(raw)) throw new FsError(scopeInvalidMessage(raw), SCOPE_INVALID)
     const key = dirKeyOf(raw)
     if (key === undefined) throw new FsError(scopeInvalidMessage(raw), SCOPE_INVALID)
-    if (segmentsOf(key).length < 2) throw new FsError(scopeTooWideMessage(raw), SCOPE_TOO_WIDE)
-    if (!keys.includes(key)) keys.push(key)
+    const previous = seen.get(key)
+    if (previous !== undefined) {
+      if (previous !== kind) {
+        throw new FsError(
+          `"${String(raw)}" was declared both as a directory and as a file; a path can only be one kind of lock target. Keep one declaration.`,
+          SCOPE_INVALID,
+        )
+      }
+      return
+    }
+    seen.set(key, kind)
+    targets.push({ key, kind })
+  }
+  for (const raw of dirList) {
+    addTarget(raw, 'dir')
+    if (segmentsOf(dirKeyOf(raw)).length < 2) throw new FsError(scopeTooWideMessage(raw), SCOPE_TOO_WIDE)
+  }
+  for (const raw of pathList) {
+    if (!isAbsDirPath(raw)) throw new FsError(scopeInvalidMessage(raw), SCOPE_INVALID)
+    const key = dirKeyOf(raw)
+    if (key === undefined) throw new FsError(scopeInvalidMessage(raw), SCOPE_INVALID)
+    let info
+    try {
+      info = fs.statSync(raw.trim())
+    } catch (error) {
+      const detail = error !== null && typeof error === 'object' && typeof error.code === 'string' && error.code !== ''
+        ? error.code
+        : (error instanceof Error ? error.message : String(error))
+      throw new FsError(
+        `"${String(raw)}" could not be classified with fs.stat (${detail}), so it is refused as scope-invalid. ` +
+          'paths entries must name an existing file or directory; declare absolute existing paths only.',
+        SCOPE_INVALID,
+      )
+    }
+    if (info.isDirectory()) {
+      addTarget(raw, 'dir')
+      if (segmentsOf(key).length < 2) throw new FsError(scopeTooWideMessage(raw), SCOPE_TOO_WIDE)
+    } else if (info.isFile()) {
+      addTarget(raw, 'file')
+    } else {
+      throw new FsError(
+        `"${String(raw)}" is neither a regular file nor a directory according to fs.stat, so it is refused as scope-invalid.`,
+        SCOPE_INVALID,
+      )
+    }
   }
   if (cwdKey === undefined) {
     if (!scopeCwdWarned) {
@@ -2337,24 +2445,27 @@ function judgeScopeDirs(dirs, cwdKey, warn = () => {}) {
       try {
         warn(
           'could not read the session working directory, so the "too wide" check is skipped for declarations ' +
-            'in this session; the declared directories are still locked against other workers.',
+            'in this session; the declared targets are still locked against other workers.',
         )
       } catch {
         // 日志不可用不影响判定。
       }
     }
-    return keys
-  }
-  for (const key of keys) {
-    // 2026-12-14 批次 2.5：只拒「声明是 cwd 的严格祖先」（E:\ 及其上级）。
-    // 声明 cwd 本身必须放行 —— 否则工人写 cwd 下的文件时无合法声明可用；
-    // 声明 cwd 的后代（更窄）本来就合法。判据写 `relateDir(decl, cwd) === 'ancestor'`，
-    // 方向与「decl 更宽」同向，避免再靠读注释推方向。
-    if (relateDir(key, cwdKey) === 'ancestor') {
-      throw new FsError(scopeTooWideMessage(key), SCOPE_TOO_WIDE)
+  } else {
+    for (const target of targets) {
+      const key = target.key
+      // 2026-12-14 批次 2.5：只拒「目录声明是 cwd 的严格祖先」（E:\ 及其上级）。
+      // 2026-12-15：文件目标不参与 —— 文件不是任何目录的祖先，不会把 cwd 祖先化。
+      if (target.kind === 'dir' && relateDir(key, cwdKey) === 'ancestor') {
+        throw new FsError(scopeTooWideMessage(key), SCOPE_TOO_WIDE)
+      }
     }
   }
-  return keys
+  return {
+    dirKeys: targets.filter((target) => target.kind === 'dir').map((target) => target.key),
+    pathKeys: targets.filter((target) => target.kind === 'file').map((target) => target.key),
+    targets,
+  }
 }
 
 // ── 自动声明（2026-12-15）：退回显式工具名单 AUTO_SCOPE_TOOLS ─────────────────────
@@ -2385,17 +2496,6 @@ function autoScopeTargetKey(raw, cwdKey) {
     return dirKeyOf(cwdKey + '/' + raw)
   }
   return dirKeyOf(raw)
-}
-
-/** 目标文件路径键 → 父目录键（盘符根 / POSIX 根自身没有可锁的父目录）。 */
-function parentDirKeyOfAutoTarget(targetKey) {
-  if (targetKey === undefined) return undefined
-  const segs = segmentsOf(targetKey)
-  if (segs.length <= 1) return undefined
-  if (targetKey.startsWith('//')) return '//' + segs.slice(0, -1).join('/')
-  if (targetKey.startsWith('/')) return '/' + segs.slice(0, -1).join('/')
-  const parent = segs.slice(0, -1).join('/')
-  return /^[A-Za-z]:$/u.test(parent) ? parent + '/' : parent
 }
 
 /**
@@ -2523,18 +2623,18 @@ function autoScopeApplyPatchPaths(input) {
   return paths
 }
 
-/** 名单内工具 → 参数里的路径字段 → 父目录键（去重）。名单外 / 取不到路径 / patch 解析失败 ⇒ []。 */
-function autoScopeDirsFromArgs(tool, args, cwdKey) {
+/** 名单内工具 → 参数里的路径字段 → 文件目标（去重）。名单外 / 取不到路径 / patch 解析失败 ⇒ []。 */
+function autoScopeTargetsFromArgs(tool, args, cwdKey) {
   const fields = Object.prototype.hasOwnProperty.call(AUTO_SCOPE_TOOLS, tool) ? AUTO_SCOPE_TOOLS[tool] : undefined
   if (fields === undefined) return []
-  const dirs = []
+  const targets = []
   const seen = new Set()
   const addPath = (raw) => {
-    const parent = parentDirKeyOfAutoTarget(autoScopeTargetKey(raw, cwdKey))
-    if (parent === undefined) return false
-    if (!seen.has(parent)) {
-      seen.add(parent)
-      dirs.push(parent)
+    const key = autoScopeTargetKey(raw, cwdKey)
+    if (key === undefined) return false
+    if (!seen.has(key)) {
+      seen.add(key)
+      targets.push({ key, kind: 'file' })
     }
     return true
   }
@@ -2553,35 +2653,40 @@ function autoScopeDirsFromArgs(tool, args, cwdKey) {
       continue
     }
     const values = Array.isArray(value) ? value : [value]
-    for (const raw of values) {
-      const parent = parentDirKeyOfAutoTarget(autoScopeTargetKey(raw, cwdKey))
-      if (parent === undefined || seen.has(parent)) continue
-      seen.add(parent)
-      dirs.push(parent)
-    }
+    for (const raw of values) addPath(raw)
   }
-  return dirs
+  return targets
 }
 
 /**
  * 没有手动票且工具在 {@link AUTO_SCOPE_TOOLS} 名单里时的自动声明：
- * 取路径 → 父目录 → 归一 → 与手动声明同一套宽度检查 → 同一 {@link acquireScopeDirs} 登记。
+ * 取参数里的路径 → 归一成**文件目标本身**（kind: 'file'）→ 同一 {@link acquireScopeDirs} 登记。
+ * 锁文件而不是父目录：同目录下不同文件的 worker 互不阻塞，同一文件仍然冲突；
+ * 文件落在别人占着的目录里仍然冲突（见 scopeClaimsOverlap）。
+ * 文件目标不适用于 scope-too-wide（文件不是任何目录的祖先）。
  * 返回 undefined = 不在名单 / 参数里没有可推导路径（调用方按原逻辑抛 scope-required）。
  */
 function autoScopeDeclaration(exec, tool, self, warn = () => {}) {
   const cwdKey = sessionCwdKey(exec)
-  const dirs = autoScopeDirsFromArgs(tool, exec?.arguments, cwdKey)
-  if (dirs.length === 0) return undefined
-  const dirKeys = judgeScopeDirs(dirs, cwdKey, warn)
+  const targets = autoScopeTargetsFromArgs(tool, exec?.arguments, cwdKey)
+  if (targets.length === 0) return undefined
+  if (targets.length > SCOPE_DIRS_MAX) throw new FsError(scopeTooManyMessage(targets.length), SCOPE_TOO_MANY)
+  const pathKeys = targets.map((target) => target.key)
   return {
-    ticketId: nextScopeTicketId(self, dirKeys, false),
+    ticketId: nextScopeTicketId(self, pathKeys, false),
     sessionId: self,
     at: Date.now(),
-    dirs,
-    dirKeys,
+    dirs: [],
+    paths: [],
+    dirKeys: [],
+    pathKeys,
+    targets,
     readOnly: false,
     note: undefined,
     auto: true,
+    uses: null,
+    remaining: null,
+    ttlMs: SCOPE_DECL_TTL_MS,
   }
 }
 
@@ -2592,30 +2697,46 @@ function nextScopeTicketId(sessionId, dirKeys, readOnly) {
   return createHash('sha256').update(seed, 'utf8').digest('hex').slice(0, 8)
 }
 
+/** 每次取用的自增序号（只用于每次使用 id 的唯一性，不参与判定）。 */
+let scopeUseSeq = 0
+
+/**
+ * 给一次**使用**发唯一的 ticketId：同一张声明票可能被并发使用，
+ * post-execute 只能释放这一次调用自己的 claim / 心跳，不能按声明 id 误释放别人的。
+ */
+function nextScopeUseId(declarationId) {
+  scopeUseSeq += 1
+  const seed = `${declarationId}\u0000${Date.now()}\u0000${scopeUseSeq}`
+  return createHash('sha256').update(seed, 'utf8').digest('hex').slice(0, 8)
+}
+
 /**
  * `blackpig_scope` 的 execute：只校验 + 记一张票，**不登记任何 claim**。
  *
- * 票是「下一次调用的入场券」：在 `tools/pre-execute` 里被取走并**立即烧掉**
- * （`scopePending.delete`），所以它既不会累积、也不会被隔一次调用偷走。
+ * 票可在**本回合内**多次使用：每次 `tools/pre-execute` 从 `scopePending` 取用并扣次数；
+ * 回合结束 / 兜底 TTL 到期 / `uses` 用完时作废（见 {@link takeScopeDeclaration}）。
  *
  * @param exec - ToolExecution（取 sessionId）。
  * @param args - 原始参数。
+ * @param ttlMs - 声明票兜底 TTL（默认 1 小时，测试可注入更短值）。
  * @returns 输出值（形状见 {@link SCOPE_OUTPUT_SCHEMA}）。
  */
-function declareScope(exec, args) {
+function declareScope(exec, args, ttlMs = SCOPE_DECL_TTL_MS) {
   const hasDirs = Array.isArray(args?.dirs) && args.dirs.length > 0
+  const hasPaths = Array.isArray(args?.paths) && args.paths.length > 0
+  const hasTargets = hasDirs || hasPaths
   const readOnly = args?.readOnly === true
   // 二选一：都不给 ⇒ scope-required；都给 ⇒ scope-conflict（同一张票不能既说写又说只读）。
-  if (!hasDirs && !readOnly) {
+  if (!hasTargets && !readOnly) {
     throw new FsError(
-      'nothing was declared: pass either dirs (1-8 absolute directories the next call will write) ' +
-        'or readOnly: true (the next call modifies nothing). Neither was given.',
+      `nothing was declared: pass either paths or dirs (1-${SCOPE_DIRS_MAX} absolute files or directories these calls will write) ` +
+        'or readOnly: true (these calls modify nothing). Neither was given.',
       SCOPE_REQUIRED,
     )
   }
-  if (hasDirs && readOnly) {
+  if (hasTargets && readOnly) {
     throw new FsError(
-      'dirs and readOnly were both given, but they are mutually exclusive: a call either writes some directories ' +
+      'paths/dirs and readOnly were both given, but they are mutually exclusive: a call either writes some targets ' +
         'or modifies nothing. Pick one.',
       SCOPE_CONFLICT,
     )
@@ -2623,20 +2744,41 @@ function declareScope(exec, args) {
   if (args?.dirs !== undefined && !Array.isArray(args.dirs)) {
     throw new FsError(scopeInvalidMessage(args?.dirs), SCOPE_INVALID)
   }
+  if (args?.paths !== undefined && !Array.isArray(args.paths)) {
+    throw new FsError(scopeInvalidMessage(args?.paths), SCOPE_INVALID)
+  }
+  const rawUses = args?.uses
+  let uses = null
+  if (rawUses !== undefined) {
+    if (!Number.isInteger(rawUses) || rawUses < SCOPE_USES_MIN || rawUses > SCOPE_USES_MAX) {
+      throw new FsError(
+        `uses must be an integer between ${SCOPE_USES_MIN} and ${SCOPE_USES_MAX}; ` +
+          `got ${JSON.stringify(rawUses)}. Omit uses for unlimited calls this turn.`,
+        SCOPE_INVALID,
+      )
+    }
+    uses = rawUses
+  }
   const self = sessionIdOf(exec)
   if (self === undefined) {
     throw new FsError(
-      'this call has no session id, so a declaration cannot be attributed to anyone and would never be consumed.',
+      'this call has no session id, so a declaration cannot be attributed to anyone and could never be used.',
       SCOPE_REQUIRED,
     )
   }
   const bag = state()
   const cwdKey = sessionCwdKey(exec)
   const dirs = hasDirs ? args.dirs : []
+  const paths = hasPaths ? args.paths : []
   let dirKeys = []
-  if (hasDirs) {
+  let pathKeys = []
+  let targets = []
+  if (hasTargets) {
     try {
-      dirKeys = judgeScopeDirs(dirs, cwdKey)
+      const judged = judgeScopeDirs(dirs, cwdKey, () => {}, paths)
+      dirKeys = judged.dirKeys
+      pathKeys = judged.pathKeys
+      targets = judged.targets
     } catch (error) {
       // 记一笔被拒原因（诊断用；判定结果不受影响，错误原样抛给调用方）。
       if (error instanceof FsError) {
@@ -2650,13 +2792,20 @@ function declareScope(exec, args) {
   }
   const note = typeof args?.note === 'string' ? args.note.slice(0, SCOPE_NOTE_MAX) : undefined
   const decl = {
-    ticketId: nextScopeTicketId(self, dirKeys, readOnly),
+    ticketId: nextScopeTicketId(self, [...dirKeys, ...pathKeys], readOnly),
     sessionId: self,
     at: Date.now(),
     dirs,
+    paths,
     dirKeys,
+    pathKeys,
+    targets,
     readOnly,
     note,
+    uses,
+    remaining: uses,
+    turn: bag.scopeTurn.get(self),
+    ttlMs: Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS,
   }
   bag.scopePending.set(self, decl)
   const stats = bag.scopeStats
@@ -2666,6 +2815,7 @@ function declareScope(exec, args) {
     ok: true,
     scopeId: decl.ticketId,
     dirs: dirKeys,
+    paths: pathKeys,
     readOnly,
     note: note ?? '',
     message: scopeReceipt(decl),
@@ -2683,13 +2833,19 @@ const SCOPE_OUTPUT_SCHEMA = {
       type: 'array',
       items: { type: 'string' },
       description:
-        'Normalized (lower-case, forward slashes) directories the next call is allowed to touch. Empty for a readOnly declaration.',
+        'Normalized (lower-case, forward slashes) directory targets this declaration locks. Empty for a readOnly declaration.',
     },
-    readOnly: { type: 'boolean', description: 'True when the declaration promises the next call modifies nothing.' },
+    paths: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'Normalized (lower-case, forward slashes) file targets this declaration locks. Empty when no file path was declared.',
+    },
+    readOnly: { type: 'boolean', description: 'True when the declaration promises its covered calls modify nothing.' },
     note: { type: 'string', description: 'The optional note, echoed back (truncated at 120 characters).' },
     message: { type: 'string', description: 'The human-readable receipt shown in the conversation.' },
   },
-  required: ['ok', 'scopeId', 'dirs', 'readOnly', 'message'],
+  required: ['ok', 'scopeId', 'dirs', 'paths', 'readOnly', 'message'],
 }
 
 /**
@@ -2698,18 +2854,24 @@ const SCOPE_OUTPUT_SCHEMA = {
  * 用数组 join 而不是模板字符串：正文里带反引号（`` `dirs` `` 等），模板字符串会提前收尾。
  */
 const SCOPE_TOOL_DESCRIPTION = [
-  'Declare what the NEXT write call may touch, before you make it. Every tool call that can modify files requires a declaration first — a call with no declaration is refused with `scope-required`. One declaration covers exactly ONE following call, and is consumed by it.',
+  'This is a cooperative lock. What you declare becomes the rule for every other worker in this tree: anything overlapping it waits or is refused. Declare honestly and narrowly — a too-broad directory serializes everyone; an omitted or wrong one lets two workers write the same files.',
   '',
-  'Pass `dirs` for a call that writes: 1-8 absolute directories, the narrowest ones that will actually change. Two workers may run at the same time when their declared directories are separate branches; they are serialized when one directory is the same as, or a parent of, the other. The session working directory itself is a legal declaration; a parent of it is refused as `scope-too-wide`.',
+  'Declare what your write calls may touch for the rest of this turn, before the first one. Every tool call that can modify files requires a declaration first — a call with no declaration is refused with `scope-required`. One declaration covers multiple calls in the same turn: by default it has unlimited uses; pass `uses` (integer 1-50) to cap how many calls it covers. The declaration is voided when the turn ends, the fallback TTL expires (1 hour), or its uses run out.',
   '',
-  'Pass `readOnly: true` only for a call that modifies nothing (a query, a listing, a status check). Declaring readOnly is a promise, not a formality — be sure the call writes nothing.',
+  'Pass `paths` for calls that write: 1-64 absolute paths, the narrowest ones that will actually change. Each entry is a file or a directory, decided by fs.stat: a file target locks just that file (two different files in the same directory do not block each other); a directory target locks its whole subtree. `dirs` is the directory-only legacy field. A declaration accepts at most 64 targets (paths and dirs combined).',
+  '',
+  'Two workers may run at the same time when their targets are unrelated: different files do not block each other, and a directory declared above a file held by someone else does not block it. They are serialized when they lock the same file, the same directory, or one declared directory contains the other target. The session working directory itself is a legal declaration; a parent of it is refused as `scope-too-wide` (applies to directory targets only).',
+  '',
+  'If a call touches several files, you can declare their directory instead — one directory target locks every file under it, so you do not have to list files one by one.',
+  '',
+  'Pass `readOnly: true` only for calls that modify nothing (a query, a listing, a status check). Declaring readOnly is a promise, not a formality — be sure those calls write nothing.',
   '',
   'Examples of things that are NOT read-only (examples, not the full list):',
   'npm install / pnpm add / yarn / any install, update or add · commit, checkout, reset, clean, merge, rebase, stash · running any script (node x.mjs, python x.py) · > >> | Set-Content Out-File New-Item Copy-Item Move-Item Remove-Item mkdir rm mv cp · build, package or deploy · curl -o, tar -x, unzip',
   '',
   'Think about what the command actually does, not whether it matches this list — a command that matches nothing here can still write.',
   '',
-  'Not sure? Declare dirs instead. Declaring readOnly on a call that writes is how two workers corrupt the same file without noticing.',
+  'Not sure? Declare paths or dirs instead. Declaring readOnly on calls that write is how two workers corrupt the same file without noticing.',
   '',
   'Work out the real directory before you declare it; do not assume it is your working directory. Many commands resolve a project root by walking upward, so your cwd is frequently not where the files land. Probe when the command can tell you: for example `npm prefix` for npm-based commands, `git rev-parse --show-toplevel` for git commands that act on the repository; other tools have their own ways to reveal where they write, and working it out is your job.',
 ].join('\n')
@@ -2756,7 +2918,7 @@ function errorDetail(error) {
   }
 }
 
-function registerScopeTool(ctx, warn) {
+function registerScopeTool(ctx, warn, ttlMs) {
   let tools
   try {
     tools = ctx?.get?.('tools')
@@ -2784,22 +2946,42 @@ function registerScopeTool(ctx, warn) {
             maxItems: SCOPE_DIRS_MAX,
             items: { type: 'string' },
             description:
-              'Absolute directories the next call will write (1-8), the narrowest ones that will actually change. ' +
+              'Absolute directories these calls will write (1-64), the narrowest ones that will actually change. ' +
+              'Directory targets only; to lock individual files use `paths` (or declare a directory here to cover several files at once). ' +
               'The session working directory itself is allowed; one of its parents is refused with `scope-too-wide`; ' +
               'relative paths and bare drive roots are refused as well. Mutually exclusive with `readOnly`.',
+          },
+          paths: {
+            type: 'array',
+            minItems: 1,
+            maxItems: SCOPE_DIRS_MAX,
+            items: { type: 'string' },
+            description:
+              'Absolute paths these calls will write (1-64), files or directories: fs.stat decides the kind. ' +
+              'A file locks just that file; a directory locks its whole subtree. ' +
+              'If several files are touched, declaring their directory is usually cheaper. Mutually exclusive with `readOnly`.',
           },
           readOnly: {
             type: 'boolean',
             description:
-              'True only when the next call modifies nothing (a query, a listing, a status check). ' +
-              'Mutually exclusive with `dirs`. A readOnly declaration on a call that writes is reported after the fact.',
+              'True only when calls covered by this declaration modify nothing (a query, a listing, a status check). ' +
+              'Mutually exclusive with `paths` and `dirs`. A readOnly declaration on a call that writes is reported after the fact.',
+          },
+          uses: {
+            type: 'integer',
+            minimum: SCOPE_USES_MIN,
+            maximum: SCOPE_USES_MAX,
+            description:
+              'Optional maximum number of tool calls this declaration covers (integer 1-50). ' +
+              'Omit for unlimited calls for the rest of this turn. The declaration is voided when the uses run out, ' +
+              'the turn ends, or the fallback TTL expires.',
           },
           note: {
             type: 'string',
             maxLength: SCOPE_NOTE_MAX,
             description:
-              'Optional one line on what the next call does ("regenerates the atlas PNGs"), echoed back in the receipt ' +
-              'so a later reader can tell why this directory was locked.',
+              'Optional one line on what the calls do ("regenerates the atlas PNGs"), echoed back in the receipt ' +
+              'so a later reader can tell why these targets were locked.',
           },
         },
       },
@@ -2813,9 +2995,9 @@ function registerScopeTool(ctx, warn) {
         ],
       },
       async execute(args, exec) {
-        // 声明自己绝不写文件，但它是「下一次调用」的前置：与写类调用串行执行才安全，
+        // 声明自己绝不写文件，但它是后续调用的前置：与写类调用串行执行才安全，
         // 所以**刻意不标** `isConcurrencySafe`（默认即不安全 = 会形成屏障）。
-        return declareScope(exec, args)
+        return declareScope(exec, args, ttlMs)
       },
     })
     return true
@@ -2828,21 +3010,46 @@ function registerScopeTool(ctx, warn) {
 // ── 票的取用 / 目录锁的占用与释放 / 心跳 ─────────────────────────────────────
 
 /**
- * 取走一张票（用掉即烧）。
+ * 取用一张票（可多次使用）。
  *
- * 过期的票同样删掉并返回 `undefined`：一张票只对「紧接着的那一次调用」有效，
- * 模型声明完却隔了很久才调用（或从没调用）时，不能让它把后来的调用放过去。
+ * 有效期 = min(本回合结束, 兜底 TTL, uses 用完)，任一先到即作废：
+ *   · 回合：agentTurnStateOf(...) 为 ended / dead ⇒ 作废；当前 turn 不等于开票时 turn ⇒ 作废。
+ *     没记录到 turn（agent/pre-step 未到达）时跳过 turn 比较，仍靠 ended + TTL 兜底。
+ *   · 兜底 TTL：从**开票时刻**起算，过期即作废（使用不续期）。
+ *   · uses：null = 本回合内不限次数；N = 每次 pre-execute 扣 1，扣到 0 即删票。
+ * 作废的票从 scopePending 删除。每次成功取用发一个**新的使用 id**（不是声明 id），
+ * 保证同一张声明并发使用时 post-execute 只释放本次调用自己的 claim / 心跳。
  *
- * @returns 票或 `undefined`。
+ * @returns 票（ticketId 为本次使用的 id）或 `undefined`。
  */
-function takeScopeDeclaration(bag, sessionId, ttlMs) {
+function takeScopeDeclaration(ctx, bag, sessionId, ttlMs) {
   const decl = bag.scopePending.get(sessionId)
   if (decl === undefined) return undefined
-  bag.scopePending.delete(sessionId)
+  const now = Date.now()
   const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS
-  const age = Date.now() - (Number.isFinite(decl.at) ? decl.at : 0)
-  if (age > Math.max(ttl, SCOPE_DECL_TTL_MS)) return undefined
-  return decl
+  const issuedAt = Number.isFinite(decl.at) ? decl.at : 0
+  const expired = now - issuedAt > ttl
+  const turnState = agentTurnStateOf(ctx, sessionId)
+  const ended = turnState === 'ended' || turnState === 'dead'
+  const currentTurn = bag.scopeTurn.get(sessionId)
+  const turnChanged = decl.turn !== undefined && currentTurn !== decl.turn
+  if (expired || ended || turnChanged) {
+    bag.scopePending.delete(sessionId)
+    return undefined
+  }
+  if (decl.remaining !== null && decl.remaining !== undefined) {
+    if (!Number.isInteger(decl.remaining) || decl.remaining <= 0) {
+      bag.scopePending.delete(sessionId)
+      return undefined
+    }
+    decl.remaining -= 1
+    if (decl.remaining <= 0) bag.scopePending.delete(sessionId)
+  }
+  return {
+    ...decl,
+    remaining: decl.remaining ?? null,
+    ticketId: nextScopeUseId(decl.ticketId),
+  }
 }
 
 /**
@@ -2895,7 +3102,7 @@ function releaseScopeTicket(bag, ticketId) {
 
 /** 心跳周期：`max(30000, ttl/3)` —— 一个 TTL 里至少跳三次，且不短于 30 s。 */
 function scopeHeartbeatPeriodMs(ttlMs) {
-  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS
+  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_SHELL_CLAIM_TTL_MS
   return Math.max(30000, Math.floor(ttl / 3))
 }
 
@@ -2942,12 +3149,35 @@ function stopScopeHeartbeat(bag, ticketId) {
 }
 
 /**
- * 为一次调用登记目录锁。
+ * 一条已占 claim 与一个待占目标是否冲突（按路径段 + kind 判定）。
  *
- * **先全查、再全占**（两段式）：任一条目录冲突 ⇒ 抛 `scope-conflict`，一条都不登记。
+ * 几何（dir 会祖先化；file 不会）：
+ *   · 目录 claim vs 目录目标：same / ancestor / descendant 冲突，sibling 放行。
+ *   · 文件 claim vs 文件目标：只有同一个文件（same）冲突；同目录不同文件放行。
+ *   · 目录 claim vs 文件目标：文件在目录里（ancestor）或同一个键（same）才冲突。
+ *   · 文件 claim vs 目录目标：目录在文件之上（descendant）不冲突 —— 文件不是任何目录的祖先；
+ *     只有同一个键（same）才算同一个目标。
+ *
+ * @param claim - `bag.scope` 里的已占 claim（读 `dirKey` / `kind`）。
+ * @param incoming - 待占目标 `{ key, kind }`。
+ * @returns 是否冲突。
+ */
+function scopeClaimsOverlap(claim, incoming) {
+  const claimKind = claim?.kind === 'file' ? 'file' : 'dir'
+  const incomingKind = incoming?.kind === 'file' ? 'file' : 'dir'
+  const relation = relateDir(claim?.dirKey, incoming?.key)
+  if (relation === 'sibling') return false
+  if (claimKind === 'file') return relation === 'same'
+  if (incomingKind === 'file') return relation === 'same' || relation === 'ancestor'
+  return true
+}
+
+/**
+ * 为一次调用登记文件 / 目录锁。
+ *
+ * **先全查、再全占**（两段式）：任一条目标冲突 ⇒ 抛 `scope-conflict`，一条都不登记。
  * 一次全占是为了避免「A 拿到 d1 等 d2、B 拿到 d2 等 d1」的循环等待。
- *
- * 冲突 = 两目录关系是 `same` / `ancestor` / `descendant`；`sibling` 放行。
+ * 冲突几何见 {@link scopeClaimsOverlap}。
  *
  * @param ctx - 插件上下文（判活 / 判回合）。
  * @param bag - {@link state} 的返回值。
@@ -2960,29 +3190,32 @@ function stopScopeHeartbeat(bag, ticketId) {
 function acquireScopeDirs(ctx, bag, exec, self, decl, ttlMs, warn = () => {}) {
   const rootId = shellRootOf(exec) ?? self
   const now = Date.now()
-  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : SCOPE_DECL_TTL_MS
-  const keys = [...decl.dirKeys].sort()
+  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_SHELL_CLAIM_TTL_MS
+  const targets = Array.isArray(decl.targets)
+    ? decl.targets
+    : [...decl.dirKeys].map((key) => ({ key, kind: 'dir' }))
+  const sorted = [...targets].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
   const doomed = new Set()
   let conflict
-  for (const dirKey of keys) {
+  for (const target of sorted) {
     for (const [claimKey, claim] of bag.scope) {
       if (claim.rootId !== rootId) continue
-      // 自己的 claim 不挡自己（同一会话并发调用自己的目录是常态）。
+      // 自己的 claim 不挡自己（同一会话并发调用自己的目标路径是常态）。
       if (claim.ownerSessionId === self) continue
       if (doomed.has(claimKey)) continue
-      if (relateDir(claim.dirKey, dirKey) === 'sibling') continue
+      if (!scopeClaimsOverlap(claim, target)) continue
       if (reapableScopeClaim(ctx, claim, now, ttl)) {
         doomed.add(claimKey)
         continue
       }
-      conflict = { claim, dirKey }
+      conflict = { claim, target }
       break
     }
     if (conflict !== undefined) break
   }
   if (conflict !== undefined) {
     bag.scopeStats.conflicts += 1
-    throw new FsError(scopeConflictMessage(exec?.name, conflict.dirKey, conflict.claim, now), SCOPE_CONFLICT)
+    throw new FsError(scopeConflictMessage(exec?.name, conflict.target, conflict.claim, now), SCOPE_CONFLICT)
   }
   for (const claimKey of doomed) {
     const claim = bag.scope.get(claimKey)
@@ -2993,7 +3226,7 @@ function acquireScopeDirs(ctx, bag, exec, self, decl, ttlMs, warn = () => {}) {
     if (claim !== undefined) {
       try {
         warn(
-          `scope claim escape: released ${claim.dirKey} (owner=${claim.ownerSessionId}) — the owner was dead, ` +
+          `scope claim escape: released ${claim.kind === 'file' ? 'file' : 'directory'} ${claim.dirKey} (owner=${claim.ownerSessionId}) — the owner was dead, ` +
             'its turn had ended, or the claim outlived the TTL. this is the escape hatch, not the normal path.',
         )
       } catch {
@@ -3001,10 +3234,11 @@ function acquireScopeDirs(ctx, bag, exec, self, decl, ttlMs, warn = () => {}) {
       }
     }
   }
-  for (const dirKey of keys) {
-    bag.scope.set(scopeClaimKey(rootId, dirKey), {
+  for (const target of sorted) {
+    bag.scope.set(scopeClaimKey(rootId, target.key, decl.ticketId), {
       rootId,
-      dirKey,
+      dirKey: target.key,
+      kind: target.kind,
       ownerSessionId: self,
       ownerLabel: labelOf(exec?.agent),
       at: now,
@@ -3015,7 +3249,7 @@ function acquireScopeDirs(ctx, bag, exec, self, decl, ttlMs, warn = () => {}) {
     })
   }
   startScopeHeartbeat(bag, decl.ticketId, ttl, warn)
-  bag.scopeStats.acquiredDirs += keys.length
+  bag.scopeStats.acquiredDirs += sorted.length
 }
 
 /** 记住「这次调用正在执行」（post-execute 靠它把 claim 还回去 + 查 readOnly 违规）。 */
@@ -3107,7 +3341,8 @@ function appendToolResultText(result, text, warn = () => {}) {
  */
 function installScopeGate(ctx, warn, ttlMs) {
   const bag = state()
-  if (!registerScopeTool(ctx, warn)) {
+  const declTtlMs = resolveScopeDeclTtlMs()
+  if (!registerScopeTool(ctx, warn, declTtlMs)) {
     try {
       warn(
         `"${SCOPE_TOOL_NAME}" could NOT be registered: NO LOCK protects writes in this process. ` +
@@ -3121,6 +3356,36 @@ function installScopeGate(ctx, warn, ttlMs) {
     return
   }
 
+  // ── ⓪ 回合号观察：agent/pre-step 载荷里的 turn 是「本回合」的权威坐标 ──
+  //
+  // 声明票记下开票时的 turn；换回合（或 agent 已不在 running 的终态）即作废。
+  // 这里只观察并记下 turn，然后原样 return next()（瀑布契约，不能吞掉下游决策）。
+  // 根层实例能收到所有 agent 的 pre-step；收不到时还有 agentTurnStateOf + 兜底 TTL。
+  try {
+    ctx.on('agent/pre-step', async (payload, next) => {
+      try {
+        const id = agentSessionIdOf(payload?.agent)
+        const turn = payload?.turn
+        if (id !== undefined && typeof turn === 'number' && Number.isFinite(turn)) {
+          // 任何与当前 turn 对不上的票一律作废：包括「开票时没记录到 turn」的票
+          // （插件中途加载等极端时序）——宁可让模型补一次声明，也不让它跨回合存活。
+          const pending = bag.scopePending.get(id)
+          if (pending !== undefined && pending.turn !== turn) bag.scopePending.delete(id)
+          bag.scopeTurn.set(id, turn)
+        }
+      } catch {
+        // 观察失败只影响回合号判据；还有 ended + 兜底 TTL。
+      }
+      return typeof next === 'function' ? await next() : undefined
+    }, { prepend: true })
+  } catch (error) {
+    try {
+      warn(`could not subscribe to agent/pre-step for the scope turn boundary: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      // 同上。
+    }
+  }
+
   // ── ① 声明闸 + 目录锁（命令执行前）──
   //
   // 判定顺序是硬要求（每一条都在省开销或决定安全方向）：
@@ -3129,7 +3394,7 @@ function installScopeGate(ctx, warn, ttlMs) {
   //      这一步先挡掉它们，别的会话付的代价就是一次哈希查找。
   //   3. **非黑猪树 ⇒ 最前面短路 `return next()`**：判据见 {@link treeVerdictOf}，
   //      判不出来（'unknown'）同样放行 —— 绝不把别人的会话拦下来。
-  //   4. 有票 ⇒ 用掉（票必须在这之后才烧，否则一次豁免调用会偷走票）。
+  //   4. 有票 ⇒ 取用（票必须在这之后才取，否则一次豁免调用会偷走票）。
   //   5. 无票 ⇒ 抛 `scope-required`。
   //   6. `readOnly` ⇒ 只登记「这次调用在飞」，不占目录。
   //   7. `dirs` ⇒ 一次全占（冲突抛 `scope-conflict`）。
@@ -3159,7 +3424,7 @@ function installScopeGate(ctx, warn, ttlMs) {
         const self = sessionIdOf(exec)
         if (self === undefined) return next() // 没有身份就没有票可用：放行且不登记
         const stats = bag.scopeStats
-        let decl = takeScopeDeclaration(bag, self, ttlMs)
+        let decl = takeScopeDeclaration(ctx, bag, self, declTtlMs)
         if (decl === undefined) {
           // 2026-12-15：没有手动票 ⇒ 若工具在 AUTO_SCOPE_TOOLS 名单里，从它的路径参数自动推出父目录。
           // 名单外（含 pwsh）或取不到路径 ⇒ 仍按原逻辑拒绝 scope-required（所以 pwsh 仍要手动声明）。
@@ -3359,6 +3624,7 @@ function installScopeGate(ctx, warn, ttlMs) {
         if (id === undefined) return
         clearTreeVerdictCache()
         bag.scopePending.delete(id)
+        bag.scopeTurn.delete(id)
         for (const [key, claim] of [...bag.scope]) {
           if (claim?.ownerSessionId === id) {
             bag.scope.delete(key)
@@ -3388,6 +3654,7 @@ function installScopeGate(ctx, warn, ttlMs) {
           for (const ticketId of [...bag.scopeTimers.keys()]) stopScopeHeartbeat(bag, ticketId)
           bag.scope.clear()
           bag.scopePending.clear()
+          bag.scopeTurn.clear()
           bag.scopeActive.clear()
           clearTreeVerdictCache()
           for (const agent of [...hides.keys()]) {

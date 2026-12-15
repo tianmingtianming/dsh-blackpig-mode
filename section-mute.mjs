@@ -28,6 +28,7 @@
  *
  * 因此在 `system-prompt/assemble` 的**投递层**按段名处理（与 guard 裁工具同一层）：
  *   · MUTE_SECTIONS   → 整段移除（纯工具说明，协调者用不上）
+ *   · SILENCE_SECTIONS → 保留段、把 text 置空（撤回指令并保持来源活跃）
  *   · REDACT_SECTIONS → 用改写文本替换（保留仍然有用的部分，只删掉教它用被裁工具的那句）
  *
  * 只改投放给模型的 system 段，不动工具 schema（那是 guard 的职责），也不碰
@@ -43,14 +44,14 @@ export const name = 'blackpig-section-mute'
 /** 需要 `systemPrompt` 服务；没有它就不能注册段。 */
 export const inject = ['systemPrompt']
 
-/** 目标段：`[段名, 已知 order 兜底]`。 */
+/** 目标段：`[段名, 已知 order 兜底]`。只用于默认的 coordinator 模式。 */
 const TARGETS = [
   ['harness:source', 10000],
   ['app:web-surface', 10100],
 ]
 
 /**
- * 整段移除的 section 名。
+ * 整段移除的 section 名（只用于默认的 coordinator 模式；worker 仍要用这些工具）。
  *
  * 判据（逐条，2026-12-13 实测核对）：
  *   · tool:pwsh      —— 只讲命令退出码；协调者没有命令工具，整段不适用。
@@ -63,6 +64,26 @@ const MUTE_SECTIONS = new Set([
   'tool:bash',
   'tool:jobs',
   'tool:web_fetch',
+])
+
+/**
+ * 文本置空的 section 名：保留段本身（name / order / state 原样），只把 `text`
+ * 换成空串。宿主会把空文本段从渲染后的 prompt 里丢掉，但来源仍活跃 ——
+ * 比整段删更贴近「撤回指令」而不是「段不存在」。
+ *
+ * · computer-use:dsh-cua —— 2026-12-15 实测：协调者的工具面已由 guard 的 setRoot
+ *   摘掉 `cua_run_code`（黑猪工具数 14），但 `@deepseek-ai/dsh-cua` 在
+ *   `tool-registration.ts` 里直接 `scope.systemPrompt.section(instructions)`
+ *   注册，没有 when、不看工具可见性，所以提示段照样注入。实测 2026-12-15：
+ *   该段给黑猪 system 多约 16.6 KB（26,883 → 10,341 字符，差 16,610 B）。
+ *   外部拿不到该段的 removePrompt，systemPrompt 也没有 list/remove/when；
+ *   唯一合法口子就是本 waterfall。本模块分别挂在 blackpigmodel（默认
+ *   coordinator 模式）与 blackpig-worker（mode: worker）的 plugins 里；监听器
+ *   只属于各自 preset scope，standard / ptc 没有挂，走不到它。
+ *   不改 `ui-cua.enabled`。
+ */
+const SILENCE_SECTIONS = new Set([
+  'computer-use:dsh-cua',
 ])
 
 /**
@@ -89,8 +110,28 @@ const REDACT_SECTIONS = new Map([
 ])
 
 /**
+ * worker 模式的改写表：只处理它真正看不到的工具，其余段一律不碰。
+ *
+ * worker 没有 `present` 工具（工具面由 bp-worker-restrict 收窄）。原文的
+ * ui:deliverable-file-references 保留所有可用的图片/文件链接规则，只删掉两条
+ * 教它调用 `present` 的句子：
+ *   · Do not call present just to list edited source files, or run commands to check whether a diff view will appear.
+ *   · Use present to publish complete deliverables, including images, Office documents, spreadsheets, and slide decks, when separate access helps the user.
+ * 宿主改文案时这里要重新核对。
+ */
+const WORKER_REDACT_SECTIONS = new Map([
+  [
+    'ui:deliverable-file-references',
+    'Prefer showing the primary results within your final response alongside a brief explanation. Use ![Description](</absolute/path/to/image.png>) when an image supports an explanation or comparison. Use [Description](</absolute/path/to/image.png>) when referring to an image or listing files. Enclose Markdown file destinations in angle brackets, especially paths containing spaces. Hosts that support file cards can show the presented file with preview and open actions. Avoid repeating results already shown inline unless the separate card adds useful access. Outside commands, configuration expressions, and code blocks, link every mention of an existing file, including repeats and tables, to its absolute path; append #L24 or #L24-L30 to the target for known lines. Use the filename or a clear alias as the label, adding only enough parent directories to distinguish files; keep full paths out of labels. Default to the name alone; when precise locations matter, append :24 or :24–30, with no # or L in the line suffix.',
+  ],
+])
+
+/**
  * @param ctx - preset scope 的插件上下文。
- * @param config - 该行的 `config`（只认 `{ enabled }`）。
+ * @param config - 该行的 `config`：`{ enabled, mode }`。
+ *   mode 默认 `'coordinator'`（原行为不变）；`'worker'` 只静音 CUA 段并删掉
+ *   ui:deliverable-file-references 里两条 `present` 提醒，不遮蔽 harness:source /
+ *   app:web-surface，也不动 tool:pwsh / tool:jobs / context:file-reference。
  */
 export function apply(ctx, config) {
   if (config?.enabled === false) return
@@ -103,8 +144,18 @@ export function apply(ctx, config) {
     }
   }
 
+  const mode = config?.mode ?? 'coordinator'
+  if (mode !== 'coordinator' && mode !== 'worker') {
+    warn(`unknown mode "${String(mode)}"; leaving the prompt untouched`)
+    return
+  }
+  const workerMode = mode === 'worker'
+  const shadowSections = workerMode ? [] : TARGETS
+  const muteSections = workerMode ? new Set() : MUTE_SECTIONS
+  const redactSections = workerMode ? WORKER_REDACT_SECTIONS : REDACT_SECTIONS
+
   // ── 第一层：同名空段遮蔽（原有机制，对 global 段可靠） ──────────────────
-  for (const [sectionName, fallbackOrder] of TARGETS) {
+  for (const [sectionName, fallbackOrder] of shadowSections) {
     try {
       ctx.effect(() => {
         let order = fallbackOrder
@@ -136,11 +187,16 @@ export function apply(ctx, config) {
         const sections = []
         for (const section of decision.sections) {
           const sectionName = section?.name
-          if (typeof sectionName === 'string' && MUTE_SECTIONS.has(sectionName)) {
+          if (typeof sectionName === 'string' && muteSections.has(sectionName)) {
             changed = true
             continue
           }
-          const replacement = typeof sectionName === 'string' ? REDACT_SECTIONS.get(sectionName) : undefined
+          if (typeof sectionName === 'string' && SILENCE_SECTIONS.has(sectionName)) {
+            changed = true
+            sections.push({ ...section, text: '' })
+            continue
+          }
+          const replacement = typeof sectionName === 'string' ? redactSections.get(sectionName) : undefined
           if (replacement !== undefined) {
             changed = true
             sections.push({ ...section, text: replacement })
