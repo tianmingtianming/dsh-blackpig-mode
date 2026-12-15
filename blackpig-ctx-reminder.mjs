@@ -284,6 +284,23 @@ function presetAllows(ctx, agent) {
   return undefined
 }
 
+/**
+ * 提醒是否允许：preset 能判定时以它为准；preset 读不到（undefined）才退回工具面。
+ *
+ * 2026-12-15 加的工具面兜底：纯冷启动时 agentPresets 服务 / session header 都读不到，
+ * presetAllows(...) 返回 undefined，此时必须允许下面两处把 entry.active 置真。
+ * 判据来源：isBlackpigToolSurface(ctx, agent) 在可见工具名里命中
+ * blackpig_progress_update（tools.visible / tools.names / tools.getAll 逐路读；
+ * 只有黑猪协调者工具面带它，子代理 / 普通会话面没有）。
+ * 明确的 false 不兜底；工具面读不到时 isBlackpigToolSurface 自己 warn 并返回 false
+ *（信息不足，保持不激活）。
+ */
+async function reminderAllowed(ctx, agent) {
+  const preset = presetAllows(ctx, agent)
+  if (preset !== undefined) return preset === true
+  return await isBlackpigToolSurface(ctx, agent)
+}
+
 /** 当前占用百分比；读不到返回 undefined。 */
 function pressurePctOf(ctx, session) {
   try {
@@ -366,14 +383,15 @@ export function apply(ctx, config) {
   } catch { /* ignore */ }
 
   // ① 压缩成功 ⇒ 提醒（同一 compactionId 一次）。
+  //    2026-12-15：preset 读不到时也走工具面兜底（reminderAllowed），故这里 await。
   try {
-    ctx.on('session/event', (session, event) => {
+    ctx.on('session/event', async (session, event) => {
       try {
         if (event?.type !== 'compaction/summary') return
         const id = session?.id
         if (typeof id !== 'string' || id === '') return
         const agent = agents?.get?.(id)
-        if (agent === undefined || presetAllows(ctx, agent) !== true) return
+        if (agent === undefined || !(await reminderAllowed(ctx, agent))) return
         const entry = entryOf(id)
         const compactionId = String(event?.data?.compactionId ?? event?.data?.seq ?? '')
         if (compactionId === '' || entry.compacted.has(compactionId)) return
@@ -394,7 +412,9 @@ export function apply(ctx, config) {
     ctx.on('agent/pre-step', async (payload, next) => {
       try {
         const agent = payload?.agent
-        if (agent !== undefined && presetAllows(ctx, agent) === true) {
+        // 2026-12-15：preset 读不到（undefined）时以工具面兜底判据为准（reminderAllowed）；
+        // 含 blackpig_progress_update ⇒ 允许，明确 false 仍拒绝。
+        if (agent !== undefined && await reminderAllowed(ctx, agent)) {
           const id = sessionIdOfAgent(agent)
           const pct = pressurePctOf(ctx, agent.session)
           if (id !== undefined && pct !== undefined) {
