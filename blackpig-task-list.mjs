@@ -558,6 +558,65 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
 }
 
 /**
+ * 一次真正 accepted 的 `blackpig_send_to_subagent` 投递会把同一个 child 续跑：
+ * 把它在所有**未结**问题下挂着的 worker 重新登记为 `running`。
+ *
+ * 这是**新一轮开工**，不是用迟到片段改写上一轮结算：同一 childSessionId 可以
+ * 同时挂在多个问题下，所以必须遍历全部问题；`answered` / `dropped` 的问题不重开。
+ * 与 `registerQuestionWorker` 同口径，刷新 `startedAt` / `deadlineAt`、清 settledAt /
+ * settledReason；running 的 worker 也重新计时（新的 accepted 消息是新的工作）。
+ * 没有挂该 child 的问题时是纯 no-op；只改进程内清单并立即重算待齐提醒。
+ *
+ * @param sessionId - 协调者会话 id（清单所有者）。
+ * @param childSessionId - 刚被 accepted 投递给的 child 会话 id。
+ * @param options - `{ now?, deadlineMs? }`。
+ * @returns `{ ok, matched, questionIds, text, reason? }`；找不到清单 / 未挂任何问题不算错。
+ */
+export function reactivateQuestionWorkersForChild(sessionId, childSessionId, options = {}) {
+  if (typeof sessionId !== 'string' || sessionId === '') {
+    return { ok: false, reason: 'no-session', matched: 0, questionIds: [], text: '' }
+  }
+  const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
+  if (childId === '') return { ok: false, reason: 'no-child', matched: 0, questionIds: [], text: '' }
+  const bucket = taskListOf(sessionId)
+  if (bucket === undefined) return { ok: true, matched: 0, questionIds: [], text: '' }
+  const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  const deadlineMs = resolveQuestionDeadlineMs(options.deadlineMs)
+  let matched = 0
+  const questionIds = []
+  for (const item of bucket.items) {
+    if (item === null || typeof item !== 'object') continue
+    if (item.status === 'answered' || item.status === 'dropped') continue
+    const workers = ensureWorkersOf(item, now)
+    let touched = false
+    for (const worker of workers) {
+      if (worker?.childSessionId !== childId) continue
+      matched += 1
+      touched = true
+      worker.status = QUESTION_WORKER_RUNNING
+      worker.startedAt = now
+      worker.deadlineAt = now + deadlineMs
+      delete worker.settledAt
+      delete worker.settledReason
+    }
+    if (touched) {
+      item.updatedAt = now
+      const id = String(item.id)
+      if (!questionIds.includes(id)) questionIds.push(id)
+    }
+  }
+  if (matched === 0) return { ok: true, matched: 0, questionIds: [], text: '' }
+  let text = ''
+  try {
+    text = pendingReminderText(sessionId, now)
+    setPendingReminder(sessionId, text, now)
+  } catch {
+    // 提醒只是辅助信息：写不进去不影响这次重登记。
+  }
+  return { ok: true, matched, questionIds, text }
+}
+
+/**
  * 登记失败时的**旁路记账**（M1，2026-12-15）：派活已经成功，只是台账没写进去。
  *
  * 只写 `item.lastDispatch`，**不碰** `workers`：台账坏了不该再造一条可能永远 `running`
@@ -602,6 +661,9 @@ export function noteDispatchWithoutLedger(sessionId, questionId, childSessionId,
  * `failed` 之后若真实报告到达，也允许 failed → reported（用户 2026-12-16 裁定：非 completed
  * 的 turn/end 可能只是暂时失败，closing report 才是最终事实）；`reported` 不再被覆盖，
  * `empty-report` 保持终态不做升级（已经结算为「没有报告」，不能靠后来片段把「空」改写成有报告）。
+ * 例外是**显式的新一轮**：一次真正 accepted 的 `blackpig_send_to_subagent` 会经
+ * {@link reactivateQuestionWorkersForChild} 把该 child 的已结算条目重置为 `running`；
+ * 那是新派活，不是迟到片段改写旧结算，之后仍按本状态机从 running 重新结算。
  * 其余已终态不重复结算（幂等，避免 turn/end 与 subagent/end 双入口重复结算同一状态）。
  *
  * @param sessionId - 协调者会话 id。
@@ -918,7 +980,7 @@ function refuse(reason, message, extra = {}) {
  * @param agent - 宿主 agent。
  * @returns 会话 id 或 undefined。
  */
-function sessionIdOfAgent(agent) {
+export function sessionIdOfAgent(agent) {
   try {
     const id = agent?.session?.id
     if (typeof id === 'string' && id !== '') return id

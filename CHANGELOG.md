@@ -1,6 +1,17 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-01
+## 2026-12-16（版本号仍 1.2.0；原地覆盖发布）：send_to_subagent 续跑重登记 question worker
+
+**版本号仍 1.2.0（原地覆盖，不升版号）：本修复由离线验证副本同步进生产并原地覆盖发布 v1.2.0；DSH 未重启，重启由下一阶段单独执行。** 修复一个已证实的状态机缺口：`blackpig_send_to_subagent` 冷恢复一个已结算 worker 后，后一轮真实报告无法把 worker 从 `empty-report` 等状态回写成 `reported`。
+
+- **症状**：用 `blackpig_send_to_subagent` 续跑一个已被结算为 `empty-report`（同类的 `reported` / `failed` / `timeout` 也一样）的 question worker 后，`[PENDING]` 仍永久显示 `1 empty-report`；后续 `subagent/end` 的真实报告结算得 `already-settled`，问题只能手动 answered/dropped。
+- **根因**：`subtalk.mjs` 的 send 成功路径只 `recordSent`，不把该 child 在问题清单里的 worker 重新置为 `running`；`settleQuestionWorker()` 的 `canSettle` 只允许 running 首次结算、timeout→非 timeout、failed→reported，终态 `empty-report` 无法由迟到片段升级（这是「空报告不能被后来的片段改写」的同轮终态设计）。
+- **修法**：`blackpig-task-list.mjs` 新增 `reactivateQuestionWorkersForChild(sessionId, childSessionId, { now?, deadlineMs? })`：遍历该会话清单全部 item，跳过 `answered` / `dropped`，对 `workers[].childSessionId` 匹配的条目重置为 `running`，刷新 `startedAt` / `deadlineAt`、清 `settledAt` / `settledReason`，并立即 `setPendingReminder(pendingReminderText(...))`；无匹配 / 无清单是 no-op。
+- **接线**：`subtalk.mjs` 只在 `messageId` 已确认接纳（`sent.ok !== false` 且 messageId 非空，`recordSent` 之后）调用该 helper；被拒的调用绝不重开。重登记失败只 warn，不把已经 accepted 的发送说成失败；`sessionIdOfAgent` 导出供 subtalk 复用。
+- **语义**：同一轮结算内 `empty-report` 终态与「reported 不被迟到片段覆盖」不变；显式 accepted 的 send 是同一 child 的**新一轮开工**，重新登记为 running，后续正常 `running→reported / failed / empty-report` 结算。running worker 的 send 只刷新计时、不新增 worker；多个问题共享同一 child 时全部未结问题都重开；旧 `worker` 字段也经 `ensureWorkersOf` 迁移后匹配。
+- **验证（离线，三变量隔离）**：`bp-probe\probe-send-rearm-inproc.mjs` 32/32 PASS；真实 host `run-send-rearm.cmd 58781` 18/18 PASS（真实 subagent 派发→空文本结算 empty-report→真实 `blackpig_send_to_subagent` accepted→running→真实第二轮文本报告→reported，快照 PENDING 撤下、answered 通过；被拒的 brief 不重开；未续跑对照仍 empty-report 终态）。`verify.ps1 -StrictSizes` FAIL 0 / exit 0（更新 `blackpig-task-list.mjs` / `subtalk.mjs` / 文档字节表后）。
+
 ## 2026-12-16（版本 1.2.0）：待齐/回执/失败闸/声明票等 9 个已证实缺陷
 
 **版本 1.2.0（2026-12-16）：本版本由离线验证副本（inproc 41/41、fileguard 13/13、host 5/5、verify.ps1 -StrictSizes FAIL 0 / exit 0）同步进生产并发版；版本号由 1.1.0 升至 1.2.0；DSH 未重启，重启由下一阶段单独执行。**

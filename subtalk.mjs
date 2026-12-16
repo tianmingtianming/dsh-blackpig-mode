@@ -104,6 +104,8 @@ import {
 // brief 三段判据只有一份：`blackpig_subagent_preset` 与 `blackpig_send_to_subagent` 是同一条「给 worker
 // 派活」契约的两个入口，各写一个正则必然漂（改了 A 忘了 B 就是两套标准）。
 import { briefGaps, briefRefusal } from './blackpig-roster.mjs'
+// 问题维度：accepted 投递 = 同一个 child 的新一轮开工，要把已结算的 worker 重新登记为 running。
+import { reactivateQuestionWorkersForChild, sessionIdOfAgent } from './blackpig-task-list.mjs'
 // 2026-12-03：发送成功后登记「已发出未确认」，供 blackpig-msg-ack 的 snapshot 与超时告警使用。
 // 只在**发送成功（拿到 messageId）之后**调；recordSent 自身永不抛错，不影响回执。
 import { recordSent } from './blackpig-msg-ack.mjs'
@@ -864,6 +866,22 @@ export function apply(ctx, config) {
         // ├─ blackpig-msg-ack：宿主接纳后立即登记「已发出未确认」。放在这里而不是
         //   render/返回值之后，是因为它是**发送事实**：claimed 事件可能比模型看到回执更早到。
         recordSent({ messageId: String(messageId), targetId: String(targetId ?? ''), senderId: String(sender.id ?? '') })
+
+        // ── 问题维度：accepted 投递以后，把这个 child 的 worker 重新登记为 running ───────
+        // 只用 messageId 已确认接纳之后的发送事实，被拒的调用绝不重开；同一 child 可能挂在
+        // 多个问题上，helper 遍历所有未 answered/dropped 的问题。它只改进程内清单、失败
+        // 只 warn —— 重登记出错绝不能把一次已经 accepted 的发送说成失败。
+        try {
+          const questionOwnerSessionId = sessionIdOfAgent(sender)
+          if (questionOwnerSessionId !== undefined) {
+            const rearmed = reactivateQuestionWorkersForChild(questionOwnerSessionId, targetId)
+            if (rearmed?.ok === true && rearmed.matched > 0) {
+              logInfo(ctx, `blackpig-subtalk: re-armed ${rearmed.matched} question worker entr${rearmed.matched === 1 ? 'y' : 'ies'} for ${String(targetId).slice(0, 8)} after accepted send (${rearmed.questionIds.join(', ')})`)
+            }
+          }
+        } catch (error) {
+          logWarn(ctx, `blackpig-subtalk: re-arming question workers for ${String(targetId).slice(0, 8)} failed after an accepted send: ${error instanceof Error ? error.message : String(error)}`)
+        }
 
         // ── 闸②（2026-12-05）：投递成功 ≠ 跑起来了 ────────────────────────────────
         // 目标 worker 的 provider 可能在调用那一刻才失败（排队超时 / 凭据失效 / 配额），
