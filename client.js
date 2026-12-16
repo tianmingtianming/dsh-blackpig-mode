@@ -111,8 +111,7 @@ window.__ModuleLoader__.load({
       };
 
       function ModelGate(props) {
-        const snap = props.useSession();
-        const isSubagent = snap?.subagent != null;
+        const isSubagent = props.useSession(s => s.subagent != null);
         const preset = props.useProjection('agentPreset');
         if (isSubagent || preset !== 'blackpigmodel') return null;
         return h(Picker, props);
