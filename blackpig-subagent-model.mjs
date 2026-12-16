@@ -1,0 +1,494 @@
+/**
+ * Host half of the Black Pig Mode subagent-model dropdown.
+ *
+ * A root conversation running the `blackpigmodel` preset can save one
+ * provider/model override. Every newly created delegate in that root's
+ * delegation chain is recorded first (durably). Only a depth-1 direct child of
+ * the root receives the override, before its first model request; deeper
+ * delegates keep native inheritance from their direct parent. With no override
+ * nothing is written to any agent.
+ */
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+export const name = 'blackpig-subagent-model';
+export const inject = [];
+
+export const CHANNEL = '/blackpig-subagent-model';
+export const FORMAT = 'dsh-blackpig-mode/subagent-model-overrides';
+export const FORMAT_VERSION = 1;
+export const DATA_CATEGORY = 'data';
+export const CHANGED_EVENT = 'blackpig-subagent-model/changed';
+
+const PRESET_ID = 'blackpigmodel';
+const MAX_ID_LENGTH = 256;
+// Root lookup follows persisted parentSession links only a bounded number of
+// hops. A normal delegation chain is much shorter; anything deeper falls back
+// to the direct parent rather than risking an unbounded or cyclic walk.
+const MAX_PARENT_WALK = 64;
+const STATE_DIR_PARTS = [DATA_CATEGORY, 'dsh-blackpig-mode', 'subagent-models'];
+const EMPTY_STATE = () => ({ overrides: new Map(), seen: new Set() });
+
+function isRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// Mirrors dsh-subagent's delegationDepthOf: a resumed child can carry a fresh
+// runtime depth while its header still has the persisted one. Use the larger
+// of the valid values; an absent or malformed value contributes zero.
+function delegationDepthOf(agent) {
+  const persisted = agent?.session?.header?.delegationDepth;
+  const runtime = agent?.options?.subagentDepth;
+  const headerDepth = Number.isSafeInteger(persisted) && persisted >= 0 ? persisted : 0;
+  const runtimeDepth = Number.isSafeInteger(runtime) && runtime >= 0 ? runtime : 0;
+  return Math.max(headerDepth, runtimeDepth);
+}
+
+// Keep opaque identifiers verbatim. Reject both path delimiters (also on POSIX),
+// controls, and overlong IDs; no normalization, coercion, or catalog lookup here.
+function isId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH
+    && !/[\\/\u0000-\u001f\u007f]/.test(value) && value !== '.' && value !== '..'
+    && value.trim().length === value.length;
+}
+
+function isSelection(value) {
+  return isRecord(value) && isId(value.provider) && isId(value.model);
+}
+
+// Never qualify a known-provider/model value with a default or fallback provider:
+// a missing or absent catalog is not evidence that the saved model is unavailable.
+function offlineCopy(selection) {
+  return selection === null ? null : { provider: selection.provider, model: selection.model };
+}
+
+function result(value) {
+  return { ok: true, value };
+}
+
+function failure(code, message) {
+  return { ok: false, error: { code, message, details: {} } };
+}
+
+function warn(ctx, message, error) {
+  try {
+    ctx.logger?.warn?.(`[blackpig-subagent-model] ${message}${error === undefined ? '' : `: ${String(error?.message ?? error)}`}`);
+  } catch { /* A broken logger must not change lifecycle or persistence semantics. */ }
+}
+
+function toStoredState(raw) {
+  if (!isRecord(raw) || raw.format !== FORMAT || raw.version !== FORMAT_VERSION
+    || !Array.isArray(raw.selected) || !Array.isArray(raw.seen)) {
+    throw new Error('expected format version 1');
+  }
+  const state = EMPTY_STATE();
+  let records = 0;
+  for (const record of raw.selected) {
+    records++;
+    if (!Object.keys(record ?? {}).every(key => key === 'sessionId' || key === 'provider' || key === 'model')
+      || !isId(record.sessionId) || !isId(record.provider) || !isId(record.model)
+      || state.overrides.has(record.sessionId)) {
+      throw new Error('invalid or duplicate model selection');
+    }
+    state.overrides.set(record.sessionId, { provider: record.provider, model: record.model });
+  }
+  for (const id of raw.seen) {
+    records++;
+    if (!isId(id) || state.seen.has(id)) throw new Error('invalid or duplicate seen session ID');
+    state.seen.add(id);
+  }
+  // Reject phantom entries hidden behind the ignored enumeration properties.
+  if (records !== raw.selected.length + raw.seen.length) throw new Error('unexpected fields');
+  return state;
+}
+
+function serialize(state) {
+  const selected = [...state.overrides.entries()]
+    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+    .map(([sessionId, selection]) => ({ sessionId, ...selection }));
+  return `${JSON.stringify({ format: FORMAT, version: FORMAT_VERSION,
+    selected, seen: [...state.seen].sort() }, null, 2)}\n`;
+}
+
+async function replaceFile(path, contents) {
+  const temporary = join(`${path}.${process.pid}.${randomUUID()}.tmp`);
+  let handle;
+  let created = false;
+  try {
+    handle = await open(temporary, 'wx', 0o600);
+    created = true;
+    await handle.writeFile(contents, 'utf8');
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await rename(temporary, path);
+    created = false;
+  } finally {
+    if (handle !== undefined) await handle.close().catch(() => {});
+    // Failed atomic-write temp files are not user data; production data
+    // (including corrupt stores) is never silently replaced.
+    if (created) {
+      try { await unlink(temporary); } catch { /* Preserve the original write error. */ }
+    }
+  }
+}
+
+export function apply(ctx) {
+  let path;
+  let state;
+  let writeTail = Promise.resolve();
+  let loaded;
+  let disposed = false;
+  const resolver = typeof ctx.get === 'function' ? ctx.get('dshHomePath') : undefined;
+  const homePath = typeof resolver === 'function' ? resolver : undefined;
+  const directory = () => homePath === undefined ? undefined : homePath(...STATE_DIR_PARTS);
+
+  // Read at most once per activation. No empty file is written merely by loading.
+  // Invalid/unsupported content stays on disk and blocks reads, sets and injections.
+  // To recover, back up the store, then repair it or move it out of this directory.
+  loaded = (async () => {
+    const directoryPath = directory();
+    if (directoryPath === undefined) throw new Error('the host dshHomePath provider is unavailable');
+    path = join(directoryPath, 'overrides.json');
+    let source;
+    try {
+      source = await readFile(path, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return EMPTY_STATE();
+      throw error;
+    }
+    return toStoredState(JSON.parse(source.replace(/^\uFEFF/, '')));
+  })();
+
+  // Landing the in-memory snapshot is not a disk write. Disk writes occur only
+  // via commitReplacing. A pending commit shares one FIFO tail, which is also
+  // used by startup's one-time seen marker, so it cannot miss that marker.
+  async function ensureState() {
+    const current = await loaded;
+    if (state === undefined) {
+      if (disposed) throw new Error('plugin is shutting down');
+      state = current;
+    }
+    return state;
+  }
+
+  function commitReplacing(mutator, validate) {
+    const change = writeTail.then(async () => {
+      const next = await ensureState();
+      if (disposed || path === undefined) throw new Error('plugin is shutting down');
+      if (!isRecord(next)) throw new Error('store load failed');
+      const candidate = { overrides: new Map(next.overrides), seen: new Set(next.seen) };
+      mutator(candidate);
+      validate(candidate);
+      await mkdir(dirname(path), { recursive: true });
+      if (disposed) throw new Error('plugin is shutting down');
+      await replaceFile(path, serialize(candidate));
+      if (disposed || state === undefined) throw new Error('plugin is shutting down');
+      state = candidate;
+      if (typeof ctx.emit === 'function') ctx.emit(CHANGED_EVENT);
+    });
+    writeTail = change.catch(() => {});
+    return change;
+  }
+
+  const set = (sessionId, selection, validate) => commitReplacing(next => {
+    next.overrides.set(sessionId, { provider: selection.provider, model: selection.model });
+  }, validate);
+  const clear = (sessionId, validate) => commitReplacing(next => { next.overrides.delete(sessionId); }, validate);
+
+  function liveSessionOf(sessionId) {
+    try {
+      const session = ctx.get('sessions')?.get?.(sessionId);
+      if (isRecord(session?.header)) return session;
+    } catch { /* Fall through to the live agent registry. */ }
+    try {
+      const session = ctx.get('agents')?.get?.(sessionId)?.session;
+      if (isRecord(session?.header)) return session;
+    } catch { /* Fall through to the persisted observation path. */ }
+    return undefined;
+  }
+
+  function livePresetOf(session) {
+    try {
+      const presets = ctx.get('agentPresets');
+      if (typeof presets?.presetForSession !== 'function') return { known: false };
+      const value = presets.presetForSession(session);
+      if (value === null || typeof value === 'string') return { known: true, value };
+      return { known: false };
+    } catch (error) {
+      return { known: false, error };
+    }
+  }
+
+  async function observeSessionWithPreset(sessionId, signal) {
+    const query = ctx.get('sessionQuery') ?? ctx.sessionQuery;
+    if (typeof query?.observeSession !== 'function') throw new Error('sessionQuery.observeSession is unavailable');
+    let lease;
+    try {
+      lease = await query.observeSession(sessionId, {
+        projectionMode: 'all', ...(signal === undefined ? {} : { signal }),
+      });
+      if (!isRecord(lease) || !isRecord(lease.header)) throw new Error('session observation has no header');
+      const header = lease.header;
+      const values = lease.projections?.values;
+      let preset;
+      if (isRecord(values) && Object.prototype.hasOwnProperty.call(values, 'agentPreset')
+        && values.agentPreset !== undefined) {
+        preset = values.agentPreset;
+      } else {
+        // The projection is the authoritative current preset. Only when the
+        // observation did not carry it may the persisted creation header be used.
+        preset = header.agentPreset;
+      }
+      return { header, preset };
+    } finally {
+      try { lease?.[Symbol.dispose]?.(); } catch { /* A lease release failure must not leak into judgement. */ }
+    }
+  }
+
+  async function sessionPresetInfo(sessionId, signal) {
+    const live = liveSessionOf(sessionId);
+    if (live !== undefined && live.header.id === sessionId) {
+      const livePreset = livePresetOf(live);
+      if (livePreset.known) return { header: live.header, preset: livePreset.value };
+    }
+    return observeSessionWithPreset(sessionId, signal);
+  }
+
+  // A usable root is a non-subagent session with no persisted/runtime
+  // delegation depth, whose CURRENT preset (projection, not just its creation
+  // header) is blackpigmodel. Unreadable or missing data fails closed.
+  async function isBlackpigRoot(sessionId, signal) {
+    let info;
+    try {
+      info = await sessionPresetInfo(sessionId, signal);
+    } catch (error) {
+      warn(ctx, `could not read the preset for session ${sessionId}`, error);
+      return false;
+    }
+    const header = info?.header;
+    if (!isRecord(header) || header.id !== sessionId) return false;
+    if (header.origin === 'subagent') return false;
+    if (Number.isSafeInteger(header.delegationDepth) && header.delegationDepth > 0) return false;
+    return info.preset === PRESET_ID;
+  }
+
+  async function rpc(ctx, endpoint, payload) {
+    if (!isRecord(payload) || !isId(payload.sessionId)) return failure('invalid-request', 'A valid sessionId is required.');
+    if (endpoint === 'get' || endpoint === 'set' || endpoint === 'clear') {
+      let allowed = false;
+      try { allowed = await isBlackpigRoot(payload.sessionId); } catch { allowed = false; }
+      if (!allowed) {
+        return failure('not-allowed', 'Subagent model overrides are only available for root sessions running the blackpigmodel preset.');
+      }
+    }
+    if (endpoint === 'get') {
+      if (Object.keys(payload).length !== 1) return failure('invalid-request', 'get accepts only sessionId.');
+      return result({ selection: offlineCopy((await ensureState()).overrides.get(payload.sessionId) ?? null) });
+    }
+    if (endpoint === 'set') {
+      if (Object.keys(payload).length !== 2 || !isRecord(payload.selection)
+        || Object.keys(payload.selection).length !== 2 || !isSelection(payload.selection)) {
+        return failure('invalid-request', 'set requires sessionId and a selection with only provider and model strings.');
+      }
+      const selection = { provider: payload.selection.provider, model: payload.selection.model };
+      try {
+        await set(payload.sessionId, selection, next => {
+          if (next.overrides.get(payload.sessionId)?.provider !== selection.provider
+            || next.overrides.get(payload.sessionId)?.model !== selection.model) throw new Error('selection was not persisted');
+        });
+        return result({ ok: true });
+      } catch (error) {
+        warn(ctx, 'could not save the override', error);
+        return failure('save-failed', 'Could not write the subagent model override.');
+      }
+    }
+    if (endpoint === 'clear') {
+      if (Object.keys(payload).length !== 1) return failure('invalid-request', 'clear accepts only sessionId.');
+      try {
+        await clear(payload.sessionId, next => {
+          if (next.overrides.has(payload.sessionId)) throw new Error('selection was not cleared');
+        });
+        return result({ ok: true });
+      } catch (error) {
+        warn(ctx, 'could not clear the override', error);
+        return failure('save-failed', 'Could not write the subagent model override.');
+      }
+    }
+    return failure('unknown-endpoint', 'Supported endpoints are get, set, and clear.');
+  }
+
+  ctx.effect(() => () => { disposed = true; }, 'blackpig-subagent-model: lifetime');
+
+  // agent/created is announced from inside agents.create, before the subagent
+  // runtime registers its ownership tree. Asking the subagent service for the
+  // root there throws UNAUTHORIZED and must not be used. Resolve the root from the
+  // child's own persisted header and walk only parentSession links of
+  // origin:'subagent' sessions. Ordinary forks/side conversations end the walk.
+  // Parents are read through sessionQuery.observeSession: a cold observation
+  // only reads persisted history and never resumes, registers or wakes an agent.
+  function observeHeader(sessionId, signal) {
+    const query = ctx.get('sessionQuery') ?? ctx.sessionQuery;
+    if (typeof query?.observeSession !== 'function') throw new Error('sessionQuery.observeSession is unavailable');
+    const pending = query.observeSession(sessionId, {
+      projectionMode: 'none', ...(signal === undefined ? {} : { signal }),
+    });
+    return Promise.resolve(pending).then(lease => {
+      try {
+        if (!isRecord(lease) || typeof lease[Symbol.dispose] !== 'function') throw new Error('observeSession did not return a disposable lease');
+        const header = lease.header;
+        if (!isRecord(header)) throw new Error('session observation has no header');
+        return header;
+      } finally {
+        try { lease?.[Symbol.dispose]?.(); } catch { /* Release only; the header was already read. */ }
+      }
+    });
+  }
+
+  async function rootId(agent, signal) {
+    const ownHeader = agent.session?.header;
+    if (!isRecord(ownHeader) || ownHeader.id !== agent.id) throw new Error('agent session header is invalid');
+    // A direct child (depth 1) whose parent is an ordinary root can be answered
+    // from its own header without reading anything else. Deeper chains, or a
+    // depth-1 child whose parent is itself a subagent (resumed with fresh
+    // options), need the persisted parent headers.
+    let parentId = ownHeader.parentSession;
+    if (!isId(parentId)) throw new Error('subagent header has no parentSession');
+    if (delegationDepthOf(agent) === 1) {
+      // Peek only when a header is already in memory; never wake for the peek.
+      try {
+        const peek = ctx.get('sessions')?.get?.(parentId)?.header;
+        if (isRecord(peek) && peek.id === parentId && peek.origin !== 'subagent') return { id: parentId };
+      } catch { /* Fall through to the read-only observation walk. */ }
+    }
+    const visited = new Set([ownHeader.id]);
+    let hops = 0;
+    let currentId = parentId;
+    while (hops < MAX_PARENT_WALK) {
+      if (visited.has(currentId)) throw new Error('parentSession chain contains a cycle');
+      visited.add(currentId);
+      const header = await observeHeader(currentId, signal);
+      if (header.id !== currentId) throw new Error('parentSession chain identity mismatch');
+      hops++;
+      if (header.origin !== 'subagent') return { id: currentId };
+      if (!isId(header.parentSession)) throw new Error('subagent parent has no parentSession');
+      currentId = header.parentSession;
+    }
+    throw new Error('parentSession chain is too deep');
+  }
+
+  async function onCreated(payload) {
+    const { agent, source, signal } = payload ?? {};
+    if (!agent || !isId(agent.id)) {
+      if (agent?.session?.header?.origin === 'subagent' && delegationDepthOf(agent) >= 1) {
+        warn(ctx, 'invalid delegating agent ID; skipping');
+      }
+      return;
+    }
+    // Only a delegate can receive this plugin's choice; a normal/root/side
+    // conversation announcement is ignored without touching its model, history
+    // or the store. A header marked origin:'subagent' or a positive delegation
+    // depth marks a delegate to consider.
+    const header = agent.session?.header;
+    const depth = delegationDepthOf(agent);
+    if (header?.origin !== 'subagent' && depth === 0) return;
+    if (!isRecord(header) || header.id !== agent.id) return;
+    // dsh-agent AgentModel.select calls the child's OWN session.append
+    // synchronously; no Promise returned. dsh-agent announces serially, so
+    // returning a Promise holds dispatch until the persisted seen marker is
+    // written. Never call flush, followup, inject, submit, or any other wake API.
+    if (source === 'resume') return;
+    if (source !== 'startup') {
+      warn(ctx, `unrecognized lifecycle source ${String(source)} for ${agent.id}; skipping`);
+      return;
+    }
+    let current;
+    try { current = await ensureState(); } catch (error) { warn(ctx, `state unavailable; skipping ${agent.id}`, error); return; }
+    if (disposed) return;
+    if (current.seen.has(header.id)) return; // Already handled in an earlier run.
+    // Resolve the blackpig root for every new delegate so its seen marker can
+    // be persisted. The root must be a non-subagent session whose current
+    // preset is blackpigmodel; unreadable/other roots are skipped.
+    let rootKey;
+    try {
+      rootKey = (await rootId(agent, signal)).id;
+    } catch (error) {
+      rootKey = header.parentSession;
+      warn(ctx, `root lookup failed for ${agent.id}; using direct parent ${String(rootKey)}`, error);
+    }
+    if (disposed) return;
+    if (!isId(rootKey)) return;
+    let allowed = false;
+    try { allowed = await isBlackpigRoot(rootKey, signal); } catch (error) { warn(ctx, `preset lookup failed for ${rootKey}`, error); }
+    if (disposed) return;
+    if (!allowed) return;
+    // Only a depth-1 direct child of the root receives the root override. A
+    // depth>=2 delegate must keep native inheritance from its direct parent:
+    // if depth-1 was manually switched to D, depth-2 inherits D, not the root
+    // override. All depths still persist seen before that decision is applied.
+    // If this write fails, do not inject. Any later override for the root is
+    // captured under the same FIFO commit queue, so the selected model is
+    // consistent with what was written.
+    const injectsRootOverride = depth === 1;
+    let injection;
+    try {
+      await commitReplacing(next => {
+        if (next.seen.has(header.id)) throw new Error('delegation was already recorded during startup');
+        const override = next.overrides.get(rootKey);
+        if (injectsRootOverride && override !== undefined) injection = { provider: override.provider, model: override.model };
+        next.seen.add(header.id);
+      }, next => {
+        if (!next.seen.has(header.id)) throw new Error('new delegation was not recorded');
+      });
+    } catch (error) {
+      warn(ctx, `could not record the new delegation ${agent.id}; skipping injection`, error);
+      return;
+    }
+    if (injection !== undefined && !disposed) {
+      try {
+        // Synchronous append only. Do not await, flush or wake anything: the
+        // loop's initializeAgent awaits agent/created before its first request.
+        agent.model.select(injection);
+      } catch (error) {
+        // The durable seen marker intentionally remains: this is a one-shot
+        // injection and a later re-registration must not try again.
+        warn(ctx, `injection failed for ${agent.id}; the seen marker remains`, error);
+      }
+    }
+  }
+
+  const listener = payload => onCreated(payload);
+  // global:true bypasses the per-agent scope filter so announcements from
+  // delegated agents (which run in their own child context) reach this plugin.
+  if (typeof ctx.on === 'function') ctx.effect(() => ctx.on('agent/created', listener, { global: true }), 'blackpig-subagent-model: agent/created');
+  else warn(ctx, 'agent/created events are unavailable');
+
+  // Host RPC returns {ok:true,value:[endpoint's contract value]}; the Web carrier
+  // strips the outer envelope. Endpoint values: get→{selection}, set→{ok:true},
+  // clear→{ok:true}. Every endpoint authorizes the session as a blackpigmodel
+  // root before reading or writing the per-session store.
+  const handleRpc = async (endpoint, payload) => {
+    if (disposed) return failure('unavailable', 'Plugin is shutting down.');
+    try {
+      return await rpc(ctx, endpoint, payload);
+    } catch (error) {
+      warn(ctx, `request ${String(endpoint)} failed`, error);
+      return failure('storage-unavailable', 'The saved overrides could not be read.');
+    }
+  };
+  if (typeof ctx.inject === 'function') {
+    // Registering an RPC channel requires the Web server at registration time.
+    // The connection plugin alone may become available before the Web server, so
+    // wait for both (matching the host's timeline plugin). Injecting only
+    // 'connection' races the Web server and permanently loses the channel.
+    ctx.inject(['connection', 'webServer'], scope => {
+      scope.effect(() => scope.connection.rpc.handle(CHANNEL, handleRpc), 'blackpig-subagent-model: RPC channel');
+    });
+  } else {
+    const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined;
+    if (typeof connection?.rpc?.handle === 'function') {
+      ctx.effect(() => connection.rpc.handle(CHANNEL, handleRpc), 'blackpig-subagent-model: RPC channel');
+    } else warn(ctx, 'connection.rpc is unavailable; UI requests cannot be served');
+  }
+}

@@ -614,3 +614,7 @@
       name: "dsh-blackpig-mode/blackpig-crash-reconcile.mjs"
       config:
         enabled: true
+    - id: blackpig-subagent-model
+      name: "dsh-blackpig-mode"
+      config:
+        enabled: true

@@ -206,11 +206,13 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 
 ## 文件说明
 
-18 个文件（无子目录；r5 删 `lib/client.js`、r6 删 `defaults/` 与 `docs/` 两个文件，2026-11-24 删 `blackpig-anchor.mjs`，2026-11-29 增 `blackpig-retention.mjs` 与 `blackpig-missions.mjs`），一句话一个（其中三个不参与字节校验，见下；2026-12-01 用 `npm pack --dry-run --json` 实测 `entryCount = 18`）： 〔2026-12-01 改·事实〕
+工作副本 25 个文件（无子目录；2026-12-17 实测；`package.json` 另在 `files[]` 之外，`files[]` 24 项），一句话一个（逐文件字节校验口径见 `verify.ps1`，部分允许编辑的文件不参与）： 〔2026-12-17 改·事实〕
 
 | 文件 | 作用 |
 | --- | --- |
 | `cordis.patch.yml` | 整套 preset 声明：2 个 `insert`，28 个顶层插件行（其中 2 个是 `cordis:group`，组内还有 4 行），人格前缀整段内联在这里 〔2026-12-01 改·事实〕 |
+| `blackpig-subagent-model.mjs` | **子代理模型覆盖（Host 侧）**：按根会话保存 provider/model 覆盖；`/blackpig-subagent-model` RPC 仅允许当前 `blackpigmodel` 根会话；RPC 注册等待 `connection` + `webServer` 两个服务（只等 `connection` 会抢跑、报「RPC channels require a WebServer」并永久丢通道）；`agent/created` 对所有深度新起的黑猪根委派链子代理先原子持久化 `seen`；仅深度 1 的根直接子代理在根有覆盖时同步 `agent.model.select()` 一次，深度 ≥2 不注入根 override、原生继承直接父代理当前模型（depth1 手选 D 后其子继承 D）；无覆盖时不注入 〔2026-12-17 改·事实〕 |
+| `client.js` | **子代理模型下拉（浏览器侧）**：注册 `conversation.input.right` 槽位，仅在非子代理且 `agentPreset === 'blackpigmodel'` 的会话显示；模型列表优先读内置共享 `modelDirectories` 的 store，不可用时回退到同一 `ctx.remote.models.catalog()` groups 并订阅同样的刷新事件/重连重置；没有「继承/默认」选项 〔2026-12-17 新建〕 |
 | `guard-v10.mjs` | 大脑的工具面收窄与硬拦：`deny = 可见集 − 保留集`，只在大脑自己的 agent scope 上装；另有**一处结构性摘除**作用于队友（subtalk 摘 `blackpig_stop_subagent`），那不是收窄 |
 | `compat.mjs` | **委派控制接口兼容层**：`detectControlApi` / `callSendMessage` / `resolveTargetId` / `applyToTools`。旧宿主的 `agent_id` 与新宿主的 `agent`（名字）在这里归一化，调用点不再各判一遍版本 |
 | `blackpig-roster.mjs` | `blackpig_subagent_preset` 与查询工具 `blackpig_query` 两个工具 + 代理名册：名册渲染 **优先从活注册表派生**（`agentPresets.acquireScope` + `tools.view` + `skills.list`；无参名册缓存未命中会派探针并写工具表缓存）；接口缺失时报 `live roster unavailable`；派活走活的注册表校验 〔2026-12-01 改·事实〕 |
@@ -219,7 +221,7 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 | `subtalk.mjs` | `blackpig_send_to_subagent` / `blackpig_stop_subagent`：与已派出的代理继续对话或叫停，冷恢复它自己的上下文 |
 | `file-info.mjs` | `blackpig_file_info`：只 stat 不读内容，给类型 / 存在性 / 字节数；`list: true` + `path` 时列目录直接子条目（200 条 / 8 KB 硬顶、不递归），已取代原 `ls` |
 | `section-mute.mjs` | 在 preset scope 注册**空文本段**，遮蔽全局 `harness:source` / `app:web-surface` 两个 prompt 段（空文本段被宿主渲染丢弃）；任何异常只记日志、不影响启动 |
-| `package.json` | `dsh.bundle.patch` 声明 + `"exports": { "./*": "./*" }` 子路径映射 |
+| `package.json` | `dsh.bundle.patch` 声明 + `"main"` 与 `"exports"."` 指向 `blackpig-subagent-model.mjs`（`dsh-client-modules` 只在 Loader 行名是包名根时发现 client 半部）+ `"exports": { "./*": "./*", "./client": "./client.js" }` 子路径映射 + `dsh.client`（`platform: "web"`、`immediately: true`、`inject: ["@deepseek-ai/dsh-client-ui-conversation"]`） 〔2026-12-17 改·事实〕 |
 | `README.md` | 本文件（不参与字节校验） |
 | `check.ps1` | **装前**只读检查（**6 项编号检查**；`-DryRun` 才额外打印装包影响范围，**不编号**，`Report` 编号最大只到 `6/7`，默认不跑），发现同名声明时报行号并 exit 1。装完之后再跑它通常仍返回 0（READY）：「已含包名」判为 INFO（正常升级态），只有另有需清理项（如旧名 `dsh-blackpig-model` 残留）才返回 1（不参与字节校验） |
 | `verify.ps1` | **装后**生效验证（编号 0/5–6/6）：包落盘（缺件判 FAIL）、`bundles` 登记、`dump-config` 退出码、人格/遮蔽静态断言、记账员/任务台账静态断言；包内文件字节以**参考信息**打印，**默认不影响退出码**，加 `-StrictSizes` 才按字节判；`README.md` / `check.ps1` / `verify.ps1` 三个恒 SKIP |
@@ -244,7 +246,7 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 
 两点容易踩：
 
-- `package.json` 里的 `"exports": { "./*": "./*" }` **不能删**。preset 挂载时 baseUrl 是 profile 根，5 个本地插件是以 `dsh-blackpig-mode/xxx.mjs` 这种子路径解析到本包的，靠的就是这条 exports。
+- `package.json` 里的 `"exports": { ".": "./blackpig-subagent-model.mjs", "./*": "./*", "./client": "./client.js" }` **不能删**。preset 挂载时 baseUrl 是 profile 根，多数本地插件是以 `dsh-blackpig-mode/xxx.mjs` 这种子路径解析到本包的，靠的就是这条 exports；`./client` 供 `dsh.client` 的浏览器半部加载。`client.js` 还要被宿主发现，Loader 里必须有一行 `name` 恰好是包名根——当前是 `blackpig-subagent-model` 行的 `name: "dsh-blackpig-mode"`（该行加载的仍是同一个 Host 模块）；只带子路径的 `dsh-blackpig-mode/xxx.mjs` 行不会被 `dsh-client-modules` 当作 client 行。 〔2026-12-17 改·事实〕
 - 对外挂载的插件用包名子路径解析（`dsh-blackpig-mode/xxx.mjs`）；包内相对引用只有一条：`subtalk.mjs` → `compat.mjs`（`./compat.mjs`），指向同目录、随包一起分发，所以整个包仍可整体搬运。**打包时 `compat.mjs` 必须在 `package.json` 的 `files` 里**，漏了会在装载时直接 `ERR_MODULE_NOT_FOUND`。
 
 ---

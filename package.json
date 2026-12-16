@@ -4,11 +4,16 @@
   "private": false,
   "description": "黑猪模式（Black Pig Mode）— 一个 DSH agent preset bundle：大脑只判断/派活/汇总，动手能力下放队友。",
   "type": "module",
+  "main": "./blackpig-subagent-model.mjs",
   "exports": {
-    "./*": "./*"
+    ".": "./blackpig-subagent-model.mjs",
+    "./*": "./*",
+    "./client": "./client.js"
   },
   "files": [
     "cordis.patch.yml",
+    "blackpig-subagent-model.mjs",
+    "client.js",
     "blackpig-file-guard.mjs",
     "blackpig-watchdog.mjs",
     "blackpig-worklog.mjs",
@@ -34,6 +39,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   },
   "keywords": [

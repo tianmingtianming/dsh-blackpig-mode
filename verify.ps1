@@ -121,11 +121,13 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-09 对齐）：package.json 的 files[] 共 22 项，**全部**在这张表里；
+    # 覆盖口径（2026-12-17 对齐）：package.json 的 files[] 共 24 项，**全部**在这张表里；
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
+    'blackpig-subagent-model.mjs' = 23043  # 2026-12-17 实测（Host：根会话覆盖 + RPC 等 connection+webServer + 仅 depth1 注入）
+    'client.js'           = 23720  # 2026-12-17 实测（conversation.input.right 子代理模型下拉；模型目录同源）
     'guard-v10.mjs'       =  228136  # 2026-12-16 实测（失败闸只认错误原文片段；字节以本表为准）
     'blackpig-roster.mjs' =   224625  # 2026-12-15 实测（B1：workingDirectory.ensure 传 agent；字节以本表为准）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
@@ -142,7 +144,7 @@ $expected = [ordered]@{
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    =  13654  # 2026-12-16 实测（section 异常兜底不打断瀑布）
     'compat.mjs'          = 75265   # 2026-12-05 实测：复用闸共用判据（providerAvailabilityOf / resumeProviderGate / turnEndAfterSend）（原 57627）
-    'package.json'        =  1084  # 2026-12-16 实测：version 1.2.0，files[] 22 项（1,084 B）；无 BOM
+    'package.json'        =  1403  # 2026-12-17 实测：version 1.2.0，根导出供 client 行发现（1,403 B）；无 BOM
     'README.md'           =  100417  # 2026-12-16 实测（skipSizeCheck）
     'CHANGELOG.md'        = 104476  # 2026-12-16 实测（send-rearm 条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
@@ -1528,6 +1530,12 @@ process.exit(failures === 0 ? 0 : 1)
             }
             if ($filesList -notcontains 'blackpig-ctx-reminder.mjs') {
                 [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-ctx-reminder.mjs')
+            }
+            if ($filesList -notcontains 'blackpig-subagent-model.mjs') {
+                [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-subagent-model.mjs')
+            }
+            if ($filesList -notcontains 'client.js') {
+                [void]$worklogProblems.Add('包 package.json 的 files[] 缺 client.js')
             }
         } catch {
             # 包 package.json 解析失败已由 1/5 的字节表覆盖，这里不重复计
