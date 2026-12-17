@@ -126,24 +126,24 @@ $expected = [ordered]@{
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
-    'blackpig-subagent-model.mjs' = 24256  # 2026-12-17 实测（Host：根会话覆盖含可选 reasoningEffort + RPC 等 connection+webServer + 仅 depth1 注入）
-    'client.js'           = 40839  # 2026-12-17 实测（conversation.input.right 子代理模型下拉；createPortal 菜单 + 模型/推理等级两级选择）
+    'blackpig-subagent-model.mjs' = 24821  # 2026-12-17 实测（provider/model opaque value ids allow slashes; effort cleared on model switch）
+    'client.js'           = 42523  # 2026-12-17 实测（failed save restores previous selection + includes RPC reason + closes foreign popovers before open）
     'guard-v10.mjs'       =  228136  # 2026-12-16 实测（失败闸只认错误原文片段；字节以本表为准）
-    'blackpig-roster.mjs' =   224625  # 2026-12-15 实测（B1：workingDirectory.ensure 传 agent；字节以本表为准）
+    'blackpig-roster.mjs' =   227207  # 2026-12-17 实测（item3/4/5/6 + 轮次 key）；字节以本表为准
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
-    'blackpig-missions.mjs' = 38724  # 2026-12-11 实测（原 29923：markCtxAtStart + 用量指标行 + 白名单三字段）
+    'blackpig-missions.mjs' = 42618  # 2026-12-17 实测（markReported/markCtxAtStart 按真实轮次；无 roundId 多候选拒写）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  26590  # 2026-12-16 实测（待齐提醒去重忽略 running 易变耗时）
-    'blackpig-task-list.mjs' =  78224  # 2026-12-16 实测（send_to_subagent 续跑重登记 helper；字节以本表为准）
+    'blackpig-task-list.mjs' =  97973  # 2026-12-17 实测（agent-17：REPORT_WAITING_NEXT、approval-unknown；字节以本表为准）
     'blackpig-coverage-gate.mjs' = 16281  # 2026-12-15 实测（rc.2 无 tools.resolve ⇒ visible/names/getAll 三路探测；字节以本表为准）
     'blackpig-msg-ack.mjs' =  34303  # 2026-12-16 实测（timeout 后可被真实 claimed/discarded 确认）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
-    'blackpig-file-guard.mjs' =   199917  # 2026-12-16 实测（UNC 根拒绝 + 同回合多声明票）
-    'blackpig-watchdog.mjs'   =   143071  # 2026-12-13 实测（问题维度：结算分类/超时扫描/待齐提醒）
-    'subtalk.mjs'         =  66770  # 2026-12-16 实测（accepted send 调 reactivateQuestionWorkersForChild）
+    'blackpig-file-guard.mjs' =   206274  # 2026-12-17 实测（R3 多票歧义拒绝 + drop 补救 + readOnly 不抢可写票 + R2 下游失败释放；字节以本表为准）
+    'blackpig-watchdog.mjs'   =   144485  # 2026-12-17 实测（R1 read-error + subagent/end.runId 传轮次）；字节以本表为准
+    'subtalk.mjs'         =  67217  # 2026-12-17 实测（accepted send 调 rearm + missions round）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    =  13654  # 2026-12-16 实测（section 异常兜底不打断瀑布）
-    'compat.mjs'          = 75265   # 2026-12-05 实测：复用闸共用判据（providerAvailabilityOf / resumeProviderGate / turnEndAfterSend）（原 57627）
+    'compat.mjs'          = 75457   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
     'package.json'        =  1403  # 2026-12-17 实测：version 1.2.0，根导出供 client 行发现（1,403 B）；无 BOM
     'README.md'           =  100417  # 2026-12-16 实测（skipSizeCheck）
     'CHANGELOG.md'        = 104476  # 2026-12-16 实测（send-rearm 条；skipSizeCheck）
@@ -1046,8 +1046,10 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'export async function turnEndAfterSend',
             'export async function resumeProviderGate',
             'export function providerAvailabilityGateOf',
-            'RESUME_PROVIDER_UNKNOWN'
+            'RESUME_PROVIDER_UNKNOWN',
+            'The blackpig task list tracks user deliverables; todo_write is only for a multi-stage or cross-round execution plan, not a per-worker id book.'
         )) {
+        if ($compatText.Contains('your todo_write entry')) { [void]$worklogProblems.Add('目标错误文案仍在教 todo_write entry（与待办归属冲突）') }
             if (-not $compatText.Contains($needle)) { [void]$worklogProblems.Add("复用闸实现缺 $needle（compat.mjs）") }
         }
         # 闸一必须「宁放勿拦」：unknown 分支必须返回 ok:true（不许把查询失败当不可用）。
@@ -1392,11 +1394,40 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($needle in @(
             "STALE_OPEN_MARKER = '[STALE-OPEN]'",
             "ANSWERED_WITHOUT_DISPATCH = 'answered-without-dispatch'",
+            "REPORT_WAITING_MARKER = '[REPORT-WAITING]'",
+            "IDLE_CHECK_MARKER = '[IDLE-CHECK]'",
             '[STALE-OPEN]; dispatch a worker for it or drop it',
-            '`answered-without-dispatch`): dispatch a worker for it or drop it'
+            '`answered-without-dispatch`): dispatch a worker for it or drop it',
+            'all ${workers.length} worker(s) reported but this item is still checking. ${REPORT_WAITING_NEXT}',
+            'all ${workers.length} worker(s) reported but this item is still open. ${REPORT_WAITING_NEXT}',
+            'dispatch implementation or acceptance work on it ',
+            '(follow up the reporting worker with blackpig_send_to_subagent, or dispatch a new worker), ',
+            'mark it answered with a note, set needs_user with the reason, set deferred with the named dependency, or drop it. ',
+            'approval-unknown',
+            'approval-waiting',
+            'jobs-unknown',
+            'goal-unknown',
+            'inbox-unknown',
+            'idleWakeSignature(sessionId, items)',
+            'This reminder is sent once for this unchanged state.',
+            "deferred-needs-note",
+            'const detail = options?.detail === true'
         )) {
             if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺 $needle") }
         }
+        foreach ($needle in @(
+            'roundIdOfChild(childSessionId)',
+            'function roundIdOfChild(',
+            "ctx.on('subagent/start'",
+            'const pendingIdleCheck = new Map()',
+            'pendingIdleCheck.set(sessionId, turn)',
+            "ctx.on('agent/status'",
+            "if (agent.status !== 'idle') return false"
+        )) {
+            if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺轮次支持 $needle") }
+        }
+        if (-not $taskListText.Contains('found.push(''approval-unknown'')')) { [void]$worklogProblems.Add('任务清单审批表读失败未按 approval-unknown 处理（必须存在的范围是新版文案）') }
+        foreach ($needle in @('found.push(''approval-waiting'')','found.push(''jobs-unknown'')','found.push(''goal-unknown'')','found.push(''inbox-unknown'')')) { if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺等待对象 unknown 分支 $needle") } }
     }
     # (f2) 2026-12-13：blackpig-worker 的注册面必须仍是 31 项。
     #      bp-worker-restrict 把下发面收到 15 项，但 acquireScope(blackpig-worker) 拿到的注册面上
@@ -1462,6 +1493,25 @@ process.exit(failures === 0 ? 0 : 1)
         }
     }
 
+    # (f3) 2026-12-17：子代理模型选择。provider/model 是宿主 catalog 的 opaque
+    # 值（可以含 / 多段），不得被路径式 isId 拒绝；但 sessionId 仍必须走 isId。
+    $smPath = Join-Path $pkgDir 'blackpig-subagent-model.mjs'
+    $smClientPath = Join-Path $pkgDir 'client.js'
+    if ((Test-Path -LiteralPath $smPath -PathType Leaf) -and (Test-Path -LiteralPath $smClientPath -PathType Leaf)) {
+        $smText = Get-Content -LiteralPath $smPath -Raw -Encoding UTF8
+        $smClient = Get-Content -LiteralPath $smClientPath -Raw -Encoding UTF8
+        foreach ($needle in @('function isValueId(value)', 'isValueId(value.provider)', 'isValueId(value.model)', '!isId(record.sessionId)', '!isId(payload.sessionId)', 'isValueId(record.provider)', 'isValueId(record.model)')) {
+            if (-not $smText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-subagent-model.mjs 缺模型值校验 needle $needle") }
+        }
+        # 旧路径式校验不得再用于 provider/model。
+        if ($smText -match '!isId\(value\.(provider|model)\)' -or $smText -match '!isId\(record\.(provider|model)\)') {
+            [void]$worklogProblems.Add('blackpig-subagent-model.mjs 仍用 isId 校验 provider/model（会拒含 / 的合法 ID）')
+        }
+        foreach ($needle in @('setOverride(previous)', '未能保存子代理模型设置，请重试', 'choice.key === selectedKey')) {
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺模型保存失败恢复/精确匹配 needle $needle") }
+        }
+    }
+
     # (g) 任务台账（批次三）：落盘 / 上限 / 两条关闭路径 / 不自动过期 / 纯叶子模块
     #     全部是**存在式 + 否定式**判据：改注释不会让它们漂。
     $missionsPath = Join-Path $pkgDir 'blackpig-missions.mjs'
@@ -1483,7 +1533,12 @@ process.exit(failures === 0 ? 0 : 1)
             "worker alive, still running",
             "'worker died'",
             "'no settlement'",
-            "digest('hex')"
+            "digest('hex')",
+            'raw.roundId',
+            'markReported',
+            'item.roundId === round',
+            'markCtxAtStart',
+            'targets.length === 0'
         )) {
             if (-not $missionsText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-missions.mjs 缺 $needle") }
         }

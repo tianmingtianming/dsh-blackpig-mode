@@ -147,6 +147,7 @@ function normalizeItem(raw) {
     ...Number.isFinite(raw.ctxAtStart) && raw.ctxAtStart >= 0 && raw.ctxAtStart <= 100 ? { ctxAtStart: raw.ctxAtStart } : {},
     ...Number.isFinite(raw.ctxAtStartWindow) && raw.ctxAtStartWindow > 0 ? { ctxAtStartWindow: raw.ctxAtStartWindow } : {},
     ...typeof raw.ctxAtStartFrom === 'string' && raw.ctxAtStartFrom !== '' ? { ctxAtStartFrom: raw.ctxAtStartFrom } : {},
+    ...typeof raw.roundId === 'string' && raw.roundId !== '' ? { roundId: raw.roundId } : {},
     ...typeof raw.note === 'string' && raw.note !== '' ? { note: raw.note } : {},
   }
 }
@@ -275,16 +276,28 @@ export function writeMissions(callerSessionId, items, warn) {
  * @param {Function} [input.warn] - warn。
  * @returns {boolean} 是否真的写进了现有条目。
  */
-export function markReported({ callerSessionId, childId, at, bytes, warn } = {}) {
+export function markReported({ callerSessionId, childId, at, bytes, roundId, warn } = {}) {
   try {
     if (typeof callerSessionId !== 'string' || callerSessionId === '') return false
     if (typeof childId !== 'string' || childId === '') return false
+    const round = typeof roundId === 'string' && roundId !== '' ? roundId : ''
     const current = readMissions(callerSessionId, warn)
     if (current.readable !== true) return false
-    const index = current.items.findIndex((item) => item.childId === childId)
-    if (index === -1) return false
+    // A reused child may own several ledger entries (old/new slugs and old/new
+    // rounds). An old report must never mark a later task: when the caller can
+    // name the host round (subagent/end.runId), only that round is eligible.
+    // 2026-12-17（agent-17）：没有 roundId 的旧调用**绝不能**把同 child 的所有
+    // 任务一起写亮（那会把旧轮迟到报告串到新任务上）。没有轮次身份就只认
+    // 「只有唯一一个候选项」的情况；同 child 有多个候选时拒绝写（false），
+    // 由真正知道 roundId 的现代调用者写。无从判断比串账安全。
+    const candidates = current.items.filter((item) => item.childId === childId)
+    if (round === '' && candidates.length > 1) return false
+    const matches = current.items
+      .map((item, i) => ({ item, i }))
+      .filter(({ item }) => item.childId === childId && (round === '' ? candidates.length === 1 : item.roundId === round))
+    if (matches.length === 0) return false
     const next = current.items.map((item, i) => {
-      if (i !== index) return item
+      if (!matches.some((m) => m.i === i)) return item
       return {
         ...item,
         reportAt: Number.isFinite(at) && at > 0 ? at : Date.now(),
@@ -314,19 +327,28 @@ export function markReported({ callerSessionId, childId, at, bytes, warn } = {})
  * @param {Function} [input.warn] - warn。
  * @returns {boolean} 是否真的写进了现有条目。
  */
-export function markCtxAtStart({ callerSessionId, childId, pct, window, from, at, warn } = {}) {
+export function markCtxAtStart({ callerSessionId, childId, pct, window, from, at, roundId, warn } = {}) {
   try {
     if (typeof callerSessionId !== 'string' || callerSessionId === '') return false
     if (typeof childId !== 'string' || childId === '') return false
     if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0 || pct > 100) return false
+    const round = typeof roundId === 'string' && roundId !== '' ? roundId : ''
     const current = readMissions(callerSessionId, warn)
     if (current.readable !== true) return false
-    const index = current.items.findIndex((item) => item.childId === childId)
-    if (index === -1) return false
-    // 已经抓过就不覆盖：起点必须是**第一次** tool/call 那一刻的快照。
-    if (Number.isFinite(current.items[index]?.ctxAtStart)) return false
+    // 2026-12-17（agent-17）：无 roundId 的旧调用遇到多个同 child 候选时拒绝写，
+    // 不把首轮起点写到别的任务上。
+    const candidates = current.items.filter((item) => item.childId === childId)
+    if (round === '' && candidates.length > 1) return false
+    const matches = current.items
+      .map((item, i) => ({ item, i }))
+      .filter(({ item }) => item.childId === childId && (round === '' ? candidates.length === 1 : item.roundId === round))
+    if (matches.length === 0) return false
+    // 已经抓过就不覆盖（按本轮逐条判断）：起点必须是**这一轮第一次** tool/call
+    // 那一刻的快照。旧轮已经填过 ctxAtStart，不能阻止新轮写入自己的起点。
+    const targets = matches.filter(({ item }) => !Number.isFinite(item.ctxAtStart))
+    if (targets.length === 0) return false
     const next = current.items.map((item, i) => {
-      if (i !== index) return item
+      if (!targets.some((m) => m.i === i)) return item
       return {
         ...item,
         ctxAtStart: pct,
@@ -460,7 +482,7 @@ export function briefSnippet(text) {
  * @param {Function} [input.warn] - warn。
  * @returns {{ replaced: boolean, evicted: number, persisted?: boolean }} `persisted: false` = 台账读不到，这次放弃写盘。
  */
-export function recordDispatch({ callerSessionId, task, childId, brief, note, now, warn }) {
+export function recordDispatch({ callerSessionId, task, childId, brief, note, roundId, now, warn }) {
   const slug = typeof task === 'string' ? task.trim() : ''
   if (callerSessionId === '' || slug === '') return { replaced: false, evicted: 0 }
   const current = readMissions(callerSessionId, warn)
@@ -483,6 +505,10 @@ export function recordDispatch({ callerSessionId, task, childId, brief, note, no
     brief: briefSnippet(brief),
     dispatchedAt: Number.isFinite(now) ? now : Date.now(),
     state: STATE_OPEN,
+    // Host residency/activation identity (subagent/start.runId), when known.
+    // Used only to keep report/ctx metadata inside one real round; callers
+    // without a round keep the legacy optional shape.
+    ...typeof roundId === 'string' && roundId !== '' ? { roundId } : {},
     // 2026-12-11：`freshReason` 留痕走同一条记录（normalizeItem 已认 note 字段），不新建第二份台账。
     ...typeof note === 'string' && note.trim() !== '' ? { note: note.trim() } : {},
   })
@@ -512,6 +538,46 @@ export function closeMission(callerSessionId, task, warn) {
   const kept = current.items.filter((item) => item.task !== slug)
   writeMissions(callerSessionId, kept, warn)
   return removed
+}
+
+/**
+ * 真正 accepted 的 `blackpig_send_to_subagent` 会为同一 child 开新一轮：
+ * 它挂在所有未结问题下（任务清单侧由 reactivateQuestionWorkersForChild 重开）。
+ * 台账里同一 childId 的条目都属于这个 worker 的未结工作，统一改到新 runId，
+ * 这样后续 markReported / markCtxAtStart 能把本轮元数据写到同轮全部条目，
+ * 而上一轮迟到的报告（旧 runId）在台账侧找不到本轮条目、不会污染新任务。
+ * 不是新轮（被拒的发送 / 手动重复 checking）不应调用。
+ */
+export function reactivateMissionRounds({ callerSessionId, childId, roundId, warn } = {}) {
+  try {
+    if (typeof callerSessionId !== 'string' || callerSessionId === '') return false
+    if (typeof childId !== 'string' || childId === '') return false
+    if (typeof roundId !== 'string' || roundId === '') return false
+    const current = readMissions(callerSessionId, warn)
+    if (current.readable !== true) return false
+    let changes = 0
+    const next = current.items.map((item) => {
+      if (item.childId !== childId || item.roundId === roundId) return item
+      changes += 1
+      // A new round must start with empty report/context metadata: keeping the
+      // previous round's reportAt (or ctxAtStart) would present the old report
+      // as if it belonged to this new task.
+      const {
+        reportAt: _dropReportAt,
+        reportBytes: _dropReportBytes,
+        ctxAtStart: _dropCtxAtStart,
+        ctxAtStartWindow: _dropCtxWindow,
+        ctxAtStartFrom: _dropCtxFrom,
+        ...rest
+      } = item
+      return { ...rest, roundId }
+    })
+    if (changes === 0) return false
+    const result = writeMissions(callerSessionId, next, warn)
+    return result.written > 0
+  } catch {
+    return false
+  }
 }
 
 // ── CLOSE 指令解析 ──────────────────────────────────────────────────────────

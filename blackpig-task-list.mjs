@@ -22,6 +22,7 @@
  * @module blackpig-model/blackpig-task-list
  */
 
+import { createHash } from 'node:crypto'
 import { readMissions, missionMetricsLines, settledChildRecords } from './blackpig-missions.mjs'
 // 待齐提醒的写入口（与 watchdog 同一个纯函数 / 同一份 globalThis 状态）：
 // `answered` / `dropped` 之后必须立刻重算，否则「0 running, 1 timeout」会留在快照里。
@@ -40,7 +41,7 @@ export const PROGRESS_UPDATE_TOOL = 'blackpig_progress_update'
 export const TASK_LIST_TOOLS = Object.freeze([NEW_TASK_LIST_TOOL, PROGRESS_UPDATE_TOOL])
 
 /** `updates[].status` 的合法枚举。`open` 只由新建清单写入，不接受模型手填。 */
-export const TASK_STATUSES = Object.freeze(['answered', 'checking', 'needs_user', 'dropped'])
+export const TASK_STATUSES = Object.freeze(['answered', 'checking', 'needs_user', 'deferred', 'open', 'dropped'])
 
 /** 新建清单一次最多几项（防止把整段对话原文倒成清单）。 */
 export const TASK_LIST_MAX_ITEMS = 40
@@ -60,6 +61,8 @@ export const QUESTION_WORKER_REPORTED = 'reported'
 export const QUESTION_WORKER_FAILED = 'failed'
 export const QUESTION_WORKER_EMPTY_REPORT = 'empty-report'
 export const QUESTION_WORKER_TIMEOUT = 'timeout'
+/** 报告读取本身失败（R1）：既不是 worker 失败，也不是空报告；不得冒充二者。 */
+export const QUESTION_WORKER_READ_ERROR = 'read-error'
 
 /** 提醒行前缀（英文；机器可读，逐字不改）。 */
 export const PENDING_MARKER = '[PENDING]'
@@ -82,6 +85,13 @@ export const OPEN_STALE_TURNS = 3
 export const STALE_OPEN_MARKER = '[STALE-OPEN]'
 
 /**
+ * 「报告齐了但没人接手」的独立提醒前缀（2026-12-17）。
+ * 与 `[PENDING]`（证据没回来、不许作答）和 `[STALE-OPEN]`（open 无人派活）三者互不混用：
+ * 报告已经回来了，缺的是协调者的 answered/dropped 决定，不是「还在等证据」。
+ */
+export const REPORT_WAITING_MARKER = '[REPORT-WAITING]'
+
+/**
  * 同一条 `open` 条目最多提醒几次（M2，2026-12-15）。
  *
  * 长期 `open` 无上限会一直刷；按**不同回合**计数，超过本值后 `staleOpenLine()` 一律返回 ''。
@@ -90,6 +100,50 @@ export const STALE_OPEN_MAX_REMINDERS = 3
 
 /** 「声称已派」硬闸的错误码：`open` 直接跳 `answered`，且这条从来没派过 worker。 */
 export const ANSWERED_WITHOUT_DISPATCH = 'answered-without-dispatch'
+
+/**
+ * 宿主激活轮次表：childId → 该孩子当前/最近一次 `subagent/start.runId`。
+ * runId 在宿主里是**每次激活（含冷恢复）唯一**的 UUID（dsh-subagent/lib/index.js
+ * `runInfo` 注释：shared by one residency epoch's start/end pair）。只放内存、
+ * 用 Symbol.for 让同进程的 task-list / roster / watchdog 共用；重启后由事件重建。
+ * 没有收到过 start 事件（单测 / 老宿主）就没有条目，所有按轮匹配退化为不按轮过滤。
+ */
+const ROUND_IDS_KEY = Symbol.for('dsh-blackpig-mode:round-ids:v1')
+function roundIdsState() {
+  const bag = globalThis
+  let current = bag[ROUND_IDS_KEY]
+  if (!(current instanceof Map)) {
+    current = new Map()
+    bag[ROUND_IDS_KEY] = current
+  }
+  return current
+}
+
+/** 记下某个 child 最近的宿主轮次身份（由 subagent/start 事件调用）。 */
+export function noteChildRound(childSessionId, runId) {
+  if (typeof childSessionId !== 'string' || childSessionId === '') return
+  if (typeof runId !== 'string' || runId === '') return
+  try {
+    const map = roundIdsState()
+    map.set(childSessionId, runId)
+    if (map.size > MAX_ROUND_IDS) map.delete(map.keys().next().value)
+  } catch {
+    // 轮次身份只是加强判据；记不下来不阻断派活。
+  }
+}
+
+/** 取 child 当前的宿主轮次身份；没有则 undefined（老单测路径）。 */
+export function roundIdOfChild(childSessionId) {
+  if (typeof childSessionId !== 'string' || childSessionId === '') return undefined
+  try {
+    const value = roundIdsState().get(childSessionId)
+    return typeof value === 'string' && value !== '' ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const MAX_ROUND_IDS = 1024
 
 /** 「声称已派」硬闸的文案（英文，面向大脑；逐字不改）。 */
 const ANSWERED_WITHOUT_DISPATCH_MESSAGE =
@@ -535,13 +589,18 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
   const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
   const workers = ensureWorkersOf(item, now)
   let entry = workers.find((worker) => worker?.childSessionId === childId)
+  const roundId = typeof options.roundId === 'string' && options.roundId !== '' ? options.roundId : ''
   if (entry === undefined) {
-    entry = { childSessionId: childId, status: QUESTION_WORKER_RUNNING, startedAt: now, deadlineAt: now + resolveQuestionDeadlineMs(options.deadlineMs) }
+    entry = {
+      childSessionId: childId, status: QUESTION_WORKER_RUNNING, startedAt: now, deadlineAt: now + resolveQuestionDeadlineMs(options.deadlineMs),
+      ...roundId === '' ? {} : { roundId },
+    }
     workers.push(entry)
   } else {
     entry.status = QUESTION_WORKER_RUNNING
     entry.startedAt = now
     entry.deadlineAt = now + resolveQuestionDeadlineMs(options.deadlineMs)
+    if (roundId !== '') entry.roundId = roundId
     delete entry.settledAt
     delete entry.settledReason
   }
@@ -582,6 +641,9 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
   if (bucket === undefined) return { ok: true, matched: 0, questionIds: [], text: '' }
   const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
   const deadlineMs = resolveQuestionDeadlineMs(options.deadlineMs)
+  const roundId = typeof options.roundId === 'string' && options.roundId !== ''
+    ? options.roundId
+    : (roundIdOfChild(childId) ?? '')
   let matched = 0
   const questionIds = []
   for (const item of bucket.items) {
@@ -596,6 +658,7 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
       worker.status = QUESTION_WORKER_RUNNING
       worker.startedAt = now
       worker.deadlineAt = now + deadlineMs
+      if (roundId !== '') worker.roundId = roundId
       delete worker.settledAt
       delete worker.settledReason
     }
@@ -678,16 +741,21 @@ export function settleQuestionWorker(sessionId, childSessionId, status, options 
   if (typeof sessionId !== 'string' || sessionId === '') return { ok: false, reason: 'no-session' }
   const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
   if (childId === '') return { ok: false, reason: 'no-child' }
-  const allowed = new Set([QUESTION_WORKER_REPORTED, QUESTION_WORKER_FAILED, QUESTION_WORKER_EMPTY_REPORT, QUESTION_WORKER_TIMEOUT])
+  const allowed = new Set([QUESTION_WORKER_REPORTED, QUESTION_WORKER_FAILED, QUESTION_WORKER_EMPTY_REPORT, QUESTION_WORKER_TIMEOUT, QUESTION_WORKER_READ_ERROR])
   if (!allowed.has(status)) return { ok: false, reason: 'bad-status' }
   const bucket = taskListOf(sessionId)
   if (bucket === undefined) return { ok: false, reason: 'no-list' }
   const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  const roundId = typeof options.roundId === 'string' && options.roundId !== '' ? options.roundId : ''
   const matches = []
   for (const item of bucket.items) {
     const workers = ensureWorkersOf(item, now)
     for (const entry of workers) {
-      if (entry?.childSessionId === childId) matches.push({ item, entry })
+      if (entry?.childSessionId !== childId) continue
+      // 带宿主 runId 的结算只落在该轮登记出来的 worker 上；旧轮迟到不能把
+      // 新一轮（同 childId）的 running 结算掉。没有 roundId 的老条目兼容。
+      if (roundId !== '' && typeof entry?.roundId === 'string' && entry.roundId !== '' && entry.roundId !== roundId) continue
+      matches.push({ item, entry })
     }
   }
   if (matches.length === 0) return { ok: false, reason: 'worker-unknown' }
@@ -696,7 +764,8 @@ export function settleQuestionWorker(sessionId, childSessionId, status, options 
     const current = match.entry.status
     const canSettle = current === QUESTION_WORKER_RUNNING ||
       (current === QUESTION_WORKER_TIMEOUT && status !== QUESTION_WORKER_TIMEOUT) ||
-      (current === QUESTION_WORKER_FAILED && status === QUESTION_WORKER_REPORTED)
+      (current === QUESTION_WORKER_FAILED && status === QUESTION_WORKER_REPORTED) ||
+      (current === QUESTION_WORKER_READ_ERROR && status === QUESTION_WORKER_REPORTED)
     if (!canSettle) continue
     match.entry.status = status
     match.entry.settledAt = now
@@ -850,8 +919,9 @@ export function questionWorkerLine(item, now) {
   for (const worker of settled) counts.set(worker.status, (counts.get(worker.status) ?? 0) + 1)
   const failed = counts.get(QUESTION_WORKER_FAILED) ?? 0
   const emptyReport = counts.get(QUESTION_WORKER_EMPTY_REPORT) ?? 0
+  const readError = counts.get(QUESTION_WORKER_READ_ERROR) ?? 0
   const timeouts = counts.get(QUESTION_WORKER_TIMEOUT) ?? 0
-  if (running.length === 0 && failed === 0 && emptyReport === 0 && timeouts === 0) return ''
+  if (running.length === 0 && failed === 0 && emptyReport === 0 && readError === 0 && timeouts === 0) return ''
   const parts = []
   if (running.length > 0) {
     parts.push(
@@ -864,6 +934,7 @@ export function questionWorkerLine(item, now) {
   }
   if (failed > 0) parts.push(`${failed} failed`)
   if (emptyReport > 0) parts.push(`${emptyReport} empty-report`)
+  if (readError > 0) parts.push(`${readError} read-error (the report could not be read; the worker is not failed or empty)`)
   if (timeouts > 0) {
     const durations = settled
       .filter((worker) => worker.status === QUESTION_WORKER_TIMEOUT)
@@ -871,6 +942,53 @@ export function questionWorkerLine(item, now) {
     parts.push(`${timeouts} timeout (${durations.join(', ')})`)
   }
   return `${PENDING_MARKER} ${String(item.id)}: ${parts.join(', ')}`
+}
+
+/**
+ * `[REPORT-WAITING]` 之后的共同下一步文案（英文，面向大脑）。
+ *
+ * 2026-12-17 集成补遗（agent-17）：报告回来以后**不是**只有 answered / drop 两条路。
+ * 协调者可以续派（给回来报告的同一个 worker 发 follow-up，或者派新 worker）去实现
+ * 或独立验收，也可以带原因 `needs_user`、带具名依赖 `deferred`，或者结案/drop。
+ * 「报告已回、缺的是下一步决定」必须和「没回来」的 PENDING 抬头分开说。
+ */
+export const REPORT_WAITING_NEXT =
+  'The report is in hand. Next, choose one: dispatch implementation or acceptance work on it ' +
+  '(follow up the reporting worker with blackpig_send_to_subagent, or dispatch a new worker), ' +
+  'mark it answered with a note, set needs_user with the reason, set deferred with the named dependency, or drop it. ' +
+  'Do not answer from a partial report.'
+
+/**
+ * `checking` 条目下全部 worker 已 reported、却仍无人接手结算时的提醒行。
+ *
+ * 与 {@link questionWorkerLine} 互补：后者在「全部 reported」时返回 ''（见 :832 的注释），
+ * 于是 checking + 全 reported 这类「报告齐了但没人 mark answered/dropped」的状态完全不可见；
+ * 本函数只补这一格。它**不受 busy 抑制**——别的题忙不代表这条已结算的题可以被遗忘。
+ * 稳定文案（无耗时等易变量）：dedupe 由 ctx-reminder 的同文比较负责。
+ *
+ * @returns 一行文本或 ''。
+ */
+export function checkingReportedLine(item) {
+  if (item === null || typeof item !== 'object' || item.status !== 'checking') return ''
+  const workers = Array.isArray(item.workers) ? item.workers : []
+  if (workers.length === 0) return ''
+  if (!workers.every((worker) => worker?.status === QUESTION_WORKER_REPORTED)) return ''
+  return `${REPORT_WAITING_MARKER} ${String(item.id)}: all ${workers.length} worker(s) reported but this item is still checking. ${REPORT_WAITING_NEXT}`
+}
+
+/**
+ * `open` 条目下已有 worker 全部 reported、却仍无人接手时的独立提醒行。
+ *
+ * 与 {@link checkingReportedLine} 对称：checking+全 reported 和 open+全 reported 都要提醒，
+ * 且两者都不能混进 `[PENDING]`（「证据没回」）抬头 —— 报告已经回来了，缺的是接手决定。
+ * 稳定文案、无耗时等易变量，便于 ctx-reminder 同文去重。
+ */
+export function openReportedLine(item) {
+  if (item === null || typeof item !== 'object' || item.status !== 'open') return ''
+  const workers = Array.isArray(item.workers) ? item.workers : []
+  if (workers.length === 0) return ''
+  if (!workers.every((worker) => worker?.status === QUESTION_WORKER_REPORTED)) return ''
+  return `${REPORT_WAITING_MARKER} ${String(item.id)}: all ${workers.length} worker(s) reported but this item is still open. ${REPORT_WAITING_NEXT}`
 }
 
 /**
@@ -891,6 +1009,7 @@ export function pendingReminderText(sessionId, now, turn) {
   const turns = typeof turn === 'number' && Number.isFinite(turn) ? turn : turnOfSession(sessionId)
   const lines = []
   const stale = []
+  const reportWaiting = []
   // M3（2026-12-15）：会话里还有 worker 在跑 ⇒ 不出 [STALE-OPEN]。
   // `open` 条目在排队等前置，是正常调度，不是「忘了派活」。
   const busy = bucket.items.some((item) => workerRunningOn(item))
@@ -899,10 +1018,17 @@ export function pendingReminderText(sessionId, now, turn) {
     if (line !== '') lines.push(line)
     const staleLine = staleOpenLine(item, turns, { busy })
     if (staleLine !== '') stale.push(staleLine)
+    // open + 全 reported 与 checking + 全 reported：独立提醒，不混进 [PENDING] 抬头，
+    // 也不受 busy 抑制（报告已回、缺的是接手决定；见 openReportedLine/checkingReportedLine）。
+    const orLine = openReportedLine(item)
+    if (orLine !== '') reportWaiting.push(orLine)
+    const crLine = checkingReportedLine(item)
+    if (crLine !== '') reportWaiting.push(crLine)
   }
   const blocks = []
   if (lines.length > 0) blocks.push([PENDING_REMINDER_HEADER, ...lines, PENDING_REMINDER_FOOTER].join('\n'))
   if (stale.length > 0) blocks.push(stale.join('\n'))
+  if (reportWaiting.length > 0) blocks.push(reportWaiting.join('\n'))
   return blocks.join('\n')
 }
 
@@ -1108,6 +1234,15 @@ export function validateUpdates(raw) {
         message: 'Do not mark a task answered without a basis: name the worker, the file and line, or the command output behind it.',
       }
     }
+    // 2026-12-17（agent-17）：`deferred` 是**明确暂缓**的唯一合法写法 —— 必须有
+    // note 点名在等的事实/依赖；没有 note 的「暂缓」会变成又一个口头说等，所以拒绝。
+    if (entry.status === 'deferred' && note === '') {
+      return {
+        ok: false,
+        reason: 'deferred-needs-note',
+        message: 'Marking a task deferred requires a note naming what it waits on (a file, a person, a command, a decision). Without one it is just a prose promise, not a wait.',
+      }
+    }
     updates.push({
       id,
       status: entry.status,
@@ -1259,7 +1394,8 @@ const NEW_TOOL_DESCRIPTION =
 
 const UPDATE_TOOL_DESCRIPTION =
   'Move entries of this turn\'s task list to a new status: `answered` (you have the answer), `checking` (a worker is ' +
-  'verifying), `needs_user` (blocked on the user), `dropped` (no longer asked). Call it before answering when this ' +
+  'verifying), `needs_user` (blocked on the user), `deferred` (explicitly paused on a named external dependency; `note` ' +
+  'must say what), `open` (release a `deferred`/`needs_user` item back to pending), `dropped` (no longer asked). Call it before answering when this ' +
   'turn CONTINUES work already listed. `id` must be an id from `blackpig_new_task_list` or a previous receipt; ' +
   'an unknown id is refused and the receipt names the ids that exist. Use `note` for the one-line why (optional). ' +
   'A `checking` update must carry `childSessionId` from the dispatch receipt. ' +
@@ -1298,6 +1434,10 @@ export function registerTaskListTools(ctx, warn = () => {}) {
               required: ['id', 'text'],
             },
           },
+          detail: {
+            type: 'boolean',
+            description: 'Pass true for the FULL list (all items, including unchanged completed ones, plus kept ids). Default returns only changes, unfinished items and anomalies.',
+          },
         },
         required: ['items'],
       },
@@ -1310,7 +1450,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
         try {
           const validated = validateNewItems(args?.items)
           if (!validated.ok) return refuse(validated.reason, validated.message)
-          return applyNewItems(sessionIdOfAgent(exec?.agent), validated.items, currentTurnOf(exec))
+          return applyNewItems(sessionIdOfAgent(exec?.agent), validated.items, currentTurnOf(exec), { detail: args?.detail === true })
         } catch (error) {
           return refuse('tool-failed', `${NEW_TASK_LIST_TOOL} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -1351,6 +1491,10 @@ export function registerTaskListTools(ctx, warn = () => {}) {
               required: ['id', 'status'],
             },
           },
+          detail: {
+            type: 'boolean',
+            description: 'Pass true for the FULL list (all items, including unchanged completed ones). Default returns only changes, unfinished items and anomalies.',
+          },
         },
         required: ['updates'],
       },
@@ -1363,7 +1507,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
         try {
           const validated = validateUpdates(args?.updates)
           if (!validated.ok) return refuse(validated.reason, validated.message)
-          return applyUpdates(sessionIdOfAgent(exec?.agent), validated.updates, currentTurnOf(exec))
+          return applyUpdates(sessionIdOfAgent(exec?.agent), validated.updates, currentTurnOf(exec), { detail: args?.detail === true })
         } catch (error) {
           return refuse('tool-failed', `${PROGRESS_UPDATE_TOOL} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -1382,7 +1526,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
  * @param turn - 回合号（undefined 时桶保留原来的 turn，不改成 0）。
  * @returns 回执对象。
  */
-export function applyNewItems(sessionId, items, turn) {
+export function applyNewItems(sessionId, items, turn, options = {}) {
   if (typeof sessionId !== 'string' || sessionId === '') {
     return refuse('no-session', 'This tool needs a calling Agent (exec.agent was undefined), so no list can be stored.')
   }
@@ -1403,19 +1547,27 @@ export function applyNewItems(sessionId, items, turn) {
   const gateSatisfiedBefore = bucket.turn === turn && merged.items.some((item) => item?.status !== 'dropped')
   const itemsChanged = merged.added.length > 0 || merged.updated.length > 0
   if (!gateSatisfiedBefore && itemsChanged) stampTurn(bucket, turn)
+  // item5（2026-12-17 agent-17）：默认只回「本次新增 / 改写的变化 + 仍未完成 + 异常」。
+  // 全部已完项不再每轮倒一遍；需要完整清单（含哪些 kept）显式传 detail:true 才给。
+  const detail = options?.detail === true
+  const changedIds = new Set([...merged.added, ...merged.updated])
+  const visible = detail ? bucket.items : bucket.items.filter((it) => changedIds.has(String(it.id)) || itemUnfinished(it))
+  const hiddenCompleted = bucket.items.length - visible.length
   const parts = []
   parts.push(`${merged.items.length} item(s) in this turn's list (${merged.added.length} new, ${merged.updated.length} overwritten).`)
-  if (merged.kept.length > 0) {
+  if (detail && merged.kept.length > 0) {
     parts.push(`Kept ${merged.kept.length} existing item(s) this call did not mention: omission never removes entries.`)
   }
-  parts.push('Move them with blackpig_progress_update before you answer.')
+  if (!detail && merged.kept.length > 0) parts.push(`${merged.kept.length} existing item(s) omitted from this call are kept.`)
+  if (hiddenCompleted > 0) parts.push(`${hiddenCompleted} already completed item(s) unchanged: pass detail:true for the full list.`)
+  parts.push('Move the unfinished ones with blackpig_progress_update before you answer.')
   return {
     ok: true,
     message: parts.join(' '),
     sessionId,
-    items: toOutputItems(bucket.items),
+    items: toOutputItems(visible),
     counts: countsOf(bucket.items),
-    ...merged.kept.length === 0 ? {} : { kept: merged.kept },
+    ...detail && merged.kept.length > 0 ? { kept: merged.kept } : {},
   }
 }
 
@@ -1433,18 +1585,136 @@ export const name = 'blackpig-task-list'
  * @param ctx - 插件上下文。
  * @param warn - 记录器。
  */
+// item2（2026-12-17 agent-17 重做）：正常 completed 后仍「任务未结、且没有任何真实等待对象」时，
+// 发**一次**限定 followup 把协调者叫回来；按未决状态签名去重（不是每回合都发）。
+// 无进展 ⇒ 签名不变 ⇒ 下一轮 completed 不再发（不自激循环）。
+// 真实等待对象（running worker / 在跑 job / 等审批 / 待领收件箱 / 活跃或暂停 goal）
+// 与明确的暂缓（deferred）或等用户（needs_user）都不唤。
+// `idleWakeState: Map<sessionId, { sig, at, turn }>`。
+const idleWakeState = new Map()
+export const IDLE_CHECK_MARKER = '[IDLE-CHECK]'
+/** sessionId -> 最近一个正常 completed 的回合号（等待 status 回落 idle 后判）。 */
+const pendingIdleCheck = new Map()
+/** 哪些条目算「未结」：不是 answered / dropped。 */
+function itemUnfinished(item) {
+  return item !== null && typeof item === 'object' && item.status !== 'answered' && item.status !== 'dropped'
+}
+/** 明确让「不必自唤」的条目状态（暂缓 / 等用户）。`open` 不再算：没人派的未结题正该叫回。 */
+function itemExplicitlyWaiting(item) {
+  return item?.status === 'needs_user' || item?.status === 'deferred'
+}
+/** 一个会话当前有没有真实在跑的等待对象（不把 `open` 当等待对象）。 */
+function waitingObjectsOf(ctx, sessionId, agent) {
+  const found = []
+  // ① 本会话的 worker 还在跑。
+  const bucket = taskListOf(sessionId)
+  if (bucket !== undefined) {
+    for (const item of bucket.items) {
+      if (workerRunningOn(item)) found.push(`worker-running:${String(item.id)}`)
+    }
+  }
+  // ② 收件箱里还有没被领取的消息：宿主自己会唤醒，不需要再发一条。
+  try {
+    const inbox = agent?.inbox
+    if (inbox !== undefined && inbox !== null) {
+      const pending = (Array.isArray(inbox.nextStep) ? inbox.nextStep.length : 0) + (Array.isArray(inbox.nextTurn) ? inbox.nextTurn.length : 0)
+      if (pending > 0 || inbox.hasPending === true) found.push(`inbox-pending:${pending}`)
+    }
+  } catch {
+    found.push('inbox-unknown')
+  }
+  // ③ 在跑的后台 job（与 watchdog 同一判据：owner === 本会话，status running/stopping）。
+  try {
+    const jobs = ctx?.reflect?.get?.('jobs', false)
+    if (jobs !== undefined && jobs !== null && typeof jobs.list === 'function') {
+      const views = jobs.list(sessionId)
+      if (Array.isArray(views)) {
+        for (const view of views) {
+          const owner = typeof view?.owner === 'string' ? view.owner : view?.owner?.id
+          if (owner !== sessionId) continue
+          if (view?.status === 'running' || view?.status === 'stopping') found.push(`job-running:${String(view?.id ?? view?.jobId ?? '?').slice(0, 8)}`)
+        }
+      } else {
+        found.push('jobs-unknown')
+      }
+    }
+  } catch {
+    found.push('jobs-unknown')
+  }
+  // ④ 等一张审批卡（watchdog 同款表）。
+  try {
+    for (const key of ['dsh-multitask:approval-wait:v1']) {
+      const table = globalThis[key]
+      if (table instanceof Map) {
+        const entry = table.get(sessionId)
+        if (entry !== null && typeof entry === 'object' && typeof entry.n === 'number' && entry.n > 0) found.push('approval-waiting')
+      }
+    }
+  } catch {
+    // 审批表**存在但读失败了**：这跟「没有审批表」不同，不能当作没人等审批。
+    // 2026-12-17 集成补遗（agent-17）：读失败如果是审批在飞，放行就会多唤一条
+    // IDLE-CHECK，和真实审批唤醒打架。和 jobs/goals/inbox 的读失败一样按
+    // 「有未知等待对象」处理：这一轮不唤，等读取恢复后自然再判。
+    found.push('approval-unknown')
+  }
+  // ⑤ 当前 goal 的 phase：active（自动 round driver 会续）或 paused/blocked（用户暂停 / 卡住）都不唤。
+  try {
+    const goals = ctx?.reflect?.get?.('goals', false)
+    if (goals !== undefined && goals !== null && typeof goals.get === 'function') {
+      const goal = goals.get(agent)
+      if (goal !== undefined && goal !== null) {
+        if (goal.phase === 'active' || goal.activation === 'armed') found.push(`goal-active:${String(goal.id ?? '')}`)
+        else if (goal.phase === 'paused' || goal.phase === 'blocked') found.push(`goal-${goal.phase}`)
+      }
+    }
+  } catch {
+    found.push('goal-unknown')
+  }
+  return found
+}
+/**
+ * 未决状态签名：只取「哪些题 / 什么状态 / worker 什么状态 / 暂缓在等什么」这些
+ * 离散事实，不含时间戳与耗时；状态不变 ⇒ 签名相同 ⇒ 同一个去重键。
+ */
+export function idleWakeSignature(sessionId, items) {
+  const rows = []
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!itemUnfinished(item)) continue
+    const workers = (Array.isArray(item.workers) ? item.workers : []).map((w) => `${String(w?.childSessionId ?? '').slice(0, 8)}:${String(w?.status ?? '')}:${String(w?.roundId ?? '')}`).join('|')
+    rows.push(`${String(item.id)}:${String(item.status)}:${workers}:${String(item.note ?? '')}`)
+  }
+  rows.sort()
+  return createHash('sha256').update(sessionId + '\n' + rows.join('\n'), 'utf8').digest('hex').slice(0, 16)
+}
 function installStaleOpenScan(ctx, warn) {
   try {
     ctx.on('session/event', (session, event) => {
       try {
-        if (event?.type !== 'turn/start') return
-        const turn = event?.data?.turn
-        if (typeof turn !== 'number' || !Number.isFinite(turn)) return
         const sessionId = session?.id
         if (typeof sessionId !== 'string' || sessionId === '') return
-        noteSessionTurn(sessionId, turn)
-        const at = Date.now()
-        setPendingReminder(sessionId, pendingReminderText(sessionId, at, turn), at)
+        if (event?.type === 'turn/start') {
+          const turn = event?.data?.turn
+          if (typeof turn !== 'number' || !Number.isFinite(turn)) return
+          noteSessionTurn(sessionId, turn)
+          const at = Date.now()
+          setPendingReminder(sessionId, pendingReminderText(sessionId, at, turn), at)
+          return
+        }
+        if (event?.type === 'turn/end') {
+          // 只有协调者 turn 正常 completed 才考虑；error 的 turn 不是「说等但没派活」。
+          if (event?.data?.reason?.kind !== 'completed') return
+          const turn = typeof event?.data?.turn === 'number' ? event.data.turn : turnOfSession(sessionId)
+          if (typeof turn !== 'number') return
+          // 实测（2026-12-17 本机 dsh-agent-loop）：`turn/end` 是同步 append 在
+          // turn() 的 finally 里，此刻 agent.status 还是 running —— 紧接着 kick()
+          // 才 setPhase(idle)。同步查 agent.status === 'idle' 永远不成立。
+          // 故记下「这一轮正常结束了」，等 status 真回落 idle（下一 tick）再判。
+          pendingIdleCheck.set(sessionId, turn)
+          for (const delay of [0, 50, 300]) {
+            const timer = setTimeout(() => { try { attemptIdleWake(ctx, warn, sessionId) } catch { /* warn 已记 */ } }, delay)
+            timer.unref?.()
+          }
+        }
       } catch (error) {
         warn(`stale-open scan failed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -1452,6 +1722,59 @@ function installStaleOpenScan(ctx, warn) {
   } catch (error) {
     warn(`could not subscribe to session/event: ${error instanceof Error ? error.message : String(error)}`)
   }
+  // status 回落 idle 是最确定的「会话真的闲着」信号；turn/end 之后的定时重试是
+  // 兜底（preset 作用域里 agent/status 是否分发取决于宿主，实测见探针）。
+  try {
+    ctx.on('agent/status', (payload) => {
+      try {
+        if (payload?.status !== 'idle') return
+        const sid = payload?.agent?.session?.id ?? payload?.agent?.id
+        if (typeof sid === 'string' && pendingIdleCheck.has(sid)) attemptIdleWake(ctx, warn, sid)
+      } catch { /* 只读观察 */ }
+    })
+  } catch (error) {
+    warn(`could not subscribe to agent/status: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
+ * 空闲收尾判定（在 status === 'idle' 时调用）。幂等：同一未决签名只发一次 followup。
+ * 返回 `{ woken }` 仅用于诊断。
+ */
+function attemptIdleWake(ctx, warn, sessionId) {
+  const turn = pendingIdleCheck.get(sessionId)
+  // 没挂起就只按 status idle（由 agent/status 触发）继续。
+  const bucket = taskListOf(sessionId)
+  if (bucket === undefined) { idleWakeState.delete(sessionId); return false }
+  const items = Array.isArray(bucket.items) ? bucket.items : []
+  if (!items.some(itemUnfinished)) { idleWakeState.delete(sessionId); return false }
+  if (items.some(itemExplicitlyWaiting)) return false
+  const agent = (() => { try { return ctx?.reflect?.get?.('agents', false)?.get?.(sessionId) } catch { return undefined } })()
+  if (agent === null || agent === undefined || typeof agent.followup !== 'function') return false
+  if (agent.status !== 'idle') return false   // 还在跑：留给 agent/status=idle 或下一次定时重试
+  const sig = idleWakeSignature(sessionId, items)
+  // 去重先于「等待对象」检查：我们刚投递的 followup 会暂时在 inbox 里（自己唤醒
+  // 自己），若把它当成真实等待对象并删掉签名，下一轮就会再发 → 自激循环。
+  // 同一未决签名只发一次。
+  if (idleWakeState.get(sessionId)?.sig === sig) return false
+  const waiting = waitingObjectsOf(ctx, sessionId, agent)
+  if (waiting.length > 0) return false
+  const at = Date.now()
+  idleWakeState.set(sessionId, { sig, at, turn: turn ?? turnOfSession(sessionId) })
+  const pending = items.filter(itemUnfinished).map((it) => `${String(it.id)} [${String(it.status)}]`).join(', ')
+  try {
+    agent.followup({
+      id: `bp-idle-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
+      role: 'user',
+      content: [{ type: 'text', text: `${IDLE_CHECK_MARKER} This turn ended with unfinished task items (${pending}) and no real waiting object (no running worker, job, approval, pending message, or goal). Act now: dispatch a worker, mark the item answered with evidence, set needs_user with the reason, or deferred with the named dependency. Do not end your turn waiting in prose. This reminder is sent once for this unchanged state.` }],
+      source: { kind: 'user' },
+    })
+  } catch (error) {
+    idleWakeState.delete(sessionId)
+    warn(`idle-check followup failed: ${error instanceof Error ? error.message : String(error)}`)
+    return false
+  }
+  return true
 }
 
 /** 只需要工具注册服务。 */
@@ -1468,6 +1791,21 @@ export function apply(ctx) {
   const warn = warnOnceFactory(ctx)
   registerTaskListTools(ctx, warn)
   installStaleOpenScan(ctx, warn)
+  // 轮次身份：宿主每次激活（新建 / 冷恢复）都发一对 start/end，带唯一 runId；
+  // 只记内存供 roster/watchdog 匹配「这次报告属于哪一轮」。
+  try {
+    ctx.on('subagent/start', (info) => {
+      try {
+        const childId = typeof info?.id === 'string' ? info.id : ''
+        const runId = typeof info?.runId === 'string' ? info.runId : ''
+        if (childId !== '' && runId !== '') noteChildRound(childId, runId)
+      } catch {
+        // 记轮次失败不影响宿主事件本身。
+      }
+    }, { global: true })
+  } catch (error) {
+    warn(`could not subscribe to subagent/start: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }
 
 /**
@@ -1478,7 +1816,7 @@ export function apply(ctx) {
  * @param turn - 回合号。
  * @returns 回执对象。
  */
-export function applyUpdates(sessionId, updates, turn) {
+export function applyUpdates(sessionId, updates, turn, options = {}) {
   if (typeof sessionId !== 'string' || sessionId === '') {
     return refuse('no-session', 'This tool needs a calling Agent (exec.agent was undefined), so no list can be stored.')
   }
@@ -1608,15 +1946,13 @@ export function applyUpdates(sessionId, updates, turn) {
           status: QUESTION_WORKER_RUNNING,
           startedAt: mutatedAt,
           deadlineAt: mutatedAt + QUESTION_WORKER_DEFAULT_DEADLINE_MS,
+          ...roundIdOfChild(childSessionId) === undefined ? {} : { roundId: roundIdOfChild(childSessionId) },
         }
         workers.push(worker)
-      } else if (worker.status !== QUESTION_WORKER_RUNNING) {
-        worker.status = QUESTION_WORKER_RUNNING
-        worker.startedAt = mutatedAt
-        worker.deadlineAt = mutatedAt + QUESTION_WORKER_DEFAULT_DEADLINE_MS
-        delete worker.settledAt
-        delete worker.settledReason
       }
+      // 手动重复 checking 只保证「条目在册」：已存在的 worker 一律不改状态、
+      // 不刷新 startedAt/deadlineAt、不删 settledAt。只有真实派活/真正 accepted
+      // 的续跑才开新轮（registerQuestionWorker / reactivateQuestionWorkersForChild）。
     }
     bucket.items[index] = {
       ...item,
@@ -1630,7 +1966,8 @@ export function applyUpdates(sessionId, updates, turn) {
   // 问题维度：回答 / 丢弃后立刻重算待齐提醒 —— `answered` 的条目要从快照里撤下，
   // 否则一条「0 running, 1 timeout (1m)」会在回答之后继续挂着（没有下一次结算来清它）。
   // `checking` 也要立刻重算：条目一离开 `open`，`[STALE-OPEN]` 那一行就必须消失。
-  if (updates.some((entry) => entry?.status === 'answered' || entry?.status === 'dropped' || entry?.status === 'checking')) {
+  if (updates.some((entry) => entry?.status === 'answered' || entry?.status === 'dropped' || entry?.status === 'checking' ||
+    entry?.status === 'deferred' || entry?.status === 'open')) {
     try {
       setPendingReminder(sessionId, pendingReminderText(sessionId, mutatedAt, turn), mutatedAt)
     } catch {
@@ -1638,11 +1975,17 @@ export function applyUpdates(sessionId, updates, turn) {
     }
   }
   const moved = updates.map((entry) => `${entry.id}=${entry.status}`).join(', ')
+  // item5（2026-12-17 agent-17）：默认只回变化 / 未完成 / 异常；完整清单要 detail:true。
+  const detail = options?.detail === true
+  const changedIds = new Set(updates.map((entry) => String(entry.id)))
+  const visible = detail ? bucket.items : bucket.items.filter((it) => changedIds.has(String(it.id)) || itemUnfinished(it))
+  const hiddenCompleted = bucket.items.length - visible.length
   return {
     ok: true,
-    message: `Updated ${updates.length} item(s): ${moved}. ${bucket.items.length} item(s) in this turn's list.`,
+    message: `Updated ${updates.length} item(s): ${moved}. ${bucket.items.length} item(s) in this turn's list.` +
+      (hiddenCompleted > 0 ? ` ${hiddenCompleted} already completed item(s) unchanged: pass detail:true for the full list.` : ''),
     sessionId,
-    items: toOutputItems(bucket.items),
+    items: toOutputItems(visible),
     counts: countsOf(bucket.items),
   }
 }

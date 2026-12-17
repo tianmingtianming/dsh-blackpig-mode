@@ -105,7 +105,8 @@ import {
 // 派活」契约的两个入口，各写一个正则必然漂（改了 A 忘了 B 就是两套标准）。
 import { briefGaps, briefRefusal } from './blackpig-roster.mjs'
 // 问题维度：accepted 投递 = 同一个 child 的新一轮开工，要把已结算的 worker 重新登记为 running。
-import { reactivateQuestionWorkersForChild, sessionIdOfAgent } from './blackpig-task-list.mjs'
+import { reactivateQuestionWorkersForChild, roundIdOfChild, sessionIdOfAgent } from './blackpig-task-list.mjs'
+import { reactivateMissionRounds } from './blackpig-missions.mjs'
 // 2026-12-03：发送成功后登记「已发出未确认」，供 blackpig-msg-ack 的 snapshot 与超时告警使用。
 // 只在**发送成功（拿到 messageId）之后**调；recordSent 自身永不抛错，不影响回执。
 import { recordSent } from './blackpig-msg-ack.mjs'
@@ -878,6 +879,9 @@ export function apply(ctx, config) {
             if (rearmed?.ok === true && rearmed.matched > 0) {
               logInfo(ctx, `blackpig-subtalk: re-armed ${rearmed.matched} question worker entr${rearmed.matched === 1 ? 'y' : 'ies'} for ${String(targetId).slice(0, 8)} after accepted send (${rearmed.questionIds.join(', ')})`)
             }
+            // 台账侧同样是新一轮：只改该 childId 未结任务条目的 roundId，不改 task/childId、
+            // 不新增条目；旧轮迟到报告带旧 runId，找不到本轮条目，不污染新任务。
+            reactivateMissionRounds({ callerSessionId: questionOwnerSessionId, childId: targetId, roundId: roundIdOfChild(targetId) })
           }
         } catch (error) {
           logWarn(ctx, `blackpig-subtalk: re-arming question workers for ${String(targetId).slice(0, 8)} failed after an accepted send: ${error instanceof Error ? error.message : String(error)}`)

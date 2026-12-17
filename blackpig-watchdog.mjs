@@ -199,10 +199,12 @@ import { markReported } from './blackpig-missions.mjs'
 import { bootSweep, RETAIN } from './blackpig-retention.mjs'
 import {
   pendingReminderText,
+  roundIdOfChild,
   settleQuestionWorker,
   sweepQuestionTimeouts,
   QUESTION_WORKER_EMPTY_REPORT,
   QUESTION_WORKER_FAILED,
+  QUESTION_WORKER_READ_ERROR,
   QUESTION_WORKER_REPORTED,
 } from './blackpig-task-list.mjs'
 import { setPendingReminder } from './blackpig-ctx-reminder.mjs'
@@ -1468,7 +1470,7 @@ function handleChildTurnEnd(ctx, warn, session, event, at) {
   // 问题维度：`turn/end` 以非 completed 结束 ⇒ 该 worker 标 `failed` 并从 pending 移除。
   // 放在「收件箱」判断之前：宿主要不要重试是结算账的事，问题这边的失败已经是事实；
   // 失败/超时都只降级（不再拦 answered），但必须让协调者在提醒里看见。
-  const failedSettlement = settleQuestionWorker(parentId, childId, QUESTION_WORKER_FAILED, { now: at })
+  const failedSettlement = settleQuestionWorker(parentId, childId, QUESTION_WORKER_FAILED, { now: at, roundId: roundIdOfChild(childId) })
   if (failedSettlement.ok === true) pushPendingQuestionReminder(parentId, at, warn)
   // 宿主卡死的唯一前提：收件箱还有没被领取的消息（见 inboxPendingOf 注释）。
   if (inboxPendingOf(ctx, childId) === 'empty') return
@@ -1517,35 +1519,54 @@ function lastAssistantTextOf(events) {
  * @param childId - 子会话 id。
  * @param stopReason - 宿主给的结算原因。
  * @param at - 报告到达时刻（ms）。
- * @returns `reported | failed | empty-report`（worker 结算状态；异常按 `empty-report` 处理，绝不抛）。
+ * @returns `reported | failed | empty-report`（worker 结算状态）。
+ *   只读失败（sessionQuery 异常）与「真无正文」分开：瞬时异常限次重试，仍失败则明确
+ *   判 `failed`（可升级）并给出 read-failure 提示，**绝不**伪造 `empty-report`（终态）——
+ *   否则一次读取抖动会把真报告永久判成空报告（2026-12-17 实测 R1）。
  */
-async function captureLastReport(ctx, warn, parentId, childId, stopReason, at) {
-  try {
-    if (typeof stopReason === 'string' && /abort|error|fail/i.test(stopReason)) return QUESTION_WORKER_FAILED
-    let events
-    const live = agentById(ctx, childId)
-    if (live.ok) {
+const REPORT_READ_MAX_ATTEMPTS = 3
+async function captureLastReport(ctx, warn, parentId, childId, stopReason, at, roundId) {
+  if (typeof stopReason === 'string' && /abort|error|fail/i.test(stopReason)) return QUESTION_WORKER_FAILED
+  let events
+  const live = agentById(ctx, childId)
+  if (live.ok) {
+    try {
+      events = live.agent?.session?.snapshotEvents?.()
+    } catch {
+      events = undefined
+    }
+  }
+  let readFailure = null
+  if (!Array.isArray(events)) {
+    const query = serviceNoInject(ctx, 'sessionQuery')
+    for (let attempt = 1; attempt <= REPORT_READ_MAX_ATTEMPTS; attempt += 1) {
       try {
-        events = live.agent?.session?.snapshotEvents?.()
-      } catch {
-        events = undefined
+        const read = await query?.readSession?.(childId)
+        if (read !== null && read !== undefined && typeof read === 'object') events = read.events
+        readFailure = null
+        break
+      } catch (error) {
+        readFailure = error
+        if (attempt < REPORT_READ_MAX_ATTEMPTS) {
+          warn(`reading the last report of child=${String(childId).slice(0, 8)} failed (attempt ${attempt}/${REPORT_READ_MAX_ATTEMPTS}); retrying: ${messageOf(error)}`)
+          await new Promise((resolve) => setTimeout(resolve, 25 * attempt))
+        }
       }
     }
-    if (!Array.isArray(events)) {
-      const query = serviceNoInject(ctx, 'sessionQuery')
-      const read = await query?.readSession?.(childId)
-      if (read !== null && read !== undefined && typeof read === 'object') events = read.events
-    }
-    const last = lastAssistantTextOf(events)
-    if (!last.found || last.text.trim() === '') return QUESTION_WORKER_EMPTY_REPORT
-    const bytes = Buffer.byteLength(last.text, 'utf8')
-    if (bytes <= 0) return QUESTION_WORKER_EMPTY_REPORT
-    markReported({ callerSessionId: parentId, childId, at, bytes, warn })
-    return QUESTION_WORKER_REPORTED
-  } catch (error) {
-    warn(`capturing the last report of child=${String(childId).slice(0, 8)} failed: ${messageOf(error)}`)
-    return QUESTION_WORKER_EMPTY_REPORT
   }
+  if (readFailure !== null) {
+    // 持续读取失败：显式提示，判 failed（非终态、可被迟到真报告升级），不是 empty-report。
+    warn(`capturing the last report of child=${String(childId).slice(0, 8)} failed after ${REPORT_READ_MAX_ATTEMPTS} attempts (READ FAILURE, NOT AN EMPTY REPORT): ${messageOf(readFailure)}`)
+    // R1（agent-17）：读取本身失败既不是 worker 失败（会误导改派重跑）也不是
+    // empty-report（终态、会掩盖真报告）。单独 read-error，可被迟到真报告升级。
+    return QUESTION_WORKER_READ_ERROR
+  }
+  const last = lastAssistantTextOf(events)
+  if (!last.found || last.text.trim() === '') return QUESTION_WORKER_EMPTY_REPORT
+  const bytes = Buffer.byteLength(last.text, 'utf8')
+  if (bytes <= 0) return QUESTION_WORKER_EMPTY_REPORT
+  markReported({ callerSessionId: parentId, childId, at, bytes, roundId, warn })
+  return QUESTION_WORKER_REPORTED
 }
 
 /**
@@ -1585,14 +1606,14 @@ function pushPendingQuestionReminder(sessionId, at, warn) {
  * @param stopReason - 宿主给的结算原因。
  * @param at - 结算时刻（ms）。
  */
-async function settleQuestionFromReport(ctx, warn, parentId, childId, stopReason, at) {
+async function settleQuestionFromReport(ctx, warn, parentId, childId, stopReason, at, roundId) {
   let status = QUESTION_WORKER_EMPTY_REPORT
   try {
-    status = await captureLastReport(ctx, warn, parentId, childId, stopReason, at)
+    status = await captureLastReport(ctx, warn, parentId, childId, stopReason, at, roundId)
   } catch (error) {
     warn(`classifying the report of child=${String(childId).slice(0, 8)} failed: ${messageOf(error)}`)
   }
-  const settled = settleQuestionWorker(parentId, childId, status, { now: at })
+  const settled = settleQuestionWorker(parentId, childId, status, { now: at, roundId })
   if (settled.ok === true) pushPendingQuestionReminder(parentId, at, warn)
 }
 
@@ -2704,7 +2725,7 @@ export function apply(ctx, config) {
         recordReceivable(warn, parentId, childId, stopReason, at)
         // 旁路：不 await，失败只 warn；不动上面的结算台账写入。
         // 同一趟里按报告文本结算该 child 所属问题，并刷新待齐提醒（全部回来即撤下）。
-        void settleQuestionFromReport(ctx, warn, parentId, childId, stopReason, at)
+        void settleQuestionFromReport(ctx, warn, parentId, childId, stopReason, at, typeof info?.runId === 'string' ? info.runId : undefined)
       } catch (error) {
         warn(`handling subagent/end failed: ${messageOf(error)}`)
       }

@@ -567,8 +567,9 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
       'Correct form: pass the FULL childSessionId — the exact UUID (or "session-<uuid>") string that ' +
       '`blackpig_subagent_preset` returned in its childSessionId field — as agent_id. ' +
       'An abbreviated id (a prefix) is only accepted when it matches exactly one child of yours; ' +
-      'if the value you hold is truncated or decorated, do not retry it: re-read the original dispatch ' +
-      'receipt (your todo_write entry or the blackpig_subagent_preset result) and copy the full id verbatim.' + candidateNote,
+      'if the value you hold is truncated or decorated, do not retry it: re-read the original ' +
+      'dispatch receipt (the blackpig_subagent_preset result; blackpig_query can look up workers you previously dispatched) and copy the full id verbatim. ' +
+      'The blackpig task list tracks user deliverables; todo_write is only for a multi-stage or cross-round execution plan, not a per-worker id book.' + candidateNote,
   )
   error.name = UNRESOLVED_TARGET
   error.code = UNRESOLVED_TARGET

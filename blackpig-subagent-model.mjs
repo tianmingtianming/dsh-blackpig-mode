@@ -46,20 +46,29 @@ function delegationDepthOf(agent) {
   return Math.max(headerDepth, runtimeDepth);
 }
 
-// Keep opaque identifiers verbatim. Reject both path delimiters (also on POSIX),
-// controls, and overlong IDs; no normalization, coercion, or catalog lookup here.
+// Session ids are opaque file/directory-name material: reject path delimiters
+// and controls. Provider ids and model ids are NOT paths: the host stores them
+// as opaque strings (dsh-agent selectionSchema / subagent control:
+// provider/model z.string().min(1)) and real catalog ids may contain '/' or
+// multiple segments. Use isValueId for provider/model; never normalize, trim,
+// cap or qualify them with a fallback here.
 function isId(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH
     && !/[\\/\u0000-\u001f\u007f]/.test(value) && value !== '.' && value !== '..'
     && value.trim().length === value.length;
 }
 
+function isValueId(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
 // reasoningEffort is optional: an omitted value leaves the adapter/model
 // default in charge, while a present value must be a string.
 function isSelection(value) {
-  if (!isRecord(value) || !isId(value.provider) || !isId(value.model)) return false;
+  if (!isRecord(value) || !isValueId(value.provider) || !isValueId(value.model)) return false;
   if (!Object.keys(value).every(key => key === 'provider' || key === 'model' || key === 'reasoningEffort')) return false;
-  return value.reasoningEffort === undefined || typeof value.reasoningEffort === 'string';
+  return value.reasoningEffort === undefined
+    || (typeof value.reasoningEffort === 'string' && value.reasoningEffort.length > 0);
 }
 
 // Never qualify a known-provider/model value with a default or fallback provider:
@@ -96,8 +105,9 @@ function toStoredState(raw) {
   for (const record of raw.selected) {
     records++;
     if (!Object.keys(record ?? {}).every(key => key === 'sessionId' || key === 'provider' || key === 'model' || key === 'reasoningEffort')
-      || !isId(record.sessionId) || !isId(record.provider) || !isId(record.model)
-      || (record.reasoningEffort !== undefined && typeof record.reasoningEffort !== 'string')
+      || !isId(record.sessionId) || !isValueId(record.provider) || !isValueId(record.model)
+      || (record.reasoningEffort !== undefined
+        && (typeof record.reasoningEffort !== 'string' || record.reasoningEffort.length === 0))
       || state.overrides.has(record.sessionId)) {
       throw new Error('invalid or duplicate model selection');
     }
@@ -307,7 +317,7 @@ export function apply(ctx) {
     }
     if (endpoint === 'set') {
       if (Object.keys(payload).length !== 2 || !isSelection(payload.selection)) {
-        return failure('invalid-request', 'set requires sessionId and a selection with provider and model strings and an optional reasoningEffort string.');
+        return failure('invalid-request', 'set requires sessionId and a selection with non-empty provider and model strings (valid provider/model values may contain any catalog characters, including slashes) and an optional non-empty reasoningEffort string.');
       }
       const selection = { provider: payload.selection.provider, model: payload.selection.model };
       if (typeof payload.selection.reasoningEffort === 'string') selection.reasoningEffort = payload.selection.reasoningEffort;

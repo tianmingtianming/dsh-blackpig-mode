@@ -487,9 +487,25 @@ window.__ModuleLoader__.load({
           setHighlightedIndex(null);
           trigger.current?.focus();
         };
+        // The slot also holds the built-in workspace/model selectors. Opening a
+        // blackpig menu when another popover is open leaves that popover over
+        // the trigger and swallows the next click, which can leave a save
+        // permanently disabled. Close any non-blackpig open menu first.
+        const closeForeignPopovers = () => {
+          try {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            const openEls = [...document.querySelectorAll('[aria-expanded="true"]')]
+              .filter(el => el.getAttribute('aria-haspopup') === 'menu' || el.getAttribute('aria-haspopup') === 'listbox' || el.getAttribute('aria-haspopup') === 'dialog');
+            for (const el of openEls) {
+              if (anchor.current?.contains(el) || menu?.current?.contains?.(el)) continue;
+              try { el.click(); } catch { /* best-effort close of a foreign popover */ }
+            }
+          } catch { /* never let popover cleanup break this picker */ }
+        };
 
         const update = async selection => {
           if (!selection || busy) return;
+          const previous = override;
           setError(null);
           closeMenu();
           const ticket = ++saveTicket.current;
@@ -502,8 +518,18 @@ window.__ModuleLoader__.load({
             if (!mounted.current || ticket !== saveTicket.current) return;
             setOverride(next);
             setOverrideLoaded(true);
-          } catch {
-            if (mounted.current && ticket === saveTicket.current) setError('未能保存子代理模型设置，请重试');
+          } catch (saveError) {
+            if (mounted.current && ticket === saveTicket.current) {
+              // A failed write must not display the rejected choice as if it
+              // had been persisted: restore the last confirmed override (or
+              // the inherited brain view when there was none) and surface the
+              // RPC's reason in the alert/title.
+              setOverride(previous);
+              const detail = saveError instanceof Error && saveError.message !== ''
+                ? saveError.message
+                : '';
+              setError('未能保存子代理模型设置，请重试' + (detail === '' ? '' : '：' + detail));
+            }
           } finally {
             if (mounted.current) setPending(value => Math.max(0, value - 1));
           }
@@ -680,6 +706,7 @@ window.__ModuleLoader__.load({
               if (busy) return;
               if (!open && !overrideLoaded && error) { void readOverride(); return; }
               if (!open) {
+                closeForeignPopovers();
                 refreshCatalog(false);
                 setPane('root');
                 setQuery('');

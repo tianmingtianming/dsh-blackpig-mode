@@ -60,10 +60,13 @@ import { absolutePath, readWorklogOf as readWorklogRecord, recordCtxPct, WORKLOG
 // 问题维度（2026-12-13）：派活必须登记到清单条目；未齐时 progress_update 的硬闸读同一张表。
 // 这里只 import 纯函数，不调用 task-list 的 `apply()`（工具仍在 preset 层注册）。
 import {
+  applyUpdates,
   inheritableQuestionOf,
   noteDispatchWithoutLedger,
   questionIdsOf,
   questionItemOf,
+  QUESTION_WORKER_RUNNING,
+  roundIdOfChild,
   registerQuestionWorker,
 } from './blackpig-task-list.mjs'
 
@@ -1441,6 +1444,26 @@ function dispatchClaimsState() {
  * @param raw - 调用方给的 `task`。
  * @returns {string} slug；非法则为空串。
  */
+/**
+ * 派活成功后自动把清单条目置 checking（item6）。只在真实成功回执后调用：
+ * 台账已登记（item3）、worker 仍 running 时才置；已结算 worker 绝不复活。
+ * 失败/被拒路径不调用本函数；重复调用幂等（applyUpdates 对 running 条目是同状态重写）。
+ */
+function autoCheckingOnDispatch(ownerSessionId, questionId, childId, warn = () => {}) {
+  if (ownerSessionId === '' || questionId === '') return
+  try {
+    const item = questionItemOf(ownerSessionId, questionId)
+    const worker = Array.isArray(item?.workers)
+      ? item.workers.find((w) => w?.childSessionId === childId)
+      : undefined
+    if (worker === undefined || worker.status !== QUESTION_WORKER_RUNNING) return
+    applyUpdates(ownerSessionId, [{ id: questionId, status: 'checking', childSessionId: childId }], 0)
+  } catch (error) {
+    warn('auto-marking the item checking after dispatch failed; the dispatch itself succeeded. Underlying error: ' +
+      (error instanceof Error ? error.message : String(error)))
+  }
+}
+
 export function normalizeTaskSlug(raw) {
   if (typeof raw !== 'string') return ''
   return raw
@@ -2821,6 +2844,9 @@ export function apply(ctx, config) {
   // fresh 派出去的新 worker 在派活那一刻**会话还不存在**，所以拿不到起点；退一步，在它
   // 第一次真的动手时抓一次，写进派活台账的 `ctxAtStart`（来源标记 `first-call`）。
   // 拿不到投影就不写、不抛、只 warn 一次 —— 实验项，宁可没有也绝不编数字。
+  // 只按 childId 记会跨轮串：同一个 child 被 reuse / accepted send 开新轮后，
+  // 它这一轮第一次 tool/call 本应抓新起点，却被上一轮的标记挡住、
+  // markCtxAtStart 又只写首条。按 (child, 宿主 runId) 记，runId 缺失时退回 child。
   const ctxStartSeen = new Set()
   try {
     ctx.on('session/event', (session, event) => {
@@ -2836,10 +2862,11 @@ export function apply(ctx, config) {
           ? session.id
           : (typeof header?.id === 'string' ? header.id : '')
         if (sessionId === '') return
-        if (ctxStartSeen.has(sessionId)) return
+        const roundKey = `${sessionId}\u0000${roundIdOfChild(sessionId) ?? ''}`
+        if (ctxStartSeen.has(roundKey)) return
         const caller = dispatchCallersState().get(sessionId)?.callerSessionId
         if (typeof caller !== 'string' || caller === '') return
-        ctxStartSeen.add(sessionId)
+        ctxStartSeen.add(roundKey)
         const occupancy = contextOccupancyOfSession(ctx, session)
         if (occupancy?.skip === true || typeof occupancy.percent !== 'number') {
           warn(
@@ -2848,7 +2875,7 @@ export function apply(ctx, config) {
           )
           return
         }
-        markCtxAtStart({ callerSessionId: caller, childId: sessionId, pct: occupancy.percent, window: occupancy.window, from: 'first-call', warn })
+        markCtxAtStart({ callerSessionId: caller, childId: sessionId, pct: occupancy.percent, window: occupancy.window, from: 'first-call', roundId: roundIdOfChild(sessionId), warn })
       } catch (error) {
         warn('capturing ctxAtStart on the first tool/call threw; the tool call itself is unaffected. ' + (error instanceof Error ? error.message : String(error)))
       }
@@ -3725,7 +3752,7 @@ export function apply(ctx, config) {
           let reusePendingLine = ''
           if (questionId !== '') {
             try {
-              const registered = registerQuestionWorker(questionOwnerSessionId, questionId, resolved.id, { deadlineMs: args?.deadlineMs })
+              const registered = registerQuestionWorker(questionOwnerSessionId, questionId, resolved.id, { deadlineMs: args?.deadlineMs, roundId: roundIdOfChild(resolved.id) })
               if (registered.ok === true) reusePendingLine = registered.line
               else warn(`registering the reused worker against question ${questionId} failed: ${registered.reason}`)
             } catch (error) {
@@ -3735,6 +3762,21 @@ export function apply(ctx, config) {
               )
             }
           }
+          // item3：reuse 也是真实派活 —— 写 missions 台账（checking-needs-worker 的判据）。
+          if (callerSessionId !== '') {
+            try {
+              recordDispatch({
+                callerSessionId, task: taskSlug, childId: resolved.id, brief: prompt, now: Date.now(),
+                roundId: roundIdOfChild(resolved.id), warn,
+                note: reuseCtxLine === '' ? undefined : 'cold resume',
+              })
+            } catch (error) {
+              warn('recording reuse dispatch in task ledger failed; resume itself succeeded. Underlying error: ' +
+                (error instanceof Error ? error.message : String(error)))
+            }
+          }
+          // item6：真实成功回执后才自动置 checking；reuse 台账已登记，不会撞 checking-needs-worker。
+          autoCheckingOnDispatch(questionOwnerSessionId, questionId, resolved.id, warn)
           return {
             ok: true,
             presetId,
@@ -3894,7 +3936,7 @@ export function apply(ctx, config) {
       if (questionId !== '') {
         let registerFailed = ''
         try {
-          const registered = registerQuestionWorker(questionOwnerSessionId, questionId, childSessionId, { deadlineMs: args?.deadlineMs })
+          const registered = registerQuestionWorker(questionOwnerSessionId, questionId, childSessionId, { deadlineMs: args?.deadlineMs, roundId: roundIdOfChild(childSessionId) })
           if (registered.ok === true) questionPendingLine = registered.line
           else registerFailed = String(registered.reason ?? 'unknown')
         } catch (error) {
@@ -3966,7 +4008,8 @@ export function apply(ctx, config) {
       if (callerSessionId !== '') {
         try {
           recordDispatch({
-            callerSessionId, task: taskSlug, childId: childSessionId, brief: prompt, now: Date.now(), warn,
+            callerSessionId, task: taskSlug, childId: childSessionId, brief: prompt, now: Date.now(),
+            roundId: roundIdOfChild(childSessionId), warn,
             // 2026-12-11：把「为什么必须新开」写进**现有**派活台账（missions）的 note 字段，不新建第二份。
             ...(freshReasonEcho === '' ? {} : { note: 'freshReason: ' + freshReasonEcho }),
           })
@@ -3986,27 +4029,27 @@ export function apply(ctx, config) {
           )
         }
       }
+      // item6：新 worker 真实登记 + 台账已落 → 自动置 checking（已结算不复活、失败路径不走这里）。
+      autoCheckingOnDispatch(questionOwnerSessionId, questionId, childSessionId, warn)
       return {
         ok: true,
         presetId,
         childSessionId,
         message:
           `Started a "${presetId}" worker: ${childSessionId}. ` +
-          'Record that id now (into `todo_write`): `blackpig_send_to_subagent` takes it as `agent_id`, and also accepts this worker\'s agent name or an unambiguous id prefix. ' +
+          'Keep this childSessionId; `blackpig_send_to_subagent` takes it as `agent_id`, and also accepts this worker\'s agent name or an unambiguous id prefix. ' +
           'It is a continuable subagent in this tree, not a member of a team: `blackpig_query` with `near:\'*\'` shows who is running right now, and a `running` row means it is working. Tell the user ' +
           'what you dispatched, ' +
           'then either end your turn (its completion notice will wake you) or do independent work ' +
           'that writes different files (a peer write to a file another worker holds is rejected).' +
-          // 2026-12-11：传了 fresh 但确有 worker 碰过本次 INPUT —— 成功回执追一行提示（零误拦）。
+          // item5：默认回执只给变化/待办/异常；诊断 hints 与 unclosed 明细走 detail:true 按需查询。
+          // 复用关联提示属异常（worker 碰过 INPUT 却没复用）⇒ 始终保留；其余默认静默。
           (reuseMissedHint === null ? '' : '\n' + reuseMissedHint) +
-          // 2026-12-11：给了 freshReason 就回显原文（超长已截断并注明）。
-          (freshReasonEcho === '' ? '' : '\nfreshReason: ' + freshReasonEcho) +
-          // 弱信号提示（不拦、不参与强制选择）：只有真的存在「只搜过上级目录」的 worker 才追加。
-          (dirSearchHint === null ? '' : '\n' + dirSearchHint) +
-          // 问题维度：回执末尾追加 `[PENDING] q1: N running`，让大脑立刻知道还没齐。
+          (args?.detail === true && freshReasonEcho !== '' ? '\nfreshReason: ' + freshReasonEcho : '') +
+          (args?.detail === true && dirSearchHint !== null ? '\n' + dirSearchHint : '') +
+          // 问题维度：`[PENDING]` 是待办，始终保留。
           (questionPendingLine === '' ? '' : '\n' + questionPendingLine) +
-          // 未闭合清单**只有真的有**才追加；正常态逐字节与改动前一致（零输出）。
-          (unclosed === '' ? '' : '\n' + unclosed),
+          (args?.detail === true && unclosed !== '' ? '\n' + unclosed : ''),
         evidence: {
           broken: null,
           presetId,

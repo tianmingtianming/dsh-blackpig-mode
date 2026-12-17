@@ -253,6 +253,12 @@ export const SCOPE_TOO_MANY = 'scope-too-many'
 /** 机器码：声明 `readOnly` 却写了文件（只报警，不惩罚、不拒后续调用）。 */
 export const SCOPE_READONLY_VIOLATED = 'scope-readonly-violated'
 
+/**
+ * 机器码：本回合有多张可写票、且本次调用的目标无法从参数确定（如 pwsh），
+ * 无法安全决定该扣哪张票 —— 拒绝并要求收窄 / 拆分，绝不静默按 FIFO 锁老票目标。
+ */
+export const SCOPE_AMBIGUOUS = 'scope-ambiguous'
+
 /** 违规报警的机器可读前缀（`tools/post-execute` 追加进返回内容的那一行）。 */
 export const READONLY_VIOLATION_TAG = '[READONLY-VIOLATED]'
 
@@ -2308,6 +2314,19 @@ function scopeRequiredMessage(tool) {
     'It is voided when the turn ends, the fallback TTL expires, or its uses run out.'
 }
 
+/** `scope-ambiguous` 的文案：多张票 + 目标不可判定时拒绝，给可操作的收窄提示。 */
+function scopeAmbiguousMessage(tool, targets) {
+  const listed = Array.isArray(targets) && targets.length > 0
+    ? targets.map((d) => `${String(d.ticketId)} => ${d.readOnly === true ? 'readOnly' : ([...(d.dirKeys ?? []), ...(d.pathKeys ?? [])].join(',') || '(auto)')}`).join(' | ')
+    : '(no explicit targets)'
+  return `cannot run "${String(tool)}": this session has multiple scope declarations and this tool has no derivable file path, ` +
+    `so the guard cannot safely decide which ticket to consume (declared: ${listed}). ` +
+    `next step, pick one: (1) use a tool with an explicit path (write/edit/apply_patch) so the declaration can be matched to its target; ` +
+    `(2) drop the declaration(s) you no longer need with blackpig_scope({drop: "<scopeId>"}) and retry the same call; ` +
+    `(3) declare readOnly: true only if this call modifies nothing (readOnly declarations do not resolve writable ambiguity on their own). ` +
+    `The guard will not silently lock the oldest ticket's target.`
+}
+
 /** `scope-conflict` 的文案（四要素：目标、持有者、已持有秒数、可执行的下一步）。 */
 function scopeConflictMessage(tool, target, held, now) {
   const seconds = Math.max(0, Math.round((now - (Number.isFinite(held?.at) ? held.at : now)) / 1000))
@@ -2842,6 +2861,47 @@ function declareScope(exec, args, ttlMs = SCOPE_DECL_TTL_MS) {
   }
 }
 
+/**
+ * 撤销一张**声明票**（不是 claim）。`scope-ambiguous` 时的可操作出路：
+ * 多张可写票且本次命令没有可推导路径 ⇒ drop 掉不需要的 scopeId，再重试同一次调用。
+ * 只动 `scopePending`（票数组）；不碰任何在飞 claim / scopeActive。幂等失败明确报错。
+ *
+ * @param exec - ToolExecution（取 sessionId）。
+ * @param scopeId - 回执里的 `[SCOPE <id8>]`。
+ * @returns `{ ok, scopeId, dropped, dirs, paths, readOnly, note, message }`（与 SCOPE_OUTPUT_SCHEMA 同形）。
+ */
+function dropScopeDeclaration(exec, scopeId) {
+  const self = sessionIdOf(exec)
+  if (self === undefined) {
+    throw new FsError('this call has no session id, so a declaration cannot be dropped.', SCOPE_REQUIRED)
+  }
+  const bag = state()
+  const pending = bag.scopePending.get(self)
+  const list = Array.isArray(pending) ? pending : (pending === undefined ? [] : [pending])
+  const at = list.findIndex((d) => d?.ticketId === scopeId)
+  if (at < 0) {
+    throw new FsError(
+      `no declaration ticket "${String(scopeId)}" is open in this session: nothing was dropped. ` +
+        `Open tickets: ${list.map((d) => String(d?.ticketId)).join(', ') || '(none)'}. ` +
+        'Copy the scopeId verbatim from the blackpig_scope receipt.',
+      SCOPE_INVALID,
+    )
+  }
+  const [dropped] = list.splice(at, 1)
+  if (list.length === 0) bag.scopePending.delete(self)
+  else bag.scopePending.set(self, list)
+  return {
+    ok: true,
+    scopeId,
+    dirs: Array.isArray(dropped.dirKeys) ? dropped.dirKeys : [],
+    paths: Array.isArray(dropped.pathKeys) ? dropped.pathKeys : [],
+    readOnly: dropped.readOnly === true,
+    note: typeof dropped.note === 'string' ? dropped.note : '',
+    message: `scope-dropped: ticket ${String(scopeId)} is no longer pending; its unused calls are voided. ` +
+      `Open tickets remaining: ${list.map((d) => String(d?.ticketId)).join(', ') || '(none)'}. Re-run the tool call you were refused.`,
+  }
+}
+
 /** `blackpig_scope` 的输出 schema（`additionalProperties: false` ⇒ 必须与返回值逐字一致）。 */
 const SCOPE_OUTPUT_SCHEMA = {
   type: 'object',
@@ -3003,6 +3063,13 @@ function registerScopeTool(ctx, warn, ttlMs) {
               'Optional one line on what the calls do ("regenerates the atlas PNGs"), echoed back in the receipt ' +
               'so a later reader can tell why these targets were locked.',
           },
+          drop: {
+            type: 'string',
+            description:
+              'Drop (void) one existing declaration ticket by its scopeId from the receipt, without acquiring or '
+              + 'releasing any lock. Use it to resolve `scope-ambiguous` when several writable tickets are open: '
+              + 'drop the ones this call does not need, then retry. Dropping an unknown id is refused.',
+          },
         },
       },
       output: {
@@ -3017,6 +3084,7 @@ function registerScopeTool(ctx, warn, ttlMs) {
       async execute(args, exec) {
         // 声明自己绝不写文件，但它是后续调用的前置：与写类调用串行执行才安全，
         // 所以**刻意不标** `isConcurrencySafe`（默认即不安全 = 会形成屏障）。
+        if (typeof args?.drop === 'string' && args.drop !== '') return dropScopeDeclaration(exec, args.drop)
         return declareScope(exec, args, ttlMs)
       },
     })
@@ -3042,7 +3110,7 @@ function registerScopeTool(ctx, warn, ttlMs) {
  *
  * @returns 票（ticketId 为本次使用的 id）或 `undefined`。
  */
-function takeScopeDeclaration(ctx, bag, sessionId, ttlMs) {
+function takeScopeDeclaration(ctx, bag, sessionId, ttlMs, canDeriveTargets = false) {
   const pendingRaw = bag.scopePending.get(sessionId)
   if (pendingRaw === undefined) return undefined
   const pendingList = Array.isArray(pendingRaw) ? pendingRaw : [pendingRaw]
@@ -3067,11 +3135,23 @@ function takeScopeDeclaration(ctx, bag, sessionId, ttlMs) {
     bag.scopePending.delete(sessionId)
     return undefined
   }
-  // FIFO：先用最老、仍有次数的有效票；新票不会把旧票挤掉。各自独立扣 uses。
-  const decl = valid[0]
+  // R3（2026-12-17）：多张票 + 本次调用无法从参数推出目标（如 pwsh）时，FIFO 取老票会
+  // 把 claim 错锁到老票的目标（真宿主实测：先声明无限 A、后声明限次 B，先写 B 却锁 A），
+  // 并且无限次老票会永久饿死新票。这里改为**拒绝并给可操作提示**，不静默锁错。
+  const writable = valid.filter((d) => d.readOnly !== true)
+  if (!canDeriveTargets && writable.length > 1) {
+    throw new FsError(scopeAmbiguousMessage('this call', valid), SCOPE_AMBIGUOUS)
+  }
+  // 单张可写票（或目标可推导时按 FIFO）沿用原语义。2026-12-17（agent-17）：
+  // 若同会话里还有 readOnly 票排在前面，写类调用必须取**可写票**而不是 readOnly 票
+  // （否则写命令会拿着一张 readOnly 票「放行」，实际不占目录锁）。readOnly 票不动。
+  const decl = writable.length > 0 ? writable[0] : valid[0]
   if (decl.remaining !== null && decl.remaining !== undefined) {
     decl.remaining -= 1
-    if (decl.remaining <= 0) valid.shift()
+    if (decl.remaining <= 0) {
+      const at = valid.indexOf(decl)
+      if (at >= 0) valid.splice(at, 1)
+    }
   }
   if (valid.length === 0) bag.scopePending.delete(sessionId)
   else bag.scopePending.set(sessionId, valid)
@@ -3460,7 +3540,11 @@ function installScopeGate(ctx, warn, ttlMs) {
         const self = sessionIdOf(exec)
         if (self === undefined) return next() // 没有身份就没有票可用：放行且不登记
         const stats = bag.scopeStats
-        let decl = takeScopeDeclaration(ctx, bag, self, declTtlMs)
+        // R3：只有工具的参数里真能推出目标（write/edit/apply_patch）时才允许在多票里按 FIFO 取用；
+        // shell/pwsh 不猜路径 ⇒ canDeriveTargets=false，多票时 takeScopeDeclaration 会拒 SCOPE_AMBIGUOUS。
+        const cwdKey = sessionCwdKey(exec)
+        const canDeriveTargets = autoScopeTargetsFromArgs(tool, exec?.arguments, cwdKey).length > 0
+        let decl = takeScopeDeclaration(ctx, bag, self, declTtlMs, canDeriveTargets)
         if (decl === undefined) {
           // 2026-12-15：没有手动票 ⇒ 若工具在 AUTO_SCOPE_TOOLS 名单里，从它的路径参数自动推出父目录。
           // 名单外（含 pwsh）或取不到路径 ⇒ 仍按原逻辑拒绝 scope-required（所以 pwsh 仍要手动声明）。
@@ -3483,19 +3567,33 @@ function installScopeGate(ctx, warn, ttlMs) {
         rememberActiveCall(bag, exec, self, decl)
         return next()
       } catch (error) {
-        // 本模块自己的拒绝原样抛出（那是唯一的产出）；其余异常一律放行并响一声。
-        if (error instanceof FsError) throw error
+        // R2（2026-12-17 真宿主实证）：下游 pre-execute 抛错后宿主**不会**为这次调用发
+        // post-execute，claim 会泄漏到 TTL/判死逃生。这里在异常向上传播前**主动释放本次
+        // 刚取的票**（releaseScopeTicket 按 ticketId 幂等，后续若有 post-execute 再释放无害）。
+        // 只对「错误会继续传播」的分支释放；放行分支（无票可退）不改。
+        const isOurRefusal = error instanceof FsError
+        let active = undefined
+        try { active = findActiveCall(bag, exec) } catch { /* 读不到不阻塞释放 */ }
+        if (active !== undefined) {
+          try {
+            bag.scopeActive.delete(active.key)
+            releaseScopeTicket(bag, active.ticketId)
+          } catch (releaseError) {
+            try { warn('releasing the scope claim after a downstream pre-execute failure threw: ' + (releaseError?.message ?? String(releaseError))) } catch { /* ignore */ }
+          }
+        }
+        if (isOurRefusal) throw error
+        // 非本模块异常：保留「warn + 放行」的既语义（不重复 next —— 下游已经抛错时再 next
+        // 会把错误吞成「放行」，与调用方看到的结果不一致）；直接把错误抛给宿主。
         try {
           const stats = bag.scopeStats
           stats.lastError = error instanceof Error ? (error.stack ?? error.message) : String(error)
           warn(
-            'the blackpig_scope gate threw; this call is ALLOWED. ' +
+            'the blackpig_scope gate saw a downstream failure; the call is NOT allowed by this gate. ' +
               'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
           )
-        } catch {
-          // 连 warn 都炸：仍然放行。
-        }
-        return next()
+        } catch { /* warn 不可用不影响抛错 */ }
+        throw error
       }
     }, { prepend: true })
   } catch (error) {
