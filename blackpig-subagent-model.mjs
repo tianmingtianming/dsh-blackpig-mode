@@ -2,7 +2,8 @@
  * Host half of the Black Pig Mode subagent-model dropdown.
  *
  * A root conversation running the `blackpigmodel` preset can save one
- * provider/model override. Every newly created delegate in that root's
+ * provider/model override, optionally with a reasoning effort. Every newly
+ * created delegate in that root's
  * delegation chain is recorded first (durably). Only a depth-1 direct child of
  * the root receives the override, before its first model request; deeper
  * delegates keep native inheritance from their direct parent. With no override
@@ -53,14 +54,22 @@ function isId(value) {
     && value.trim().length === value.length;
 }
 
+// reasoningEffort is optional: an omitted value leaves the adapter/model
+// default in charge, while a present value must be a string.
 function isSelection(value) {
-  return isRecord(value) && isId(value.provider) && isId(value.model);
+  if (!isRecord(value) || !isId(value.provider) || !isId(value.model)) return false;
+  if (!Object.keys(value).every(key => key === 'provider' || key === 'model' || key === 'reasoningEffort')) return false;
+  return value.reasoningEffort === undefined || typeof value.reasoningEffort === 'string';
 }
 
 // Never qualify a known-provider/model value with a default or fallback provider:
 // a missing or absent catalog is not evidence that the saved model is unavailable.
 function offlineCopy(selection) {
-  return selection === null ? null : { provider: selection.provider, model: selection.model };
+  return selection === null ? null : {
+    provider: selection.provider,
+    model: selection.model,
+    ...(typeof selection.reasoningEffort === 'string' ? { reasoningEffort: selection.reasoningEffort } : {}),
+  };
 }
 
 function result(value) {
@@ -86,12 +95,17 @@ function toStoredState(raw) {
   let records = 0;
   for (const record of raw.selected) {
     records++;
-    if (!Object.keys(record ?? {}).every(key => key === 'sessionId' || key === 'provider' || key === 'model')
+    if (!Object.keys(record ?? {}).every(key => key === 'sessionId' || key === 'provider' || key === 'model' || key === 'reasoningEffort')
       || !isId(record.sessionId) || !isId(record.provider) || !isId(record.model)
+      || (record.reasoningEffort !== undefined && typeof record.reasoningEffort !== 'string')
       || state.overrides.has(record.sessionId)) {
       throw new Error('invalid or duplicate model selection');
     }
-    state.overrides.set(record.sessionId, { provider: record.provider, model: record.model });
+    state.overrides.set(record.sessionId, {
+      provider: record.provider,
+      model: record.model,
+      ...(typeof record.reasoningEffort === 'string' ? { reasoningEffort: record.reasoningEffort } : {}),
+    });
   }
   for (const id of raw.seen) {
     records++;
@@ -193,7 +207,11 @@ export function apply(ctx) {
   }
 
   const set = (sessionId, selection, validate) => commitReplacing(next => {
-    next.overrides.set(sessionId, { provider: selection.provider, model: selection.model });
+    next.overrides.set(sessionId, {
+      provider: selection.provider,
+      model: selection.model,
+      ...(typeof selection.reasoningEffort === 'string' ? { reasoningEffort: selection.reasoningEffort } : {}),
+    });
   }, validate);
   const clear = (sessionId, validate) => commitReplacing(next => { next.overrides.delete(sessionId); }, validate);
 
@@ -288,15 +306,17 @@ export function apply(ctx) {
       return result({ selection: offlineCopy((await ensureState()).overrides.get(payload.sessionId) ?? null) });
     }
     if (endpoint === 'set') {
-      if (Object.keys(payload).length !== 2 || !isRecord(payload.selection)
-        || Object.keys(payload.selection).length !== 2 || !isSelection(payload.selection)) {
-        return failure('invalid-request', 'set requires sessionId and a selection with only provider and model strings.');
+      if (Object.keys(payload).length !== 2 || !isSelection(payload.selection)) {
+        return failure('invalid-request', 'set requires sessionId and a selection with provider and model strings and an optional reasoningEffort string.');
       }
       const selection = { provider: payload.selection.provider, model: payload.selection.model };
+      if (typeof payload.selection.reasoningEffort === 'string') selection.reasoningEffort = payload.selection.reasoningEffort;
       try {
         await set(payload.sessionId, selection, next => {
-          if (next.overrides.get(payload.sessionId)?.provider !== selection.provider
-            || next.overrides.get(payload.sessionId)?.model !== selection.model) throw new Error('selection was not persisted');
+          const saved = next.overrides.get(payload.sessionId);
+          if (saved?.provider !== selection.provider
+            || saved?.model !== selection.model
+            || saved?.reasoningEffort !== selection.reasoningEffort) throw new Error('selection was not persisted');
         });
         return result({ ok: true });
       } catch (error) {
@@ -436,7 +456,13 @@ export function apply(ctx) {
       await commitReplacing(next => {
         if (next.seen.has(header.id)) throw new Error('delegation was already recorded during startup');
         const override = next.overrides.get(rootKey);
-        if (injectsRootOverride && override !== undefined) injection = { provider: override.provider, model: override.model };
+        if (injectsRootOverride && override !== undefined) {
+          injection = {
+            provider: override.provider,
+            model: override.model,
+            ...(typeof override.reasoningEffort === 'string' ? { reasoningEffort: override.reasoningEffort } : {}),
+          };
+        }
         next.seen.add(header.id);
       }, next => {
         if (!next.seen.has(header.id)) throw new Error('new delegation was not recorded');

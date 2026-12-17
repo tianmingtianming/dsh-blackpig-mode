@@ -126,8 +126,8 @@ $expected = [ordered]@{
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
-    'blackpig-subagent-model.mjs' = 23043  # 2026-12-17 实测（Host：根会话覆盖 + RPC 等 connection+webServer + 仅 depth1 注入）
-    'client.js'           = 23582  # 2026-12-17 实测（conversation.input.right 子代理模型下拉；模型目录同源）
+    'blackpig-subagent-model.mjs' = 24256  # 2026-12-17 实测（Host：根会话覆盖含可选 reasoningEffort + RPC 等 connection+webServer + 仅 depth1 注入）
+    'client.js'           = 40839  # 2026-12-17 实测（conversation.input.right 子代理模型下拉；createPortal 菜单 + 模型/推理等级两级选择）
     'guard-v10.mjs'       =  228136  # 2026-12-16 实测（失败闸只认错误原文片段；字节以本表为准）
     'blackpig-roster.mjs' =   224625  # 2026-12-15 实测（B1：workingDirectory.ensure 传 agent；字节以本表为准）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理

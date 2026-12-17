@@ -6,6 +6,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
     const { useCallback, useEffect, useRef, useState, useSyncExternalStore } = React;
+    const { createPortal } = require('react-dom');
 
     const CHANNEL = '/blackpig-subagent-model';
     const SLOT = 'conversation.input.right';
@@ -31,17 +32,33 @@ window.__ModuleLoader__.load({
       `.${SLUG}-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
       `.${SLUG}-icon{display:flex;flex:none;opacity:.74}`,
       `.${SLUG}-chevron{flex:none;color:var(--dsw-alias-label-caption);transition:transform 120ms ease}`,
-      `.${SLUG}-menu{box-sizing:border-box;position:fixed;margin:0;padding:4px;display:flex;flex-direction:column;gap:2px;width:min(280px,calc(100vw - 24px));max-height:min(370px,calc(100dvh - 24px));overflow-y:auto;border:0;border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;z-index:1100}`,
-      `.${SLUG}-heading{margin:0;padding:6px 8px 3px;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:500;line-height:16px;overflow-wrap:anywhere}`,
-      `.${SLUG}-option{display:flex;align-items:center;gap:8px;flex:none;width:100%;min-height:34px;padding:6px 8px;border:0;border-radius:var(--dsw-radius-md);outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;line-height:18px;text-align:left;cursor:pointer}`,
-      `.${SLUG}-option:not(:disabled):hover, .${SLUG}-option:focus-visible{background:var(--dsw-alias-interactive-bg-hover)}`,
-      `.${SLUG}-option:focus-visible{box-shadow:inset 0 0 0 1px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}`,
-      `.${SLUG}-option:disabled{color:var(--dsw-alias-label-tertiary);cursor:wait}`,
-      `.${SLUG}-option[aria-checked=true]{font-weight:500}`,
-      `.${SLUG}-optionName{min-width:0;flex:1;overflow-wrap:anywhere}`,
-      `.${SLUG}-check{display:grid;place-items:center;flex:none;width:16px;color:var(--dsw-alias-label-primary)}`,
-      `.${SLUG}-status{margin:0;padding:3px 8px 6px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}`,
+      `.${SLUG}-menu{box-sizing:border-box;position:fixed;margin:0;padding:4px;display:flex;flex-direction:column;width:fit-content;min-width:min(240px,calc(100vw - 24px));max-width:min(420px,calc(100vw - 24px));max-height:min(360px,calc(100dvh - 24px));overflow:hidden;border:0;border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;z-index:1100}`,
+      `.${SLUG}-settingsMenu{width:min(240px,calc(100vw - 24px))}`,
+      `.${SLUG}-groups:not([hidden]){display:flex;flex-direction:column;gap:2px;min-height:0;overflow-x:hidden;overflow-y:auto}`,
+      `.${SLUG}-group{position:relative}`,
+      `.${SLUG}-group + .${SLUG}-group{margin-top:3px}`,
+      `.${SLUG}-heading{position:sticky;top:0;z-index:1;margin:0;padding:4px 7px 2px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:500;line-height:16px;overflow-wrap:anywhere}`,
+      `.${SLUG}-option{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:auto;min-width:100%;min-height:34px;padding:5px 7px;border:0;border-radius:var(--dsw-radius-md);outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer}`,
+      `.${SLUG}-option:not(:disabled):hover, .${SLUG}-option:focus-visible, .${SLUG}-optionActive:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}`,
+      `.${SLUG}-option:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}`,
+      `.${SLUG}-selected{background:transparent}`,
+      `.${SLUG}-optionCopy{display:flex;flex:1;flex-direction:column;min-width:0}`,
+      `.${SLUG}-modelName{overflow:hidden;color:inherit;font-size:13px;line-height:18px;font-weight:400;text-overflow:ellipsis;white-space:nowrap}`,
+      `.${SLUG}-check{display:grid;place-items:center;flex:0 0 14px;width:14px;color:var(--dsw-alias-label-primary)}`,
+      `.${SLUG}-cell{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:auto;min-width:100%;height:34px;padding:0 8px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;cursor:pointer;text-align:left;outline:none}`,
+      `.${SLUG}-cell:focus-visible, .${SLUG}-cell:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
+      `.${SLUG}-cellLabel{flex:0 0 auto;white-space:nowrap}`,
+      `.${SLUG}-cellValue{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:var(--dsw-alias-label-tertiary)}`,
+      `.${SLUG}-cellChevron{flex:0 0 auto;width:12px;height:12px;color:var(--dsw-alias-label-tertiary)}`,
+      `.${SLUG}-searchRow{position:relative;flex-shrink:0;margin:2px 0 3px}`,
+      `.${SLUG}-search{box-sizing:border-box;display:flex;width:100%;height:auto;padding:5px 7px;border:0 solid transparent;border-radius:var(--dsw-radius-md);outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:normal}`,
+      `.${SLUG}-searchWithQuery{padding-right:34px}`,
+      `.${SLUG}-search::placeholder{color:var(--dsw-alias-label-caption)}`,
+      `.${SLUG}-searchClear{position:absolute;top:50%;right:4px;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}`,
+      `.${SLUG}-searchClear:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
+      `.${SLUG}-status, .${SLUG}-empty{margin:0;padding:8px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}`,
       `.${SLUG}-status.error{color:var(--dsw-alias-state-error-primary)}`,
+      `.${SLUG}-help{margin:0;padding:3px 8px 6px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}`,
     ].join('');
 
     const icon = (size = 16) => h('svg', {
@@ -57,7 +74,11 @@ window.__ModuleLoader__.load({
       if (value === null || typeof value !== 'object') return null;
       if (typeof value.provider !== 'string' || value.provider === '') return null;
       if (typeof value.model !== 'string' || value.model === '') return null;
-      return { provider: value.provider, model: value.model };
+      return {
+        provider: value.provider,
+        model: value.model,
+        ...(typeof value.reasoningEffort === 'string' ? { reasoningEffort: value.reasoningEffort } : {}),
+      };
     }
 
     // The root's saved model comes from the same durable projection the
@@ -82,6 +103,41 @@ window.__ModuleLoader__.load({
         .map((group, index) => ({ group, index }))
         .sort((left, right) => rank(left.group?.id) - rank(right.group?.id) || left.index - right.index)
         .map(entry => entry.group);
+    }
+
+    // Mirrors the built-in selector's model search without importing its
+    // private UI code: fold case/width, split the query into terms, then
+    // accept a term as a name/id prefix, substring or ordered subsequence,
+    // or as a description substring. Better tiers sort first inside a group.
+    function normalizeSearchText(value) {
+      return String(value ?? '').normalize('NFKC').toLowerCase();
+    }
+
+    function fuzzySearchScore(term, text) {
+      const at = text.indexOf(term);
+      if (at === 0) return 4;
+      if (at > 0) return 3;
+      let position = 0;
+      for (const char of term) {
+        position = text.indexOf(char, position);
+        if (position === -1) return undefined;
+        position += char.length;
+      }
+      return 2;
+    }
+
+    function choiceSearchScore(choice, terms) {
+      let total = 0;
+      for (const term of terms) {
+        const fuzzy = Math.max(
+          fuzzySearchScore(term, choice.foldedName) ?? 0,
+          fuzzySearchScore(term, choice.foldedId) ?? 0,
+        );
+        const score = fuzzy > 0 ? fuzzy : (choice.foldedDescription.includes(term) ? 1 : undefined);
+        if (score === undefined) return undefined;
+        total += score;
+      }
+      return total;
     }
 
     function releaseSubscription(disposer) {
@@ -125,9 +181,14 @@ window.__ModuleLoader__.load({
         const [pending, setPending] = useState(0);
         const [error, setError] = useState(null);
         const [placement, setPlacement] = useState(null);
+        const [pane, setPane] = useState('root');
+        const [query, setQuery] = useState('');
+        const [highlightedIndex, setHighlightedIndex] = useState(null);
         const anchor = useRef(null);
         const trigger = useRef(null);
         const menu = useRef(null);
+        const searchRef = useRef(null);
+        const keyState = useRef(null);
         const readTicket = useRef(0);
         const saveTicket = useRef(0);
         const catalogTicket = useRef(0);
@@ -243,19 +304,65 @@ window.__ModuleLoader__.load({
             setPlacement(current => current?.left === next.left && current?.top === next.top ? current : next);
           };
           place();
-          onClose.current = () => { setOpen(false); trigger.current?.focus(); };
+          let observer;
+          if (typeof ResizeObserver === 'function' && menu.current) {
+            observer = new ResizeObserver(place);
+            observer.observe(menu.current);
+          }
+          onClose.current = () => {
+            setOpen(false);
+            setPane('root');
+            setQuery('');
+            setHighlightedIndex(null);
+            trigger.current?.focus();
+          };
           const docClick = event => {
-            if (!anchor.current?.contains(event.target)) onClose.current?.();
+            if (!anchor.current?.contains(event.target) && !menu.current?.contains(event.target)) onClose.current?.();
           };
           const key = event => {
-            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose.current?.(); return; }
-            if (!SCROLL_KEYS.has(event.key) || menu.current?.contains(event.target)) return;
-            const buttons = [...menu.current.querySelectorAll('button:not(:disabled)')];
+            if (event.isComposing) return;
+            const state = keyState.current;
+            if (!state) return;
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              if (state.pane !== 'root' && state.hasCurrentChoice) state.back();
+              else onClose.current?.();
+              return;
+            }
+            if (state.pane === 'model' && state.showSearch) {
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                if (state.busy || state.visibleChoices.length === 0) return;
+                state.stepHighlight(event.key === 'ArrowDown' ? 1 : -1);
+                searchRef.current?.focus();
+                return;
+              }
+              if (event.target === searchRef.current && (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey))) {
+                if (event.key === 'Tab' && state.visibleChoices.length === 0) return;
+                event.preventDefault();
+                const choice = state.visibleChoices[state.activeChoiceIndex];
+                if (!state.busy && choice !== undefined) state.chooseModel(choice);
+                return;
+              }
+            }
+            if (event.key === 'Tab') {
+              if (event.shiftKey && state.pane !== 'root' && state.hasCurrentChoice) {
+                event.preventDefault();
+                state.back();
+              }
+              return;
+            }
+            if (!SCROLL_KEYS.has(event.key) || event.target === searchRef.current) return;
+            const buttons = [...(menu.current?.querySelectorAll('button[role="menuitem"]:not(:disabled), button[role="menuitemradio"]:not(:disabled)') ?? [])];
             if (buttons.length === 0) return;
-            const index = buttons.indexOf(trigger.current);
-            const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : event.key === 'Home' ? -index : event.key === 'End' ? buttons.length - index - 1 : event.key === 'PageDown' ? 5 : -5;
+            const active = buttons.indexOf(document.activeElement);
+            const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : event.key === 'Home' ? -active : event.key === 'End' ? buttons.length - active - 1 : event.key === 'PageDown' ? 5 : -5;
             event.preventDefault();
-            buttons[Math.max(0, Math.min(buttons.length - 1, index + step))]?.focus({ preventScroll: true });
+            const next = active === -1
+              ? (step >= 0 ? 0 : buttons.length - 1)
+              : Math.max(0, Math.min(buttons.length - 1, active + step));
+            buttons[next]?.focus({ preventScroll: true });
           };
           document.addEventListener('pointerdown', docClick, true);
           document.addEventListener('keydown', key, true);
@@ -266,9 +373,20 @@ window.__ModuleLoader__.load({
             document.removeEventListener('keydown', key, true);
             window.removeEventListener('resize', place);
             window.removeEventListener('scroll', place, true);
+            observer?.disconnect();
             onClose.current = null;
           };
         }, [open]);
+
+        // Drilled panes replace the focused root cell; put keyboard focus on
+        // the search field or the checked/first row after the pane mounts.
+        useEffect(() => {
+          if (!open || pane === 'root') return;
+          if (pane === 'model' && searchRef.current) { searchRef.current.focus(); return; }
+          const checked = menu.current?.querySelector('[role="menuitemradio"][aria-checked="true"]:not([disabled])');
+          const first = menu.current?.querySelector('button[role="menuitemradio"]:not(:disabled)');
+          (checked ?? first)?.focus({ preventScroll: true });
+        }, [open, pane]);
 
         if (!sessionId) return null;
 
@@ -279,51 +397,110 @@ window.__ModuleLoader__.load({
         const directCatalogReady = catalog !== null && catalog !== undefined && Array.isArray(catalog.groups);
         const shownGroups = sharedReady ? sharedState.groups : directCatalogReady ? catalog.groups : [];
         const groups = orderModelProviders(shownGroups);
-        const options = [];
+        const choices = [];
         for (const group of groups) {
           if (!group || typeof group.id !== 'string') continue;
-          const providerName = group.name || group.id;
+          // The built-in selector localizes only the account provider label;
+          // every other group keeps its catalog name verbatim.
+          const providerName = group.id === 'deepseek-account' ? 'DeepSeek 账号' : (group.name || group.id);
           for (const model of Array.isArray(group.models) ? group.models : []) {
             if (!model || typeof model.id !== 'string') continue;
-            options.push({
+            const name = model.name || model.id;
+            const description = typeof model.description === 'string' ? model.description : '';
+            choices.push({
               key: pathOf(group.id, model.id),
               provider: group.id,
               providerName,
-              model: model.id,
-              name: model.name || model.id,
+              model,
+              modelId: model.id,
+              name,
+              description,
+              foldedName: normalizeSearchText(name),
+              foldedId: normalizeSearchText(model.id),
+              foldedDescription: normalizeSearchText(description),
+              reasoning: model.reasoning !== null && typeof model.reasoning === 'object'
+                && Array.isArray(model.reasoning.efforts) ? model.reasoning : undefined,
             });
           }
         }
+        const showSearch = choices.length > 4;
+        const searchTerms = normalizeSearchText(query).split(/\s+/).filter(Boolean);
+        const visibleChoices = showSearch && searchTerms.length > 0
+          ? choices
+            .map((choice, index) => ({ choice, index, score: choiceSearchScore(choice, searchTerms) }))
+            .filter(entry => entry.score !== undefined)
+            .sort((left, right) => right.score - left.score || left.index - right.index)
+            .map(entry => entry.choice)
+          : choices;
+        const visibleGroups = [];
+        for (const group of groups) {
+          if (!group || typeof group.id !== 'string') continue;
+          const items = visibleChoices.filter(choice => choice.provider === group.id);
+          if (items.length > 0) visibleGroups.push({ group, items });
+        }
+        const visibleIndex = new Map(visibleChoices.map((choice, index) => [choice.key, index]));
         const sharedCurrent = sharedReady ? selectionOf(sharedState.current) : null;
         const brain = sharedCurrent ?? brainSelectionOf(modelSelection, catalog);
         const selected = override ?? brain;
         const selectedKey = selected === null ? null : pathOf(selected.provider, selected.model);
-        const currentOption = selectedKey === null ? undefined : options.find(option => option.key === selectedKey);
+        const currentChoice = selectedKey === null ? undefined : choices.find(choice => choice.key === selectedKey);
+        const reasoning = currentChoice?.reasoning;
+        const effectiveEffort = selected === null ? undefined : selected.reasoningEffort ?? reasoning?.defaultEffort;
+        let effortLabel;
+        if (currentChoice === undefined) effortLabel = undefined;
+        else if (reasoning === undefined) effortLabel = selected.reasoningEffort;
+        else if (effectiveEffort === undefined) effortLabel = 'Default';
+        else effortLabel = reasoning.efforts.find(level => level.id === effectiveEffort)?.name ?? effectiveEffort;
+        const hidesOff = currentChoice !== undefined
+          && (currentChoice.provider === 'deepseek-account' || currentChoice.provider === 'deepseek-official');
+        const effortChoices = [];
+        if (reasoning !== undefined) {
+          if (reasoning.defaultEffort === undefined) effortChoices.push({ key: 'provider-default', effort: undefined, label: 'Default' });
+          const offered = hidesOff
+            ? reasoning.efforts.filter(level => level.id !== 'off' || level.id === reasoning.defaultEffort)
+            : reasoning.efforts;
+          for (const level of offered) {
+            if (level === null || typeof level !== 'object' || typeof level.id !== 'string') continue;
+            effortChoices.push({ key: `effort:${level.id}`, effort: level.id, label: level.name || level.id });
+          }
+        }
+        const currentVisibleIndex = selectedKey === null ? -1 : (visibleIndex.get(selectedKey) ?? -1);
+        const activeChoiceIndex = visibleChoices.length === 0 ? -1
+          : Math.min(highlightedIndex ?? Math.max(0, currentVisibleIndex), visibleChoices.length - 1);
         const catalogShownReady = sharedReady || directCatalogReady;
-        const unavailable = catalogShownReady && selected !== null && currentOption === undefined ? selected : null;
+        const unavailable = catalogShownReady && selected !== null && currentChoice === undefined ? selected : null;
         const catalogLoading = !catalogShownReady && catalog === null;
         const catalogFailed = !catalogShownReady && catalog === undefined;
         const loadingOverride = !overrideLoaded && pending > 0;
         let currentText;
         if (loadingOverride) currentText = '正在读取…';
-        else if (currentOption) currentText = currentOption.name;
+        else if (currentChoice) currentText = currentChoice.name;
         else if (unavailable) currentText = `${unavailable.provider}/${unavailable.model}`;
         else if (catalogLoading) currentText = '正在读取模型目录…';
         else if (!overrideLoaded) currentText = '读取失败，点击重试';
         else currentText = '当前模型未知';
 
+        const closeMenu = () => {
+          setOpen(false);
+          setPane('root');
+          setQuery('');
+          setHighlightedIndex(null);
+          trigger.current?.focus();
+        };
+
         const update = async selection => {
           if (!selection || busy) return;
           setError(null);
-          setOpen(false);
-          trigger.current?.focus();
+          closeMenu();
           const ticket = ++saveTicket.current;
           readTicket.current += 1;
           setPending(value => value + 1);
           try {
-            await call('set', { sessionId, selection: { provider: selection.provider, model: selection.model } });
+            const next = { provider: selection.provider, model: selection.model };
+            if (typeof selection.reasoningEffort === 'string') next.reasoningEffort = selection.reasoningEffort;
+            await call('set', { sessionId, selection: next });
             if (!mounted.current || ticket !== saveTicket.current) return;
-            setOverride({ provider: selection.provider, model: selection.model });
+            setOverride(next);
             setOverrideLoaded(true);
           } catch {
             if (mounted.current && ticket === saveTicket.current) setError('未能保存子代理模型设置，请重试');
@@ -332,55 +509,182 @@ window.__ModuleLoader__.load({
           }
         };
 
+        // Mirrors the built-in selector's two-level choice semantics: picking
+        // a model submits provider+model only (the adapter/model default effort
+        // then applies), while picking an effort keeps the current model and
+        // submits provider+model+reasoningEffort (an omitted effort means the
+        // provider default). Re-picking the effective value just closes.
+        const chooseModel = choice => {
+          if (selected !== null && selected.provider === choice.provider && selected.model === choice.modelId) {
+            closeMenu();
+            return;
+          }
+          void update({ provider: choice.provider, model: choice.modelId });
+        };
+
+        const chooseEffort = effort => {
+          if (selected === null) return;
+          if (effectiveEffort === effort) {
+            closeMenu();
+            return;
+          }
+          const selection = { provider: selected.provider, model: selected.model };
+          if (effort !== undefined) selection.reasoningEffort = effort;
+          void update(selection);
+        };
+
+        const drill = next => {
+          setQuery('');
+          setHighlightedIndex(null);
+          setPane(next);
+        };
+
+        const back = () => {
+          setQuery('');
+          setHighlightedIndex(null);
+          setPane('root');
+        };
+
+        const stepHighlight = direction => {
+          if (visibleChoices.length === 0) return;
+          setHighlightedIndex(current => {
+            const base = current ?? Math.max(0, currentVisibleIndex);
+            return (base + direction + visibleChoices.length) % visibleChoices.length;
+          });
+        };
+
         const idSuffix = String(sessionId).replace(/[^A-Za-z0-9_-]/g, '_');
         const menuId = `dsh-blackpig-submodel-menu-${idSuffix}`;
         const helpId = `dsh-blackpig-submodel-help-${idSuffix}`;
+        const chevronRight = () => h('svg', {
+          className: `${SLUG}-cellChevron`, width: 12, height: 12, viewBox: '0 0 12 12', fill: 'none', 'aria-hidden': true,
+        }, h('path', { d: 'm4.5 3 3 3-3 3', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' }));
         const menuItems = [];
-        if (unavailable) {
-          menuItems.push(h('div', { key: 'current-heading', className: `${SLUG}-heading`, role: 'presentation' }, '当前模型（不在模型目录）'));
-          menuItems.push(h('div', {
-            key: `current|${selectedKey}`, role: 'menuitemradio', 'aria-checked': 'true', 'aria-disabled': 'true',
-            className: `${SLUG}-option`, style: { cursor: 'default' },
-          }, h('span', { className: `${SLUG}-optionName` }, `${unavailable.provider}/${unavailable.model}`), readyIcon()));
-        }
-        for (const [groupIndex, group] of groups.entries()) {
-          if (!group || typeof group.id !== 'string') continue;
-          const models = Array.isArray(group.models) ? group.models : [];
-          if (models.length === 0) continue;
-          menuItems.push(h('div', { key: `heading:${group.id}:${groupIndex}`, className: `${SLUG}-heading`, role: 'presentation' }, group.name || group.id));
-          for (const option of options.filter(item => item.provider === group.id)) {
-            const isSelected = option.key === selectedKey;
+        if (pane === 'root') {
+          menuItems.push(h('button', {
+            key: 'model', type: 'button', role: 'menuitem', className: `${SLUG}-cell`,
+            onClick: () => drill('model'),
+          },
+          h('span', { className: `${SLUG}-cellLabel` }, '模型'),
+          h('span', { className: `${SLUG}-cellValue` }, currentChoice ? currentChoice.name : currentText),
+          chevronRight()));
+          if (reasoning !== undefined) {
             menuItems.push(h('button', {
-              key: option.key, type: 'button', role: 'menuitemradio',
-              'aria-checked': isSelected, tabIndex: isSelected ? 0 : -1, disabled: busy,
-              className: `${SLUG}-option`, onMouseDown: event => event.preventDefault(),
-              onClick: () => { void update(option); },
-            }, h('span', { className: `${SLUG}-optionName` }, option.name),
-            isSelected && readyIcon()));
+              key: 'effort', type: 'button', role: 'menuitem', className: `${SLUG}-cell`,
+              onClick: () => drill('effort'),
+            },
+            h('span', { className: `${SLUG}-cellLabel` }, '推理等级'),
+            h('span', { className: `${SLUG}-cellValue` }, effortLabel ?? ''),
+            chevronRight()));
+          }
+          menuItems.push(h('p', { key: 'help', id: helpId, className: `${SLUG}-help` },
+            override === null ? '当前跟随大脑模型与推理等级；只影响以后新建的子代理。' : '只影响以后新建的子代理；已有子代理保持原设置。'));
+        } else if (pane === 'model') {
+          if (showSearch) {
+            menuItems.push(h('div', { key: 'search', className: `${SLUG}-searchRow` },
+              h('input', {
+                ref: searchRef, type: 'text', role: 'searchbox', 'aria-label': '搜索模型…', placeholder: '搜索模型…',
+                className: `${SLUG}-search${query !== '' ? ` ${SLUG}-searchWithQuery` : ''}`,
+                'aria-controls': `${menuId}-models`, autoComplete: 'off', spellCheck: false, value: query,
+                onChange: event => { setQuery(event.target.value); setHighlightedIndex(0); },
+              }),
+              query !== '' && h('button', {
+                key: 'clear', type: 'button', className: `${SLUG}-searchClear`, 'aria-label': '清除搜索',
+                onClick: () => { setQuery(''); setHighlightedIndex(null); searchRef.current?.focus(); },
+              }, h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', fill: 'none', 'aria-hidden': true },
+                h('path', { d: 'm3.5 3.5 7 7m0-7-7 7', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' })))));
+          }
+          if (catalogLoading) menuItems.push(h('p', { role: 'status', className: `${SLUG}-status`, key: 'loading' }, '正在读取模型目录…'));
+          if (catalogFailed) menuItems.push(h('p', { role: 'alert', className: `${SLUG}-status error`, key: 'catalog-error' }, '模型目录暂不可用，请稍后重试。'));
+          if (unavailable) {
+            menuItems.push(h('div', { key: 'current-heading', className: `${SLUG}-heading`, role: 'presentation' }, '当前模型（不在模型目录）'));
+            menuItems.push(h('div', {
+              key: `current|${selectedKey}`, role: 'menuitemradio', 'aria-checked': 'true', 'aria-disabled': 'true',
+              className: `${SLUG}-option`, style: { cursor: 'default' },
+            }, h('span', { className: `${SLUG}-optionCopy` }, h('span', { className: `${SLUG}-modelName` }, `${unavailable.provider}/${unavailable.model}`)), readyIcon()));
+          }
+          const groupNodes = [];
+          for (const [groupIndex, entry] of visibleGroups.entries()) {
+            const groupLabel = entry.group.id === 'deepseek-account' ? 'DeepSeek 账号' : (entry.group.name || entry.group.id);
+            groupNodes.push(h('div', {
+              key: `group:${entry.group.id}:${groupIndex}`, className: `${SLUG}-group`, role: 'group', 'aria-label': groupLabel,
+            },
+            h('div', { className: `${SLUG}-heading`, role: 'presentation' }, groupLabel),
+            ...entry.items.map(choice => {
+              const index = visibleIndex.get(choice.key);
+              const isSelected = choice.key === selectedKey;
+              const isActive = index === activeChoiceIndex;
+              return h('button', {
+                key: choice.key, type: 'button', role: 'menuitemradio', 'aria-checked': isSelected,
+                id: `${menuId}-model-${index}`, tabIndex: showSearch ? -1 : 0, disabled: busy,
+                'data-highlighted': isActive ? '' : undefined,
+                className: `${SLUG}-option${isActive ? ` ${SLUG}-optionActive` : ''}`,
+                title: choice.name,
+                onMouseDown: event => event.preventDefault(),
+                onMouseMove: busy || !showSearch || index === activeChoiceIndex ? undefined : () => setHighlightedIndex(index),
+                onFocus: () => setHighlightedIndex(index),
+                onClick: () => chooseModel(choice),
+              }, h('span', { className: `${SLUG}-optionCopy` }, h('span', { className: `${SLUG}-modelName` }, choice.name)),
+              isSelected && readyIcon());
+            })));
+          }
+          if (groupNodes.length > 0) {
+            menuItems.push(h('div', {
+              key: 'models', id: `${menuId}-models`, className: `${SLUG}-groups`, role: 'menu', 'aria-label': '模型',
+            }, groupNodes));
+          } else if (catalogShownReady) {
+            menuItems.push(h('div', { key: 'empty', className: `${SLUG}-empty`, role: 'status' },
+              choices.length === 0 ? '暂无可用模型' : '没有匹配的模型。'));
+          }
+        } else if (pane === 'effort') {
+          if (effortChoices.length === 0) {
+            menuItems.push(h('div', { key: 'empty-efforts', className: `${SLUG}-empty` }, '当前模型未提供推理等级。'));
+          } else {
+            menuItems.push(h('div', { key: 'efforts', className: `${SLUG}-groups` },
+              effortChoices.map(level => {
+                const isSelected = effectiveEffort === level.effort;
+                return h('button', {
+                  key: level.key, type: 'button', role: 'menuitemradio', 'aria-checked': isSelected,
+                  className: `${SLUG}-option`, disabled: busy,
+                  onMouseDown: event => event.preventDefault(),
+                  onClick: () => chooseEffort(level.effort),
+                }, h('span', { className: `${SLUG}-optionCopy` }, h('span', { className: `${SLUG}-modelName` }, level.label)),
+                isSelected && readyIcon());
+              })));
           }
         }
-        if (catalogLoading) menuItems.push(h('p', { role: 'status', className: `${SLUG}-status`, key: 'loading' }, '正在读取模型目录…'));
-        if (catalogFailed) menuItems.push(h('p', { role: 'alert', className: `${SLUG}-status error`, key: 'catalog-error' }, '模型目录暂不可用，请稍后重试。'));
-        menuItems.push(h('p', { key: 'help', id: helpId, className: `${SLUG}-status` },
-          override === null ? '当前跟随大脑模型；只影响以后新建的子代理。' : '只影响以后新建的子代理；已有子代理保持原设置。'));
+
+        keyState.current = {
+          pane, showSearch, visibleChoices, activeChoiceIndex, busy,
+          hasCurrentChoice: currentChoice !== undefined,
+          stepHighlight, chooseModel, back,
+        };
+        const triggerEffort = effortLabel === undefined ? '' : ` · ${effortLabel}`;
+        const triggerText = `${currentText}${triggerEffort}`;
+        const menuLabel = pane === 'model' ? '模型' : pane === 'effort' ? '推理等级' : '模型与推理等级';
 
         return h('div', { className: SLUG, ref: anchor, 'data-dsh-blackpig-submodel': 'root' },
           h('button', {
             ref: trigger, type: 'button',
             title: error
               ? `子代理模型：${error}。点击重试。`
-              : `子代理模型：${currentText}。只对当前会话以后新建的子代理生效；未手选时跟随大脑当前模型；已有子代理保持原设置。`,
-            'aria-label': `子代理模型：${currentText}`,
+              : `子代理模型：${triggerText}。只对当前会话以后新建的子代理生效；未手选时跟随大脑当前模型与推理等级；已有子代理保持原设置。`,
+            'aria-label': `子代理模型：${triggerText}`,
             'aria-haspopup': 'menu', 'aria-expanded': open,
             'aria-controls': open ? menuId : undefined,
-            'aria-describedby': open ? helpId : undefined,
+            'aria-describedby': open && pane === 'root' ? helpId : undefined,
             disabled: busy,
             className: `${SLUG}-trigger`,
             onMouseDown: event => event.preventDefault(),
             onClick: () => {
               if (busy) return;
               if (!open && !overrideLoaded && error) { void readOverride(); return; }
-              if (!open) refreshCatalog(false);
+              if (!open) {
+                refreshCatalog(false);
+                setPane('root');
+                setQuery('');
+                setHighlightedIndex(null);
+              }
               setOpen(value => !value);
               setError(null);
             },
@@ -392,11 +696,17 @@ window.__ModuleLoader__.load({
             'aria-hidden': true, style: { transform: open ? 'rotate(180deg)' : undefined } },
             h('path', { d: 'm3 4.5 3 3 3-3', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' }))),
           h('span', { role: 'alert', style: suddenStyle }, error ?? ''),
-          open && h('div', {
-            ref: menu, id: menuId, role: 'menu', 'aria-label': '选择子代理模型',
-            className: `${SLUG}-menu`, style: placement ? { left: placement.left, top: placement.top, visibility: 'visible' }
-              : { left: 12, top: 12, visibility: 'hidden' }, onMouseDown: event => event.preventDefault(),
-          }, menuItems));
+          open && createPortal(h('div', {
+            ref: menu, id: menuId, role: pane === 'model' ? 'group' : 'menu', 'aria-label': menuLabel,
+            className: `${SLUG}-menu${pane === 'root' ? ` ${SLUG}-settingsMenu` : ''}`,
+            style: placement ? { left: placement.left, top: placement.top, visibility: 'visible' }
+              : { left: 12, top: 12, visibility: 'hidden' },
+            onMouseDown: event => {
+              const target = event.target;
+              if (target?.closest?.('button') != null) { event.preventDefault(); return; }
+              if (target?.closest?.('input, select, textarea, a[href], [role="button"], [contenteditable], [tabindex]') === null) event.preventDefault();
+            },
+          }, menuItems), document.body));
       }
 
       function readyIcon() {
