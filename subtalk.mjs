@@ -615,9 +615,7 @@ export function apply(ctx, config) {
         'then a cancel request goes to the host (no receipt): `interruptRequested=true` / `interruptVerified=false` means requested, not confirmed. ' +
         'TIMING: an interrupted running child receives this at its NEXT TURN, not the step boundary → ' +
         'the in-flight action may finish before your correction is read. ' +
-        'The message must carry `TASK:` / `INPUT:` / `OUT:` labels (same brief contract as `blackpig_subagent_preset`); ' +
         'OUT must name the evidence form: path:line, byte counts, or exact counts. ' +
-        'one missing any of them is refused with `brief-not-structured` and nothing is sent. ' +
         'Prefer the notes file from an earlier inventory worker over re-reading source.',
       // ⚠️ 2026-11-06 通用化：目标参数改成「两种名字都收」。
       //   · 旧宿主（rc.1 及以前）只有 agent_id（会话 id）；

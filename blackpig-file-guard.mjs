@@ -62,6 +62,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import { bootSweep, RETAIN } from './blackpig-retention.mjs'
+import { classifyReadShellCommand, READ_COMMAND_TOOL_NAMES } from './blackpig-read-command.mjs'
 
 /** Cordis 插件名，用于 loader 诊断。 */
 export const name = 'blackpig-file-guard'
@@ -287,6 +288,10 @@ const SCOPE_EXEMPT = new Set([
   'blackpig_send_to_subagent', 'blackpig_stop_subagent',
   'send_message', 'wait_agent', 'ask_user_question', 'present',
   'job_kill', 'remote_interrupt_session', 'remote_select_preset', 'remote_send_message',
+  // 2026-12-18 q20：已核只读工具（只免手动 scope 票；工具自身的沙箱/权限/审批完全不变）。
+  // video_probe / video_locate 不在此列：本地路径 / 无下载无缓存写的证据不足，保留原流程。
+  'cordis_inspect', 'list_subagent_models', 'schedule_list', 'schedule_view',
+  'video_help', 'video_danmaku',
 ])
 
 /** 一次声明最多几个锁目标（paths + dirs 合计；与工具 schema 的 `maxItems` 同源）。 */
@@ -1213,8 +1218,18 @@ function state() {
       conflicts: 0,
       readOnlyViolations: 0,
       lastError: null,
+      // 2026-12-18 q20：只读 shell 命令免票/影子观察计数（诊断用，不参与判定）。
+      readCommandExempt: 0,
+      readCommandShadowed: 0,
+      readCommandShadowLogs: 0,
+      readCommandShadowReasons: [],
     }
   }
+  // 旧副本 / HMR 可能已持有缺新字段的 scopeStats：补零，不重置既有计数。
+  for (const field of ['readCommandExempt', 'readCommandShadowed', 'readCommandShadowLogs']) {
+    if (typeof current.scopeStats[field] !== 'number') current.scopeStats[field] = 0
+  }
+  if (!Array.isArray(current.scopeStats.readCommandShadowReasons)) current.scopeStats.readCommandShadowReasons = []
   // 诊断计数（只读、不参与判定）：跨模块实例共享同一份，排障时能一眼看出
   // 「监听器挂上了吗 / 记录写成功了吗 / 哪一步抛了」。
   if (current.stale === undefined || current.stale === null || typeof current.stale !== 'object') {
@@ -2307,11 +2322,10 @@ function sessionCwdKey(actor) {
 
 /** `scope-required` 的文案。 */
 function scopeRequiredMessage(tool) {
-  return `cannot run "${String(tool)}": this call has no scope declaration. Call ${SCOPE_TOOL_NAME} first — ` +
-    `pass paths or dirs (1-${SCOPE_DIRS_MAX} absolute files or directories these calls will write) for calls that modify files, ` +
-    'or readOnly: true for a call that modifies nothing. ' +
-    'A declaration covers multiple calls for the rest of this turn (unlimited by default; pass uses: N to cap it). ' +
-    'It is voided when the turn ends, the fallback TTL expires, or its uses run out.'
+  return `cannot run "${String(tool)}": no ${SCOPE_TOOL_NAME} declaration. Declare first: ` +
+    `read -> ${SCOPE_TOOL_NAME}({readOnly: true}); write -> ${SCOPE_TOOL_NAME}({paths: ["C:/work/out.txt"]}) ` +
+    `or ${SCOPE_TOOL_NAME}({dirs: ["C:/work"]}) (absolute local paths; uses: N caps calls; this turn only). ` +
+    'Do not retry this call unchanged - declare first.'
 }
 
 /** `scope-ambiguous` 的文案：多张票 + 目标不可判定时拒绝，给可操作的收窄提示。 */
@@ -3411,8 +3425,15 @@ function appendToolResultText(result, text, warn = () => {}) {
   try {
     if (result === null || typeof result !== 'object') throw new Error('result is not an object')
     if (Array.isArray(result.content)) {
-      result.content.push({ type: 'text', text })
-      return true
+      try {
+        result.content.push({ type: 'text', text })
+        return true
+      } catch {
+        // Host 0.3.0-rc.4 freezes the write tool's result content array; replace the whole
+        // array instead of pushing (same notice, same "only report, never block" policy).
+        result.content = [...result.content, { type: 'text', text }]
+        return true
+      }
     }
     if (typeof result.content === 'string') {
       result.content = `${result.content}\n${text}`
@@ -3423,17 +3444,157 @@ function appendToolResultText(result, text, warn = () => {}) {
       return true
     }
     throw new Error('unrecognized tool result shape')
-  } catch (error) {
-    try {
-      warn(
-        'could not append the readOnly-violation notice to the tool result (' +
-          `${error instanceof Error ? error.message : String(error)}); the violation is still counted. Notice: ${text}`,
-      )
-    } catch {
-      // 日志不可用也不能影响这次调用。
-    }
+  } catch {
+    // Host 0.3.0-rc.4 can freeze the result object; the caller then attaches the same
+    // notice through the tools/post-execute accept decision instead.
     return false
   }
+}
+
+/**
+ * 只读 shell 命令影子观察（2026-12-18 q20）：只记录不参与判定。
+ * 不记录命令全文（可能含 token/密钥）；只留有限条数的 tool/shell/reason 样本。
+ */
+function noteReadCommandShadow(stats, verdict, tool, warn) {
+  try {
+    if (typeof stats.readCommandShadowed !== 'number') stats.readCommandShadowed = 0
+    stats.readCommandShadowed += 1
+    if (!Array.isArray(stats.readCommandShadowReasons)) stats.readCommandShadowReasons = []
+    if (stats.readCommandShadowReasons.length < 16) {
+      stats.readCommandShadowReasons.push({
+        at: Date.now(),
+        tool: String(tool).slice(0, 40),
+        shell: typeof verdict?.shell === 'string' ? verdict.shell : null,
+        reason: String(verdict?.reason ?? 'unknown').slice(0, 80),
+        readCandidate: verdict?.readCandidate === true,
+      })
+    }
+    if (typeof stats.readCommandShadowLogs !== 'number') stats.readCommandShadowLogs = 0
+    if (stats.readCommandShadowLogs < 8) {
+      stats.readCommandShadowLogs += 1
+      warn(
+        `read-command shadow (${String(verdict?.reason ?? 'unknown')}): tool=${String(tool)} ` +
+          `shell=${String(verdict?.shell ?? '?')} candidate=${verdict?.readCandidate === true}`,
+      )
+    }
+  } catch {
+    // 诊断失败绝不影响闸门。
+  }
+}
+
+// ── q20（2026-12-18）：受控工人的 shell/scope 提示（只改描述与提示，不改任何放行判定）──
+
+/** pwsh 工具描述前缀（仅对受控且可用 blackpig_scope 的工人）。 */
+const SHELL_DESC_PREFIX = 'Before the first non-exempt shell command in this turn, call blackpig_scope first: readOnly:true for reads, paths or dirs for writes; re-declare on a new turn. '
+
+/** 工人开场提示（runtime-context snapshot；只提示，不改宿主安装文件、不改工具面与守卫）。 */
+const SHELL_OPENING_HINT = 'Shell check: before using pwsh, call blackpig_scope first - see the pwsh tool description.'
+
+/** 工人开场快照名 / 顺序（独立快照位，避免重复）。 */
+const SHELL_OPENING_CONTEXT_NAME = 'blackpig-scope-shell-hint'
+const SHELL_OPENING_CONTEXT_ORDER = 1015
+
+/**
+ * 给受控且可用 `blackpig_scope` 的工人：
+ *   ① 在 agent 自己的 scope 注册一份 **pwsh 影子定义**（描述开头加 SHELL_DESC_PREFIX，
+ *      execute/参数等全部原样照抄宿主定义；只改模型看到的描述，不改执行、不改守卫）；
+ *   ② 在 agent 自己的 scope 注册一个可撤回 runtime-context 快照（SHELL_OPENING_HINT）。
+ * 只在确证黑猪树（非根）且工具面含 `blackpig_scope` 的 agent 上生效；普通会话、根协调者
+ * 一律不注入。失败只 warn，不影响闸门。
+ */
+function installWorkerShellHints(ctx, warn) {
+  const installed = new WeakSet()
+  const disposers = new Map()
+
+  const isControlledWorker = (agent) => {
+    try {
+      if (isBlackpigTree(ctx, { agent }) !== true) return false
+      return toolSurfaceHas(agent, SCOPE_TOOL_NAME) === true
+    } catch {
+      return false
+    }
+  }
+
+  const install = (agent) => {
+    if (agent === null || typeof agent !== 'object' || installed.has(agent)) return
+    if (!isControlledWorker(agent)) return
+    installed.add(agent)
+    const cleanups = []
+
+    // ① pwsh 描述前缀：在 agent 自己的 scope 注册影子定义（只在原工具可见时才有意义）。
+    try {
+      const toolsService = typeof ctx.get === 'function' ? ctx.get('tools') : undefined
+      const agentTools = agent?.ctx?.tools
+      const hasPwsh = toolSurfaceHas(agent, 'pwsh') === true
+      if (hasPwsh && toolsService !== undefined && typeof toolsService.get === 'function' &&
+          agentTools !== undefined && typeof agentTools.register === 'function') {
+        const original = toolsService.get('pwsh', agent)
+        if (original !== undefined && original !== null && typeof original.description === 'string' &&
+            !original.description.startsWith(SHELL_DESC_PREFIX)) {
+          const shadow = { ...original, description: SHELL_DESC_PREFIX + original.description }
+          const dispose = agentTools.register(shadow)
+          if (typeof dispose === 'function') cleanups.push(dispose)
+        }
+      }
+    } catch (error) {
+      try { warn(`installing the pwsh description hint failed: ${error instanceof Error ? error.message : String(error)}`) } catch { /* ignore */ }
+    }
+
+    // ② 开场提示：可撤回 runtime-context 快照；text() 每次组装现判条件，空串即撤下。
+    try {
+      const scope = agent?.ctx
+      if (scope !== undefined && scope !== null && typeof scope.inject === 'function') {
+        const fiber = scope.inject(['systemPrompt'], (agentScope) => {
+          agentScope.systemPrompt.context({
+            name: SHELL_OPENING_CONTEXT_NAME,
+            order: SHELL_OPENING_CONTEXT_ORDER,
+            interpolate: false,
+            text: () => (isControlledWorker(agent) ? SHELL_OPENING_HINT : ''),
+          })
+        })
+        if (fiber !== undefined) cleanups.push(() => { try { fiber?.dispose?.() } catch { /* ignore */ } })
+      }
+    } catch (error) {
+      try { warn(`installing the worker shell opening hint failed: ${error instanceof Error ? error.message : String(error)}`) } catch { /* ignore */ }
+    }
+
+    disposers.set(agent, () => {
+      for (const fn of cleanups) {
+        try { fn() } catch { /* ignore */ }
+      }
+    })
+  }
+
+  const uninstall = (agent) => {
+    const fn = disposers.get(agent)
+    disposers.delete(agent)
+    try { fn?.() } catch { /* ignore */ }
+    try { installed.delete(agent) } catch { /* ignore */ }
+  }
+
+  // 启动回填 + agent/created 安装（agent/created 只对 apply 之后创建的会话发）。
+  try {
+    const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+    for (const agent of agents?.list?.() ?? []) install(agent)
+  } catch { /* 回填失败不影响 */ }
+  try {
+    ctx.on('agent/created', (payload) => {
+      try { install(payload?.agent) } catch (error) {
+        try { warn(`installing worker shell hints on agent/created failed: ${error instanceof Error ? error.message : String(error)}`) } catch { /* ignore */ }
+      }
+    })
+  } catch { /* 订阅失败不影响 */ }
+  try {
+    ctx.on('agent/pre-step', async (payload, next) => {
+      try { install(payload?.agent) } catch { /* ignore */ }
+      return typeof next === 'function' ? await next() : undefined
+    }, { prepend: true })
+  } catch { /* 订阅失败不影响 */ }
+  try {
+    ctx.on('agent/disposed', (payload) => {
+      try { uninstall(payload?.agent) } catch { /* ignore */ }
+    })
+  } catch { /* 订阅失败不影响 */ }
 }
 
 /**
@@ -3540,6 +3701,27 @@ function installScopeGate(ctx, warn, ttlMs) {
         const self = sessionIdOf(exec)
         if (self === undefined) return next() // 没有身份就没有票可用：放行且不登记
         const stats = bag.scopeStats
+        // 2026-12-18 q20：只读 shell 命令（pwsh/cmd）逐命令判定，安全者免手动票；
+        // 判定不了/未实测/有风险者只记影子（kind === 'shadow'）并继续走原票闸。
+        // 必须在 takeScopeDeclaration 之前：豁免调用不消耗票、不占目录锁。
+        if (READ_COMMAND_TOOL_NAMES.has(tool)) {
+          let verdict
+          try {
+            verdict = classifyReadShellCommand({
+              tool,
+              args: exec?.arguments,
+              platform: process.platform,
+            })
+          } catch {
+            verdict = { kind: 'shadow', shell: null, reason: 'classifier-error', readCandidate: true }
+          }
+          if (verdict.kind === 'exempt') {
+            if (typeof stats.readCommandExempt !== 'number') stats.readCommandExempt = 0
+            stats.readCommandExempt += 1
+            return await next()
+          }
+          if (verdict.kind === 'shadow') noteReadCommandShadow(stats, verdict, tool, warn)
+        }
         // R3：只有工具的参数里真能推出目标（write/edit/apply_patch）时才允许在多票里按 FIFO 取用；
         // shell/pwsh 不猜路径 ⇒ canDeriveTargets=false，多票时 takeScopeDeclaration 会拒 SCOPE_AMBIGUOUS。
         const cwdKey = sessionCwdKey(exec)
@@ -3561,11 +3743,11 @@ function installScopeGate(ctx, warn, ttlMs) {
         }
         if (decl.readOnly === true) {
           rememberActiveCall(bag, exec, self, decl)
-          return next()
+          return await next()
         }
         acquireScopeDirs(ctx, bag, exec, self, decl, ttlMs, warn)
         rememberActiveCall(bag, exec, self, decl)
-        return next()
+        return await next()
       } catch (error) {
         // R2（2026-12-17 真宿主实证）：下游 pre-execute 抛错后宿主**不会**为这次调用发
         // post-execute，claim 会泄漏到 TTL/判死逃生。这里在异常向上传播前**主动释放本次
@@ -3641,7 +3823,15 @@ function installScopeGate(ctx, warn, ttlMs) {
           const changed = [...entry.paths][0]
           const line = `${READONLY_VIOLATION_TAG} you declared readOnly, but this call changed a file (${changed}). ` +
             'The declaration was false. Declare the directories this call writes next time.'
-          appendToolResultText(result, line, warn)
+          const appended = appendToolResultText(result, line, warn)
+          // 冻结的结果对象不能原地改：通过 post-execute 的 accept decision 把同一句提示
+          // 交回宿主（只报告，不拒绝、不改变工具结果成败）。
+          if (!appended) {
+            const base = Array.isArray(result.content)
+              ? result.content
+              : (typeof result.content === 'string' ? [{ type: 'text', text: result.content }] : [])
+            return { ...(decision ?? {}), kind: 'accept', content: [...base, { type: 'text', text: line }] }
+          }
         }
       } catch (error) {
         try {
@@ -3857,6 +4047,7 @@ export function apply(ctx, config) {
       try {
         ctx.inject(['tools'], (scopeCtx) => {
           installScopeGate(scopeCtx, shellWarn, shellTtlMs)
+          installWorkerShellHints(scopeCtx, shellWarn)
         })
       } catch (error) {
         shellWarn(
@@ -3864,9 +4055,11 @@ export function apply(ctx, config) {
             (error instanceof Error ? error.message : String(error)),
         )
         installScopeGate(ctx, shellWarn, shellTtlMs)
+        installWorkerShellHints(ctx, shellWarn)
       }
     } else {
       installScopeGate(ctx, shellWarn, shellTtlMs)
+      installWorkerShellHints(ctx, shellWarn)
     }
     return
   }

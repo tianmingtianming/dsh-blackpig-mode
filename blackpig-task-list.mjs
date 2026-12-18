@@ -102,6 +102,24 @@ export const STALE_OPEN_MAX_REMINDERS = 3
 export const ANSWERED_WITHOUT_DISPATCH = 'answered-without-dispatch'
 
 /**
+ * 2026-12-18 咨询自主结项：仅建项时显式标 `consultation:true` 的纯讨论 / 方案评估项，
+ * 才允许在「从未派工 + 无在跑 worker」时，用一条非空的 `note`（依据 / 理由）直接标 answered。
+ * 实际调查 / 操作项、旧任务、未分类项一律走原硬闸（必须派工）。
+ * `consultation` 只在首建时写入，之后同名覆盖 / 状态切换都不许改（见 mergeItems / applyUpdates）。
+ */
+export const CONSULTATION_ITEM_FLAG = 'consultation'
+/** 咨询项想借「重分类」（同名覆盖改 consultation）绕过硬闸时拒。 */
+export const CONSULTATION_IMMUTABLE = 'consultation-immutable'
+/** 咨询项标 answered 但 note 缺少「依据 / 理由」两段或为纯结论 / 重复填充 / 空白占位时拒。 */
+export const CONSULTATION_BASIS_REQUIRED = 'consultation-basis-required'
+/**
+ * 咨询项 note 的两段标记（英文，逐字不改；机器只做形状校验，不判语义真假）。
+ * 依据段可直引用户已给条件 / 对话事实 / 明确推导；理由段说明取舍。两段都去空白后非空且不得相同。
+ */
+export const CONSULTATION_BASIS_MARK = 'BASIS:'
+export const CONSULTATION_REASON_MARK = 'REASON:'
+
+/**
  * 宿主激活轮次表：childId → 该孩子当前/最近一次 `subagent/start.runId`。
  * runId 在宿主里是**每次激活（含冷恢复）唯一**的 UUID（dsh-subagent/lib/index.js
  * `runInfo` 注释：shared by one residency epoch's start/end pair）。只放内存、
@@ -149,6 +167,32 @@ const MAX_ROUND_IDS = 1024
 const ANSWERED_WITHOUT_DISPATCH_MESSAGE =
   'Do not mark a task answered when no worker was ever dispatched for it. Either dispatch a worker for it, or drop it — claiming work that was never handed out is how "I sent it" becomes false.'
 
+/** 咨询项依据文案（英文，面向大脑；逐字不改）。机器只验两段形状，不判真假。 */
+const CONSULTATION_BASIS_REQUIRED_MESSAGE =
+  'A consultation item needs an inspectable note before it can be answered: include both `BASIS:` (user-given conditions, conversation facts or explicit derivation) and `REASON:` (the trade-off), each non-empty and not identical filler. A bare conclusion is not a basis. (consultation-basis-required)'
+
+/**
+ * 解析咨询项 note 的 `BASIS:` / `REASON:` 两段。
+ * 纯形状校验：两段标记各出现一次、各自去空白后非空、且两段文本不相同（挡重复填充 / 纯结论复读）。
+ * 不设路径 / URL / 命令 / 长度门槛，也不声称能判语义真假。
+ * @returns {{ ok: true } | { ok: false, message: string }}
+ */
+function parseConsultationNote(note) {
+  if (typeof note !== 'string') return { ok: false }
+  const lines = note.split(/\r?\n/)
+  const basisAt = lines.findIndex((l) => l.trimStart().startsWith(CONSULTATION_BASIS_MARK))
+  const reasonAt = lines.findIndex((l) => l.trimStart().startsWith(CONSULTATION_REASON_MARK))
+  // 两个标记各恰好一次、且 BASIS 在 REASON 之前（自然阅读序）；缺任一 / 重复 / 反序都拒。
+  if (basisAt < 0 || reasonAt < 0 || basisAt >= reasonAt) return { ok: false }
+  if (lines.filter((l) => l.trimStart().startsWith(CONSULTATION_BASIS_MARK)).length !== 1 ||
+      lines.filter((l) => l.trimStart().startsWith(CONSULTATION_REASON_MARK)).length !== 1) return { ok: false }
+  const basis = (lines[basisAt].slice(CONSULTATION_BASIS_MARK.length) + ' ' + lines.slice(basisAt + 1, reasonAt).join(' ')).trim()
+  const reason = (lines[reasonAt].slice(CONSULTATION_REASON_MARK.length) + ' ' + lines.slice(reasonAt + 1).join(' ')).trim()
+  if (basis === '' || reason === '') return { ok: false }
+  if (basis === reason) return { ok: false }   // 重复填充 / 复读同一句，不算给了依据+理由
+  return { ok: true }
+}
+
 /**
  * 工具输出契约。
  *
@@ -175,6 +219,7 @@ const OUTPUT_SCHEMA = {
           text: { type: 'string' },
           status: { type: 'string' },
           note: { type: 'string' },
+          consultation: { type: 'boolean', description: 'True when the item was created as a pure consultation (no worker needed to answer).' },
           workers: {
             type: 'array',
             description: 'Every worker dispatched for this question, in dispatch order (one childSessionId per entry).',
@@ -1185,7 +1230,11 @@ export function validateNewItems(raw) {
     }
     if (seen.has(id)) return { ok: false, reason: 'items-invalid', message: `items[${i}].id repeats "${id}" inside this call.` }
     seen.add(id)
-    items.push({ id, text })
+    // 2026-12-18: `consultation` 只能在建项时显式给 true；非布尔值一律拒，避免 silent 归类。
+    if (entry.consultation !== undefined && typeof entry.consultation !== 'boolean') {
+      return { ok: false, reason: 'items-invalid', message: `items[${i}].consultation must be a boolean.` }
+    }
+    items.push(entry.consultation === true ? { id, text, consultation: true } : { id, text })
   }
   return { ok: true, items }
 }
@@ -1263,21 +1312,41 @@ export function validateUpdates(raw) {
  * @param incoming - 已校验的新项数组。
  * @returns `{ items, kept, added, updated }`。
  */
-export function mergeItems(existing, incoming) {
+export function mergeItems(existing, incoming, options = {}) {
   const items = existing.map((item) => ({ ...item }))
   const index = new Map(items.map((item, at) => [item.id, at]))
   const added = []
   const updated = []
+  const reclassifications = []
   for (const entry of incoming) {
     const at = index.get(entry.id)
     if (at === undefined) {
-      items.push({ id: entry.id, text: entry.text, status: 'open', updatedAt: Date.now() })
+      items.push({
+        id: entry.id,
+        text: entry.text,
+        status: 'open',
+        ...entry.consultation === true ? { consultation: true } : {},
+        updatedAt: Date.now(),
+      })
       index.set(entry.id, items.length - 1)
       added.push(entry.id)
     } else {
-      items[at] = { ...items[at], text: entry.text, updatedAt: Date.now() }
+      // 2026-12-18: consultation 是首建分类，同名覆盖不许改 —— 堵住
+      // 「普通项改成 consultation 免派工 answered」或反向绕过。
+      const before = items[at].consultation === true
+      const after = entry.consultation === true
+      if (before !== after) reclassifications.push(entry.id)
+      items[at] = {
+        ...items[at],
+        text: entry.text,
+        ...before ? { consultation: true } : {},
+        updatedAt: Date.now(),
+      }
       updated.push(entry.id)
     }
+  }
+  if (reclassifications.length > 0) {
+    return { reclassifications, items: null, kept: [], added: [], updated: [] }
   }
   const incomingIds = new Set(incoming.map((entry) => entry.id))
   const kept = existing.filter((item) => !incomingIds.has(item.id)).map((item) => item.id)
@@ -1339,6 +1408,7 @@ function toOutputItems(items) {
     text: String(item?.text ?? ''),
     status: String(item?.status ?? 'open'),
     ...typeof item?.note === 'string' && item.note !== '' ? { note: item.note } : {},
+    ...item?.consultation === true ? { consultation: true } : {},
     ...Array.isArray(item?.workers) && item.workers.length > 0
       ? {
         workers: item.workers.map((worker) => ({
@@ -1402,7 +1472,8 @@ const UPDATE_TOOL_DESCRIPTION =
   '`answered` is refused with `question-workers-pending` while any worker registered on that entry is still running; ' +
   'the refusal names each worker and how long it has run. Workers that failed, returned an empty report, or passed ' +
   'their deadline are already settled (timeout only downgrades) and do not block `answered`. ' +
-  'A never-dispatched `open` entry cannot jump to `answered` (`answered-without-dispatch`): dispatch a worker for it or drop it.'
+  'A never-dispatched `open` entry cannot jump to `answered` (`answered-without-dispatch`): dispatch a worker for it or drop it. ' +
+  'Exception: an item created with `consultation: true` (pure discussion / option evaluation) may be marked `answered` without a worker, but only with a `note` holding two explicitly marked parts: `BASIS:` (user-given conditions, conversation facts or explicit derivation) and `REASON:` (the trade-off). Each part must be non-empty and the two must differ; a bare conclusion or repeated filler is refused (consultation-basis-required). No path/URL/command/length is required and semantic truth is not judged. A running worker still blocks `answered` first. The classification is fixed at creation and cannot be changed by overwriting the item.'
 
 /**
  * 注册两个清单工具。
@@ -1430,6 +1501,10 @@ export function registerTaskListTools(ctx, warn = () => {}) {
               properties: {
                 id: { type: 'string', description: 'Stable short id, e.g. `q1`. Reuse an existing id to overwrite it.' },
                 text: { type: 'string', description: 'The question in one line.' },
+                consultation: {
+                  type: 'boolean',
+                  description: 'Set true ONLY for a pure discussion / option-evaluation item that needs no investigation or operation: it can be answered from the user-given conditions and explicit reasoning alone. Fixed at creation; any later overwrite cannot change it. Actual investigation or operations must be a separate normal item with a dispatched worker. Default false.',
+                },
               },
               required: ['id', 'text'],
             },
@@ -1531,7 +1606,13 @@ export function applyNewItems(sessionId, items, turn, options = {}) {
     return refuse('no-session', 'This tool needs a calling Agent (exec.agent was undefined), so no list can be stored.')
   }
   const existing = taskListOf(sessionId)?.items ?? []
-  const merged = mergeItems(existing, items)
+  const merged = mergeItems(existing, items, options)
+  if (merged.reclassifications && merged.reclassifications.length > 0) {
+    return refuse(
+      CONSULTATION_IMMUTABLE,
+      `Cannot change the consultation classification of existing item(s) ${merged.reclassifications.join(', ')} by overwriting them: consultation is fixed at creation. Create a new item instead. (${CONSULTATION_IMMUTABLE})`,
+    )
+  }
   const bucket = ensureBucket(sessionId, turn)
   bucket.items = merged.items
   // 首次出现回合：`open` 超时判据的起点（老状态缺这个字段时，`staleOpenLine` 会补记）。
@@ -1856,6 +1937,16 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
     if (entry?.status === 'answered') {
       const target = existing.items.find((candidate) => candidate?.id === entry.id)
       if (target !== undefined && target.status === 'open' && !itemHasWorker(target)) {
+        // 2026-12-18 咨询项：首建即 consultation，且无 worker，允许凭非空 note 直接结项。
+        // 机器只查 note 非空（去空白），不判依据真假 —— 语义真假由人评审。
+        if (target.consultation === true) {
+          // 必须分出「依据」与「理由」两段（BASIS:/REASON:），各非空且不同；
+          // 不设路径/URL/命令/长度门槛，也不声称能判语义真假 —— 只做形状校验。
+          if (parseConsultationNote(entry?.note).ok !== true) {
+            return refuse(CONSULTATION_BASIS_REQUIRED, CONSULTATION_BASIS_REQUIRED_MESSAGE)
+          }
+          continue
+        }
         return refuse(ANSWERED_WITHOUT_DISPATCH, ANSWERED_WITHOUT_DISPATCH_MESSAGE)
       }
     }
@@ -1889,8 +1980,7 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
         `Cannot mark ${blocked.map((entry) => entry.id).join(', ')} answered yet: ${detail}. ` +
           'Wait until every worker on it settles (reported / failed / empty-report / timeout) before answering ' +
           '(question-workers-pending). ' +
-          'This investigation has NOT come back. Do not answer, do not conclude, do not guess, and do not present a partial conclusion; ' +
-          'wait until every worker on it settles (reported / failed / empty-report / timeout), and if you are not certain, do not answer.',
+          'This investigation has NOT come back. Do not answer, do not conclude, do not guess, and do not present a partial conclusion; if you are not certain, do not answer.',
         { items: toOutputItems(existing.items) },
       )
     }

@@ -121,7 +121,7 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-17 对齐）：package.json 的 files[] 共 24 项，**全部**在这张表里；
+    # 覆盖口径（2026-12-18 对齐）：package.json 的 files[] 共 25 项，**全部**在这张表里；
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
@@ -129,24 +129,26 @@ $expected = [ordered]@{
     'blackpig-subagent-model.mjs' = 24821  # 2026-12-17 实测（provider/model opaque value ids allow slashes; effort cleared on model switch）
     'client.js'           = 42523  # 2026-12-17 实测（failed save restores previous selection + includes RPC reason + closes foreign popovers before open）
     'guard-v10.mjs'       =  231725  # 2026-12-18 实测（RC4 setRoot 退出清理本 agent 根选择记录 + 切回黑猪补装过滤 root；字节以本表为准）
-    'blackpig-roster.mjs' =   227207  # 2026-12-17 实测（item3/4/5/6 + 轮次 key）；字节以本表为准
+    'blackpig-roster.mjs' =   236834  # 2026-12-18 实测（LF 入库口径；q15 去重 + q16 无参引导两句 + q19 question/prompt/query 去重 + near 空值等价无参修正 + nextAction 嵌套例）；字节以本表为准
+    'tool-first-match.mjs' =    8156  # 2026-12-18 实测（LF 入库口径；match-required nextAction 改用 {tools:{indices:[...]},task:"<slug>"}）；字节以本表为准
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 42618  # 2026-12-17 实测（markReported/markCtxAtStart 按真实轮次；无 roundId 多候选拒写）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  26590  # 2026-12-16 实测（待齐提醒去重忽略 running 易变耗时）
-    'blackpig-task-list.mjs' =  97973  # 2026-12-17 实测（agent-17：REPORT_WAITING_NEXT、approval-unknown；字节以本表为准）
+    'blackpig-task-list.mjs' = 104528  # 2026-12-18 q19 实测（咨询说明只在参数；question-workers-pending 拒绝句去重保留强提醒；字节以本表为准）
     'blackpig-coverage-gate.mjs' = 16281  # 2026-12-15 实测（rc.2 无 tools.resolve ⇒ visible/names/getAll 三路探测；字节以本表为准）
     'blackpig-msg-ack.mjs' =  34303  # 2026-12-16 实测（timeout 后可被真实 claimed/discarded 确认）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
-    'blackpig-file-guard.mjs' =   206274  # 2026-12-17 实测（R3 多票歧义拒绝 + drop 补救 + readOnly 不抢可写票 + R2 下游失败释放；字节以本表为准）
+    'blackpig-file-guard.mjs' =   215747  # 2026-12-18 q20 实测（只读 shell 命令先豁免/影子记录 + 受控工人 pwsh 描述/开场提示 + 缩短 scope-required + readOnly 冻结结果提示回落 + 下游异常 await 释放；查看器白名单接线已撤销；SCOPE_EXEMPT 39→45，写锁/审批/既有声明不变；字节以本表为准）
+    'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   =   144485  # 2026-12-17 实测（R1 read-error + subagent/end.runId 传轮次）；字节以本表为准
-    'subtalk.mjs'         =  67217  # 2026-12-17 实测（accepted send 调 rearm + missions round）
+    'subtalk.mjs'         =  66996  # 2026-12-18 q19 实测（send 说明删 brief 契约重复句，OUT 证据形式保留；字节以本表为准）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
     'compat.mjs'          = 75457   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
-    'package.json'        =  1403  # 2026-12-17 实测：version 1.2.0，根导出供 client 行发现（1,403 B）；无 BOM
-    'README.md'           =  100417  # 2026-12-16 实测（skipSizeCheck）
-    'CHANGELOG.md'        = 104476  # 2026-12-16 实测（send-rearm 条；skipSizeCheck）
+    'package.json'        =  1464  # 2026-12-18 实测（LF 入库口径）：version 1.2.0，files[] 新增 blackpig-read-command.mjs；无 BOM
+    'README.md'           =  124217  # 2026-12-18 实测（只读 shell 免票与保守边界节；skipSizeCheck）
+    'CHANGELOG.md'        = 139399  # 2026-12-18 实测（只读 shell 免票条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28528  # 记录值（2026-12-09 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -728,6 +730,18 @@ $personaNeedles = @(
     'based on your findings, fix it'
     'spend it sparingly'
     'Ask for the answer, not the file'
+    # 2026-12-18 q14 prompt compression: lock the compressed selection/permission semantics.
+    'skills:{indices:[...]}'
+    'Pure discussion: no index, no match.'
+    'reuse while valid; re-query if lost or stale'
+    'For EVERY dispatch, including reuse'
+    'just before dispatch'
+    'SAME match, and `matchFingerprint`'
+    'Only this session''s latest match is valid'
+    'Money and confusion go to the user.'
+    'paid retry needs a second confirmation'
+    'only if the user explicitly asked for it'
+    'never fabricate or predict its result'
 )
 $personaBanned = @(
     'roster, not a liveness probe'
@@ -1004,9 +1018,100 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         )) {
             if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 blackpig_query 面 $needle") }
         }
-        # near 必填的拒错原文（逐字，改动 11 写死）
-        if (-not $rosterText.Contains('near is required: pass the absolute path this job will touch, or near:"*" for the full roster')) {
-            [void]$worklogProblems.Add('blackpig_query 缺 near 必填的拒错原文')
+        # near 拒错原文（q19 兼容修正：空 near 等价无参；仅非空相对路径/非字符串拒）
+        if (-not $rosterText.Contains('near must be an absolute path or "*"; omit near (or pass an empty string) for the global tool/skill index.')) {
+            [void]$worklogProblems.Add('blackpig_query 缺 near 修正后的拒错原文')
+        }
+        # 2026-12-18 工具优先匹配 + grant 闸：常量 / 回执 / 只回 schema 字段的修复都要在。
+        foreach ($needle in @(
+            "TOOL_FIRST_GRANTS_KEY = Symbol.for('dsh-blackpig-mode:tool-first-grants:v1')",
+            "import { createGrant, matchModes, rosterFingerprint, verifyGrant } from './tool-first-match.mjs'",
+            'if (args?.match !== undefined && args.match !== null && typeof args.match === ''object'')',
+            'const basic = verifyGrant(grant, {',
+            'match-preset-not-minimal',
+            '`no arguments` → global tool/skill index; before first dispatch or if lost/stale.',
+            '`match: {tools:{indices|names},skills?:{indices|names},task}`',
+            '`near: <absolute path>`',
+            '`near: *`',
+            '`detail: <id>`',
+            '`search: <keyword>`',
+            'Precedence: match → detail → search → near → tool index',
+            '`reusable-worker-exists`',
+            '`[truncated: ...]`',
+            '`capture: true`',
+            'matchFingerprint',
+            'reuseId',
+            "const nearBlank = nearRaw === undefined || nearRaw === null || (typeof nearRaw === 'string' && nearRaw.trim() === '')",
+            # 2026-12-18 q16: no-arg guidance replaced by the two approved sentences.
+            'Select the required tool and skill indices, then call `match` for the smallest available mode.',
+            'Only the latest match in this session is valid.',
+            'To dispatch: use one mode-xxxxxxxx as preset, the SAME match (including task), and matchFingerprint:',
+            'The grant is bound to this session + task + roster version; expires in 15 minutes or on restart; re-match if any changes.',
+            'bidirectional prefix matching: a file path also matches workers',
+            'Optional: omit it (or pass an empty string) for the global tool/skill index; a non-empty relative path or a non-string value is refused.',
+            'grandchildren need the full childSessionId',
+            'at most 10 hits',
+            'fully-covering mode and a matchFingerprint; picks no mode and dispatches nothing.',
+            'The task slug this match is for; required; binds the dispatch grant to that task.',
+            'The exact {tools,skills?,task} match from the blackpig_query({match}) receipt; required for EVERY dispatch, including first and reuseId; binds the grant to this task.',
+            'stale/expired/restart values are refused, never silently re-matched.',
+            'return { ...result, message: formatMatchReceipt(result, sessionId) }' # 这条应已被移除：下面做反断言
+        )) {
+            if ($needle -eq 'return { ...result, message: formatMatchReceipt(result, sessionId) }') {
+                if ($rosterText.Contains($needle)) { [void]$worklogProblems.Add('blackpig-roster.mjs 仍把 matchModes 结果原样摊进工具返回值（INVALID_TOOL_OUTPUT 回退）') }
+            } elseif (-not $rosterText.Contains($needle)) {
+                [void]$worklogProblems.Add("blackpig-roster.mjs 缺工具优先匹配断言 $needle")
+            }
+        }
+        # 2026-12-18 q15: old array example / old long receipts and param prose must stay gone.
+        foreach ($legacy in @(
+            'blackpig_query({match:{tools:[<indices>],skills?:[<s-indices>]}})',
+            'To dispatch: pass one of those mode-xxxxxxxx as preset, repeat this exact match object (including task), and include matchFingerprint:',
+            'The grant is bound to this session + task + roster version; it expires after 15 minutes or a restart. Re-match if any of them changes.',
+            'Several modes tie - pick any one returned; do not add your own preference.',
+            'bidirectional prefix matching means a file path also matches workers',
+            'Only for a DIRECT child, an id8 or unambiguous prefix also resolves; grandchildren require',
+            'A keyword to full-text search in your own conversation history',
+            'Tool-first mode matching. Pass the numbered tools (and optionally skills) this job needs.',
+            'The task slug this match is for; required so the dispatch grant is bound to that task.',
+            'The exact {tools,skills?,task} match object from the preceding blackpig_query({match}) receipt.',
+            'The matchFingerprint from that receipt. Binds this dispatch to the roster version, session and task;'
+            'Pick mode by TOOLS, not by name or count: pick needed numbered tools/skills, then call',
+            '`blackpig_query({match:{tools:{indices:[...]},skills:{indices:[...]},task:"<slug>"}})` (task required).',
+            'Returns EVERY minimal mode (`mode-xxxxxxxx`); ties: pick any; if none, adjust/split or ask the user.',
+            'Only this session\''s latest match is valid; a dispatch needs its `matchFingerprint`.',
+            'Worker reports a missing tool: add its index and re-match — never improvise.'
+        )) {
+            if ($rosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含 q15 已删旧串: $legacy") }
+        }
+        # 2026-12-18 q19: dedupe question/prompt/query, canonical nextAction; old short array examples gone.
+        foreach ($needle in @(
+            '`match: {tools:{indices|names},skills?:{indices|names},task}` → minimal modes covering tools/skills + `matchFingerprint`.',
+            'If a worker reports lacking a tool it needs, require it to name that EXACT tool in RESULT.',
+            'call blackpig_query({match:{tools:{indices:[...]},task:"<slug>"}}) first, then dispatch with matchFingerprint'
+        )) {
+            if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 q19 断言 $needle") }
+        }
+        foreach ($legacy in @(
+            'picks no mode, dispatches none; every dispatch, first or reuseId, needs a fresh match per task.',
+            'then re-run blackpig_query({match}) with that tool added and dispatch again with a fresh match',
+            'Already settled workers (reported / failed / empty-report / timeout) never block `answered`.',
+            'call blackpig_query({match:{tools:[...],task:"<slug>"}}) first, then dispatch with matchFingerprint'
+        )) {
+            if ($rosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含 q19 已删旧串: $legacy") }
+        }
+        foreach ($legacy in @('near is required: pass the absolute path this job will touch', 'Required unless you pass `detail` or `search`.')) {
+            if ($rosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含 q19 near 旧串: $legacy") }
+        }
+        $tfmPath = Join-Path $pkgDir 'tool-first-match.mjs'
+        if (Test-Path -LiteralPath $tfmPath -PathType Leaf) {
+            $tfmText = Get-Content -LiteralPath $tfmPath -Raw -Encoding UTF8
+            if (-not $tfmText.Contains('call blackpig_query({match:{tools:{indices:[...]},task:"<slug>"}}) first, then dispatch with matchFingerprint')) {
+                [void]$worklogProblems.Add('tool-first-match.mjs 的 match-required nextAction 不是嵌套 match + task 例')
+            }
+            foreach ($legacy in @('call blackpig_query({match:{tools:[...]}}) first', 'call blackpig_query({match:{tools:[...],task:"<slug>"}}) first')) {
+                if ($tfmText.Contains($legacy)) { [void]$worklogProblems.Add("tool-first-match.mjs 仍含旧数组 nextAction: $legacy") }
+            }
         }
     }
     # 注：本文件的 `$guardPath` 指的是 blackpig-file-guard.mjs，所以这里另取一个局部变量。
@@ -1257,6 +1362,12 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($needle in $messageBriefNeedles) {
             if (-not $subtalkText.Contains($needle)) { [void]$worklogProblems.Add("blackpig_send_to_subagent 的 message 参数缺 brief 契约说明段 $needle") }
         }
+        foreach ($legacy in @('The message must carry `TASK:` / `INPUT:` / `OUT:` labels', 'one missing any of them is refused with `brief-not-structured` and nothing is sent.')) {
+            if ($subtalkText.Contains($legacy)) { [void]$worklogProblems.Add("subtalk.mjs 仍含 q19 已删重复句: $legacy") }
+        }
+        foreach ($needle in @('OUT must name the evidence form: path:line, byte counts, or exact counts.', 'Prefer the notes file from an earlier inventory worker over re-reading source.')) {
+            if (-not $subtalkText.Contains($needle)) { [void]$worklogProblems.Add("subtalk.mjs 缺 q19 保留句 $needle") }
+        }
         if ($subtalkText.Contains($inputNeedle)) { [void]$worklogProblems.Add('blackpig_send_to_subagent 的 message 参数仍写着路径口径（应改写为 brief 正文口径）') }
     }
 
@@ -1329,6 +1440,73 @@ process.exit(failures === 0 ? 0 : 1)
             # 写类工具进豁免表 = 永久放行一类写入，必须一个都没有
             foreach ($name in @("'write'", "'edit'", "'apply_patch'", "'pwsh'", "'bash'", "'remote_download_file'", "'remote_upload_file'", "'remote_create_worktree'")) {
                 if ($exemptBody.Contains($name)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 把写类工具 $name 放进了 SCOPE_EXEMPT") }
+            }
+        }
+        # ── 2026-12-18 q20：只读 shell 命令免票 / 影子记录（保守口径）──
+        # 只免手动 scope 票；工具级只加 6 个已核只读工具，pwsh/cmd 不进豁免表；
+        # 写锁 / 审批 / 既有声明全部不变。判定在 takeScopeDeclaration 之前，
+        # 安全只读命令不消耗票、不占目录锁；其余只记影子并继续走原票闸。
+        foreach ($name in @("'cordis_inspect'", "'list_subagent_models'", "'schedule_list'", "'schedule_view'", "'video_help'", "'video_danmaku'")) {
+            if (-not $exemptBody.Contains($name)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 的 SCOPE_EXEMPT 缺 q20 只读工具 $name") }
+        }
+        foreach ($name in @("'video_probe'", "'video_locate'")) {
+            if ($exemptBody.Contains($name)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 把未确认只读的 $name 放进了 SCOPE_EXEMPT") }
+        }
+        foreach ($needle in @(
+            "import { classifyReadShellCommand, READ_COMMAND_TOOL_NAMES } from './blackpig-read-command.mjs'",
+            "if (READ_COMMAND_TOOL_NAMES.has(tool)) {",
+            "verdict = classifyReadShellCommand({",
+            "if (verdict.kind === 'exempt') {",
+            "stats.readCommandExempt += 1",
+            "if (verdict.kind === 'shadow') noteReadCommandShadow(stats, verdict, tool, warn)",
+            "function noteReadCommandShadow(",
+            "readCommandShadowReasons: []",
+            # 2026-12-18 q20 追加（用户批准）：受控工人提示只在黑猪树且工具面含 blackpig_scope 时生效；
+            # 缩短后的 scope-required 报错必须保留命令占位、参数事实、只读/写入例与“不要原样重试”。
+            'const SHELL_DESC_PREFIX = ''Before the first non-exempt shell command in this turn, call blackpig_scope first: readOnly:true for reads, paths or dirs for writes; re-declare on a new turn. ''',
+            'const SHELL_OPENING_HINT = ''Shell check: before using pwsh, call blackpig_scope first - see the pwsh tool description.''',
+            'if (isBlackpigTree(ctx, { agent }) !== true) return false',
+            'const shadow = { ...original, description: SHELL_DESC_PREFIX + original.description }',
+            'agentTools.register(shadow)',
+            'name: SHELL_OPENING_CONTEXT_NAME',
+            'kind: ''accept'', content: [...base, { type: ''text'', text: line }]',
+            'no ${SCOPE_TOOL_NAME} declaration. Declare first: ',
+            'Do not retry this call unchanged - declare first.',
+            'return await next()'
+        )) {
+            if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 q20 读命令接线 $needle") }
+        }
+        if ($guardText.Contains('this call has no scope declaration')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍含 q20 已缩短的旧 scope-required 长句')
+        }
+        if ($guardText.Contains('DSH_BLACKPIG_TRUSTED_VIEWERS') -or $guardText.Contains('trustedViewers') -or $guardText.Contains('parseTrustedViewers')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍含已撤销的查看器白名单/环境变量接线')
+        }
+        $readExemptAt = $guardText.IndexOf("if (READ_COMMAND_TOOL_NAMES.has(tool)) {")
+        $takeTicketAt = $guardText.IndexOf("let decl = takeScopeDeclaration(ctx, bag, self")
+        if ($readExemptAt -lt 0 -or $takeTicketAt -lt 0 -or $readExemptAt -ge $takeTicketAt) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的只读命令免票判定不在 takeScopeDeclaration 之前（会消耗声明票/占锁）')
+        }
+        $readCmdPath = Join-Path $pkgDir 'blackpig-read-command.mjs'
+        if (-not (Test-Path -LiteralPath $readCmdPath -PathType Leaf)) {
+            [void]$worklogProblems.Add('缺 blackpig-read-command.mjs（只读 shell 分类器）')
+        } else {
+            $readCmdText = Get-Content -LiteralPath $readCmdPath -Raw -Encoding UTF8
+            foreach ($needle in @(
+                'export function classifyReadShellCommand(',
+                'export const READ_COMMAND_TOOL_NAMES = new Set([',
+                "win32: new Set(['pwsh', 'cmd'])",
+                "return result('shadow', shell, platform, false, 'platform-unverified', true)",
+                "'cmd-external-not-exempt'",
+                "'launch-not-exempt'"
+            )) {
+                if (-not $readCmdText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-read-command.mjs 缺 $needle") }
+            }
+            foreach ($banned in @('parseTrustedViewers', 'trusted-viewer-verified-file', 'open-verified-local-directory', 'nested-cmd-read-only', 'verifyDirectory(', 'verifyRegularFile(', "from 'node:fs'")) {
+                if ($readCmdText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-read-command.mjs 仍含已撤销的只读边界例外 $banned") }
+            }
+            if ($readCmdText.Contains('child_process') -or $readCmdText.Contains('execSync') -or $readCmdText.Contains('spawnSync')) {
+                [void]$worklogProblems.Add('blackpig-read-command.mjs 不该执行命令（只做静态解析）')
             }
         }
         if (-not $guardText.Contains('function relateDir(')) {
@@ -1426,9 +1604,28 @@ process.exit(failures === 0 ? 0 : 1)
             'idleWakeSignature(sessionId, items)',
             'This reminder is sent once for this unchanged state.',
             "deferred-needs-note",
-            'const detail = options?.detail === true'
+            'const detail = options?.detail === true',
+            # 2026-12-18 咨询自主结项：首建分类、BASIS/REASON 两段依据、重分类拒绝三者缺一不可。
+            "CONSULTATION_IMMUTABLE = 'consultation-immutable'",
+            "CONSULTATION_BASIS_REQUIRED = 'consultation-basis-required'",
+            "CONSULTATION_BASIS_MARK = 'BASIS:'",
+            "CONSULTATION_REASON_MARK = 'REASON:'",
+            'function parseConsultationNote(',
+            'if (basis === reason) return { ok: false }',
+            'parseConsultationNote(entry?.note).ok !== true',
+            'target.consultation === true',
+            'if (before !== after) reclassifications.push(entry.id)',
+            'consultation-basis-required)',
+            'Set true ONLY for a pure discussion',
+            'This investigation has NOT come back. Do not answer, do not conclude, do not guess, and do not present a partial conclusion; if you are not certain, do not answer.'
         )) {
             if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺 $needle") }
+        }
+        foreach ($legacy in @(
+            'Set `consultation: true` ONLY for a pure discussion',
+            'wait until every worker on it settles (reported / failed / empty-report / timeout), and if you are not certain, do not answer.'
+        )) {
+            if ($taskListText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 仍含 q19 已删重复句: $legacy") }
         }
         foreach ($needle in @(
             'roundIdOfChild(childSessionId)',
@@ -1607,6 +1804,9 @@ process.exit(failures === 0 ? 0 : 1)
             if ($filesList -notcontains 'client.js') {
                 [void]$worklogProblems.Add('包 package.json 的 files[] 缺 client.js')
             }
+            if ($filesList -notcontains 'blackpig-read-command.mjs') {
+                [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-read-command.mjs')
+            }
         } catch {
             # 包 package.json 解析失败已由 1/5 的字节表覆盖，这里不重复计
         }
@@ -1642,7 +1842,7 @@ process.exit(failures === 0 ? 0 : 1)
         Report 'FAIL' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' ($worklogProblems -join '; ')
         [void]$script:verdicts.Add('记账员/契约/瀑布/统一清理/任务台账断言未过')
     } else {
-        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树级 shell 锁整段已删除（断言随代码一并删除）+ [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加'
+        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树级 shell 锁整段已删除（断言随代码一并删除）+ [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加；q20 只读 shell 命令免票/影子（SCOPE_EXEMPT 六工具入表、pwsh/cmd 仍不豁免、判定在取票前、写锁/审批不变、分类器不执行命令）断言已加'
     }
 }
 

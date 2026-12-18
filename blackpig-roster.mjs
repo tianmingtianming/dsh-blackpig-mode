@@ -69,7 +69,26 @@ import {
   roundIdOfChild,
   registerQuestionWorker,
 } from './blackpig-task-list.mjs'
+// 工具优先匹配（提案，2026-12-18）：纯函数模块，无 ctx/fs/host 依赖。
+import { createGrant, matchModes, rosterFingerprint, verifyGrant } from './tool-first-match.mjs'
 
+/**
+ * 工具优先派活的 grant 表：进程内、按会话 id 索引。
+ * - 首次派活也必须先 `blackpig_query({match})` 拿到 grant，无 grant 一律拒（含 reuseId 路径）。
+ * - grant 绑定 session + task + 所需编号 + 名册指纹 + 启动 bootId；过期 / 重启 / 变更都要重新匹配。
+ * - 用 Symbol.for 是因为同一进程 preset scope 可能 apply 多次（HMR）；不进磁盘。
+ */
+const TOOL_FIRST_GRANTS_KEY = Symbol.for('dsh-blackpig-mode:tool-first-grants:v1')
+const TOOL_FIRST_BOOT_ID = createHash('sha256').update(String(process.pid) + ':' + String(Date.now()), 'utf8').digest('hex').slice(0, 12)
+function toolFirstGrantsState() {
+  const bag = globalThis
+  let state = bag[TOOL_FIRST_GRANTS_KEY]
+  if (!state || typeof state !== 'object' || !(state.grants instanceof Map)) {
+    state = { grants: new Map() }
+    bag[TOOL_FIRST_GRANTS_KEY] = state
+  }
+  return state
+}
 
 /**
  * 改动 9：预设短码 —— `sha256(String(presetId))` 的前 8 位小写十六进制。
@@ -1132,12 +1151,9 @@ function renderRows(rows) {
 
   const lines = [
     'Tool roster (A numbering: first-seen order across presets; if the work needs a mode that is not in the roster, ask the user which mode to use instead of guessing an id)',
-    // 选人提示（2026-12-13 用户要求）：放在标题下一行、紧跟一个空行，三行定宽文本。
-    // ⚠️ 不给任何 mode 行加名字或用途标记 —— 用户明确否决过。
-    'How to pick a mode: decide what tools this job NEEDS first, then find the',
-    'mode whose range covers them. Do NOT pick the mode with the most tools —',
-    'a wider surface is not a better fit, and a general-purpose worker does not',
-    'know this project\'s rules. If no mode covers the need, say so instead of guessing.',
+    // 工具优先（用户要求）：初始名册只列全局工具编号 + 必要功能说明 + 可选技能索引，
+    // 绝不出现任何模式行。选模式由 blackpig_query({match}) 依据所需编号程序化完成。
+    'Select the required tool and skill indices, then call `match` for the smallest available mode. Only the latest match in this session is valid.',
     '',
     `Global tool index (${numbering.size} tools):`,
     renderNumberedTable(numbering),
@@ -1159,42 +1175,9 @@ function renderRows(rows) {
     lines.push('')
   }
 
-  for (const row of rows) {
-    const tools = Array.isArray(row?.tools) ? row.tools : []
-    const nums = tools.map((tool) => numbering.get(String(tool))).filter((n) => typeof n === 'number')
-    if (row.unknown === true || row.live !== true) {
-      // 改动 9：名册对外只显示短码；row.id 仍是真实 id，只用于内部编号/查找。
-      lines.push(`- mode-${shortCodeOf(row.id)}: — [unknown]`)
-      continue
-    }
-    const skillNums = row.live === true && Array.isArray(row.skills)
-      ? row.skills.map((name) => skillNumber.get(String(name))).filter((n) => typeof n === 'number')
-      : []
-    const skillPart = skillNums.length > 0 ? ` | ${compressSkillRuns(skillNums)}` : ''
-    const regPart = row.source === 'registered' ? ' ~reg' : ''
-    // ⚠️ 2026-11-25 修（BUG2，1.1.0 原地覆盖）：执行器模式（ptc）**只出一行**。
-    // 原来先无条件 push 一条 `- ptc: [058] | s[…]`（本行），下面又 push 一条
-    // `- ptc: [058] — 说明…`，同一个模式出现两次（用户实测：`list:true` 里 ptc 有两行）。
-    // 现在执行器分支接管这一行：编号 + 技能 + 说明写在同一行，说明的续行仍缩进两格。
-    if (row.source === 'executor') {
-      const n = numbering.get(PTC_TOOL)
-      if (typeof n === 'number') {
-        // 改动 9：执行器模式行同样只暴露短码。
-        lines.push(`- mode-${shortCodeOf(row.id)}: [${num3(n)}]${skillPart} — ${PTC_EXPLANATION[0]}`)
-        for (const extra of PTC_EXPLANATION.slice(1)) lines.push(`  ${extra}`)
-      } else {
-        // 改动 9：执行器兜底行同样只暴露短码。
-        lines.push(`- mode-${shortCodeOf(row.id)}: ${compressRuns(nums)}${skillPart}${regPart}`)
-      }
-      continue
-    }
-    // 改动 9：普通模式行只暴露短码；编号分配逻辑一个字不动。
-    //
-    // 2026-12-13：`mode-342f6ca1: — [unknown]` 修在 collectLive 里（空注册面不再冒充
-    // 「零工具」、三级取数全空才判 live:false），这一行渲染逻辑**保持原样**，
-    // 以免其余 12 个模式的格式跟着变。
-    lines.push(`- mode-${shortCodeOf(row.id)}: ${compressRuns(nums)}${skillPart}${regPart}`)
-  }
+  // 工具优先（用户要求）：**不输出任何 mode 行**。模式由 blackpig_query({match})
+  // 依据结构化快照程序化选择；展示文本只给全局编号表 + 技能索引 + 工具注记。
+  // 编号分配逻辑（A 规则）保持原样，仅渲染面不再逐行暴露模式短码/区间。
 
   return { text: lines.join('\n'), degraded }
 }
@@ -1939,8 +1922,8 @@ function ctxOccupancyForQuery(ctx, childId, record) {
 
 /** `near` 缺参时的拒错原文（逐字，改动 11 写死；别改文案，模型靠它学会怎么给路径）。 */
 export const QUERY_NEAR_REQUIRED_MESSAGE =
-  'near is required: pass the absolute path this job will touch, or near:"*" for the full roster ' +
-  '(use "*" only when you genuinely do not know where to look). Nothing was listed.'
+  'near must be an absolute path or "*"; omit near (or pass an empty string) for the global tool/skill index. ' +
+  'Nothing was listed.'
 
 /** 名单里「上下文占用」的过滤阈值：与复用门槛同一个数（`ctx >= 65%` 不列）。 */
 const QUERY_CTX_MAX_PCT = 65
@@ -2932,6 +2915,72 @@ export function apply(ctx, config) {
     }
   }
 
+  /**
+   * 工具优先：从与 renderRows 同源的 live 行构造**结构化**快照（不解析展示文本）。
+   * - 全局工具编号：rows 顺序 × 每模式 tools 顺序，首现发号（与 renderRows 同规则）。
+   * - 全局技能编号：同上，但技能带真实 modelInvocable 元数据（不可调用 = 不能加载）。
+   * - 每模式 skills 记录 {name, modelInvocable}：worker 的 tool-skill 被 disabled ⇒ hasSkillTool=false。
+   * - 可选模式：非 self、非 broken、非 disabled、工具面可信（live:true）且非空。
+   */
+  const buildMatchSnapshot = async (exec) => {
+    const live = await collectLive(ctx, selfId, { capture: false, parent: exec?.agent ?? null, signal: exec?.signal, cachePath, config })
+    if (live === null) return null
+    const registry = serviceOf('agentPresets')
+    const listed = registry && typeof registry.list === 'function' ? await safeList(registry) : { ok: false, rows: [] }
+    const registryRows = listed.ok ? listed.rows : []
+    const toolNumber = new Map()
+    for (const row of live) {
+      for (const raw of Array.isArray(row?.tools) ? row.tools : []) {
+        const name = String(raw)
+        if (!toolNumber.has(name)) toolNumber.set(name, toolNumber.size + 1)
+      }
+    }
+    const toolIndex = [...toolNumber.entries()].map(([name, index]) => ({ index, name }))
+    const skillNumber = new Map()
+    for (const row of live) {
+      if (row?.live !== true || !Array.isArray(row.skills)) continue
+      for (const raw of row.skills) {
+        const name = typeof raw === 'string' ? raw : String(raw?.name ?? '')
+        if (name === '' || skillNumber.has(name)) continue
+        skillNumber.set(name, skillNumber.size + 1)
+      }
+    }
+    const skillIndex = [...skillNumber.entries()].map(([name, index]) => ({ index, name }))
+    const modes = []
+    for (const row of live) {
+      if (row === null || typeof row !== 'object') continue
+      const short = 'mode-' + shortCodeOf(row.id)
+      const regRow = registryRows.find((r) => r && r.id === row.id)
+      const broken = regRow && typeof regRow.broken === 'string' && regRow.broken !== ''
+      const selectable = row.live === true && row.id !== selfId && !disabledPresets.has(row.id) && !broken
+      const reason = row.id === selfId ? 'self-preset'
+        : disabledPresets.has(row.id) ? 'preset-disabled'
+          : broken ? 'preset-broken'
+            : row.live !== true ? 'unknown-tool-surface' : undefined
+      const skills = (Array.isArray(row.skills) ? row.skills : [])
+        .map((s) => (typeof s === 'string'
+          ? { name: s, modelInvocable: true }
+          : s && typeof s === 'object'
+            ? { name: String(s.name ?? ''), modelInvocable: s.modelInvocable === true }
+            : null))
+        .filter((s) => s && s.name !== '')
+      // 真实 skill 工具可调用性：只用该模式**实测工具面**里有没有 `skill` 这个工具名。
+      // 这是运行时事实（worker 的 tool-skill 被 disabled ⇒ 其工具面无 skill），
+      // 不硬编码任何 preset id / 插件模块名，也不靠 skills.list 的声明。
+      const haveTools = Array.isArray(row.tools) ? row.tools.map(String) : []
+      const hasSkillTool = haveTools.includes('skill')
+      modes.push({
+        short,
+        tools: haveTools,
+        skills,
+        hasSkillTool,
+        selectable,
+        ...(reason ? { reason } : {}),
+      })
+    }
+    return { toolIndex, skillIndex, modes }
+  }
+
   // ── 批次 2（改动 11）：`blackpig_query` 的四个模式都在同一条判定链上 ──────────
   //
   // 这里把「取哪一份名单 / 哪一份报告」的判定集中写一次：工具体（下面的 register）与
@@ -2947,15 +2996,44 @@ export function apply(ctx, config) {
    */
   const queryAnswer = async (args, exec) => {
     const sender = exec?.agent ?? null
+    // ── 工具优先匹配（最高优先级）：{match:{tools:{indices|names},skills?,task}} ──
+    // 只匹配、不派活；成功时把 grant 写入进程内表（绑 session + task + need + 名册指纹 + bootId）。
+    if (args?.match !== undefined && args.match !== null && typeof args.match === 'object') {
+      const snapshot = await buildMatchSnapshot(exec)
+      if (snapshot === null) {
+        return { ok: false, reason: 'live-roster-unavailable', stop: false, message: 'live roster unavailable; cannot match tools to a mode.' }
+      }
+      const result = matchModes(snapshot, args.match)
+      const sessionId = callerSessionIdsOf(sender)[0] ?? ''
+      if (result.ok === true && sessionId !== '') {
+        const task = typeof args.match.task === 'string' ? args.match.task.trim() : ''
+        const grant = createGrant({
+          sessionId, task, need: args.match, fingerprint: result.fingerprint,
+          matched: result.matched.map((m) => m.short), bootId: TOOL_FIRST_BOOT_ID,
+        })
+        if (grant !== null) toolFirstGrantsState().grants.set(sessionId, grant)
+      }
+      // 离线真宿主实测修（2026-12-18）：OUTPUT_SCHEMA 是 additionalProperties:false，
+      // 不能把 matchModes 的 fingerprint/neededTools/neededSkills/minToolCount/matched/tied
+      // 原样摊进返回值（宿主报 INVALID_TOOL_OUTPUT）。这些值全部已由 formatMatchReceipt
+      // 写进 message 正文（大脑照抄即可），这里只回 schema 声明的 ok/message/reason/nextAction。
+      return {
+        ok: result.ok === true,
+        message: formatMatchReceipt(result, sessionId),
+        ...result.ok !== true && typeof result.reason === 'string' ? { reason: result.reason } : {},
+        ...typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {},
+      }
+    }
     const detail = typeof args?.detail === 'string' ? args.detail.trim() : ''
     const search = typeof args?.search === 'string' ? args.search.trim() : ''
     const nearRaw = args?.near
+    const nearBlank = nearRaw === undefined || nearRaw === null || (typeof nearRaw === 'string' && nearRaw.trim() === '')
     const ignored = []
     if (detail !== '') {
       if (search !== '') ignored.push('search')
-      if (nearRaw !== undefined) ignored.push('near')
+      if (!nearBlank) ignored.push('near')
     } else if (search !== '') {
-      if (nearRaw !== undefined) ignored.push('near')
+      if (!nearBlank) ignored.push('near')
     }
     const note = ignored.length === 0 ? '' : `\n(ignored: ${ignored.join(', ')} — precedence is detail → search → near → roster)`
     if (detail !== '') {
@@ -2966,12 +3044,10 @@ export function apply(ctx, config) {
       const out = await queryOwnSessionLog(ctx, sender, search, exec?.callId)
       return { ...out, message: out.message + note }
     }
-    // 判定顺序的最后两档（改动 11 写死）：`near` → 空对象（模式名册）。
-    //   · 已经完全没传 `near`（`undefined`；`null` 也算没传）⇒ 这就是「空对象」那一档，
-    //     回**模式名册**，与 `blackpig_subagent_preset({ list: true })` 同一份渲染；
-    //   · 传了但**不合法**（空串 / 相对路径 / 非字符串）⇒ 拒，回同一句拒错原文。
-    //     这两种调用（忘了给 vs 想指名册）必须分开对待，所以 `near === ''` 算「传了但不合法」。
-    if (nearRaw === undefined || nearRaw === null) {
+    // 判定顺序的最后两档：`near` → 空对象（模式名册）。
+    //   · 省略 / null / 空字符串 / 全空白字符串 ⇒ 等价无参，回模式名册；
+    //   · 非空相对路径、非字符串、或其它无法当绝对路径/`*` 的值 ⇒ 拒绝，回同一句拒错原文。
+    if (nearBlank) {
       const roster = await renderRosterReceipt(exec)
       return { ...roster, message: String(roster.message ?? '') + note }
     }
@@ -2981,6 +3057,30 @@ export function apply(ctx, config) {
     }
     const listed = await queryWorkerList(ctx, sender, near)
     return { ok: true, message: listed.lines.join('\n') + note }
+  }
+
+  /** 工具优先匹配回执文案（纯 ASCII 英文，机器可读码一字不改）。 */
+  function formatMatchReceipt(result, sessionId) {
+    if (result.ok !== true) {
+      const misses = (result.rejected || [])
+        .filter((r) => Array.isArray(r.missingTools) && r.missingTools.length > 0)
+        .map((r) => `${r.short}: ${r.missingTools.join(', ')}`)
+        .slice(0, 6)
+      return [
+        `No mode covers this request (${result.reason}).`,
+        misses.length ? 'Closest missing tools: ' + misses.join('; ') : '',
+        result.nextAction || '',
+        'No mode was recommended; do NOT pick a mode from memory.',
+        `matchFingerprint: ${result.fingerprint}`,
+      ].filter(Boolean).join('\n')
+    }
+    const codes = result.matched.map((m) => m.short).join(' ')
+    return [
+      `Minimal mode(s) covering the requested tools (${result.minToolCount} tools, ${result.tied ? 'tied' : 'unique'}): ${codes}`,
+      result.tied ? 'Several modes tie - pick any; do not add your own preference.' : '',
+      `To dispatch: use one mode-xxxxxxxx as preset, the SAME match (including task), and matchFingerprint: ${result.fingerprint}.`,
+      'The grant is bound to this session + task + roster version; expires in 15 minutes or on restart; re-match if any changes.',
+    ].filter(Boolean).join('\n')
   }
 
   /** 统一失败回执：`stop:true` 表示别重试，`nextAction` 给可恢复的替代路径。 */
@@ -3234,6 +3334,51 @@ export function apply(ctx, config) {
             (removed.childId === '' ? '' : ` the original worker ${removed.childId} is unaffected: if it is still running you can follow up with \`blackpig_send_to_subagent\`.`),
           evidence: { broken: null, presetId: null, childSessionId: null, level: null },
         }
+      }
+    }
+
+    // ── 工具优先派活闸（用户要求，2026-12-18）───────────────────────────────
+    // 首次派活也必须先匹配；无 grant / 过期 / 重启 / 跨任务 / 需求变更 / 名册漂移 /
+    // 复用路径（reuseId）——一律显式拒绝，不静默直派、不回退 standard。
+    // CLOSE 分支已在上面 return，不受此闸影响（关账不是派活）。
+    {
+      const sessionId = callerSessionIdsOf(exec?.agent ?? null)[0] ?? ''
+      const taskSlug = typeof args?.task === 'string' ? args.task.trim() : ''
+      const matchArg = args?.match
+      const fingerprintArg = typeof args?.matchFingerprint === 'string' ? args.matchFingerprint.trim() : ''
+      const grant = toolFirstGrantsState().grants.get(sessionId)
+      const basic = verifyGrant(grant, {
+        sessionId,
+        task: taskSlug,
+        need: matchArg,
+        fingerprint: fingerprintArg,
+        preset: presetIdRaw,
+        bootId: TOOL_FIRST_BOOT_ID,
+      })
+      if (basic.ok !== true) {
+        const next = basic.nextAction || 'call blackpig_query({match:{tools:{indices:[...]},task:"<slug>"}}) first, then dispatch with matchFingerprint'
+        return failure(basic.reason, `Dispatch refused: ${basic.reason}. ${next}`, {
+          stop: false, presetId: presetIdRaw, nextAction: next, degraded: [basic.reason],
+        })
+      }
+      // 复验当前名册：重新构造快照，确认指纹未变、且 preset 仍在最小集中。
+      const snapshot = await buildMatchSnapshot(exec)
+      const liveFingerprint = snapshot === null ? '' : rosterFingerprint(snapshot)
+      const fresh = verifyGrant(grant, {
+        sessionId, task: taskSlug, need: matchArg,
+        fingerprint: liveFingerprint, preset: presetIdRaw, bootId: TOOL_FIRST_BOOT_ID,
+      })
+      if (fresh.ok !== true) {
+        const next = fresh.nextAction || 're-match against the current roster before dispatching'
+        return failure(fresh.reason, `Dispatch refused: ${fresh.reason}. ${next}`, {
+          stop: false, presetId: presetIdRaw, nextAction: next, degraded: [fresh.reason],
+        })
+      }
+      const recheck = matchModes(snapshot, matchArg)
+      if (recheck.ok !== true || recheck.fingerprint !== liveFingerprint || !recheck.matched.some((m) => m.short === presetIdRaw)) {
+        return failure('match-preset-not-minimal', 'The preset is no longer a minimal match for these tools (roster or need changed). Re-run blackpig_query({match}) and pick one of the returned short codes.', {
+          stop: false, presetId: presetIdRaw, nextAction: 're-match and use one of the returned mode-xxxxxxxx codes', degraded: ['match-preset-not-minimal'],
+        })
       }
     }
 
@@ -4271,7 +4416,8 @@ export function apply(ctx, config) {
               'The complete, self-contained task, labelled `TASK:` / `INPUT:` / `OUT:`. ' +
               'A brief is three labelled parts and none is optional: `TASK:` what to do, `INPUT:` which files to read (absolute paths), `OUT:` what to return (say `RESULT / EVIDENCE / FILES`; EVIDENCE needs `path:line` or byte counts). A brief missing any part is refused with `brief-not-structured`. ' +
               'The worker runs under a DIFFERENT mode and cannot see this conversation. ' +
-              'Absolute paths, one per line. When two or more workers will touch the same code, dispatch one inventory worker first and pass its notes file (paths + line ranges) here instead of re-listing source dirs.',
+              'Absolute paths, one per line. When two or more workers will touch the same code, dispatch one inventory worker first and pass its notes file (paths + line ranges) here instead of re-listing source dirs. ' +
+              'If a worker reports lacking a tool it needs, require it to name that EXACT tool in RESULT.',
               // 批次 1 改动 16：删掉了这里逐字重复的 3 行样板（原 461 B：路径样板 / `none` / 不要写泛化父目录）——
               // `INPUT:` 的口径已在上一句与工具描述里说清，重复一遍只占字节。
               // 保留此句 inventory worker 纪律：只有 prompt 侧有它。
@@ -4296,9 +4442,8 @@ export function apply(ctx, config) {
               'The task-list entry this worker answers: an id from `blackpig_new_task_list` (e.g. `q3`). REQUIRED for the ' +
               'coordinator (root session, `delegationDepth === 0`): a root caller that omits it is refused with `question-required`. A non-root worker may omit it: it inherits the nearest ' +
               'ancestor question that already has workers, and if none exists the dispatch still succeeds without being ' +
-              'registered. The dispatch is registered against that entry, the receipt ends with `[PENDING] <id>: N running`, ' +
-              'and `blackpig_progress_update` refuses `answered` while any worker on it is still running ' +
-              '(`question-workers-pending`). Already settled workers (reported / failed / empty-report / timeout) never block `answered`. An id not in the caller\'s list is refused with `question-unknown`. ' +
+              'registered. The dispatch is registered against that entry, the receipt ends with `[PENDING] <id>: N running`. ' +
+              'An id not in the caller\'s list is refused with `question-unknown`. ' +
               'A `task: <slug> CLOSE` call dispatches nothing and does not need it.',
           },
           deadlineMs: {
@@ -4327,6 +4472,21 @@ export function apply(ctx, config) {
               'longer values are truncated to 40 and the receipt says so). Omitting it still dispatches, and the ' +
               'receipt carries `degraded: ["fresh-needs-reason"]` so the bypass stays visible.',
           },
+          // 工具优先派活：首次派活也必须先 blackpig_query({match}) 拿 grant。
+          match: {
+            type: 'object',
+            description: 'The exact {tools,skills?,task} match from the blackpig_query({match}) receipt; required for EVERY dispatch, including first and reuseId; binds the grant to this task.',
+            additionalProperties: false,
+            properties: {
+              tools: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { type: 'integer', minimum: 1 } }, names: { type: 'array', items: { type: 'string' } } } },
+              skills: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { type: 'integer', minimum: 1 } }, names: { type: 'array', items: { type: 'string' } } } },
+              task: { type: 'string', description: 'Must equal this dispatch\'s `task` slug.' },
+            },
+          },
+          matchFingerprint: {
+            type: 'string',
+            description: 'The matchFingerprint from that receipt; binds this dispatch to roster version, session and task; stale/expired/restart values are refused, never silently re-matched.',
+          },
         },
         required: ['task'],
       },
@@ -4352,18 +4512,18 @@ export function apply(ctx, config) {
       description:
         // 批三（改动 11 配套）：描述只写「什么时候用哪个模式」（选择判据），字段格式交给参数描述。
         // 2026-12-01：原 never writes 不实——无参名册会 capture 探针并写 tools 缓存，据实描述该唯一副作用。
-        'Information look-up for this Black Pig session: it never dispatches tasks, messages, or interrupts, and it does not change agent or task state. ' +
-        'What you get depends only on which argument you pass → decide which question you are asking first: ' +
-        '`no arguments` → the MODE ROSTER (which installed mode holds which tools); use it before dispatching when you do not know which mode can do the job. ' +
-        '`near: <absolute path>` → the WORKERS whose recorded work touched that path; before a dispatch when someone may already have worked there, or after a `reusable-worker-exists` refusal when you cannot remember who did what. ' +
+        'Read-only; never dispatches tasks/messages/interrupts or changes agent/task state. ' +
+        '`match: {tools:{indices|names},skills?:{indices|names},task}` → minimal modes covering tools/skills + `matchFingerprint`. ' +
+        '`no arguments` → global tool/skill index; before first dispatch or if lost/stale. ' +
+        '`near: <absolute path>` → workers whose work touched it; before dispatch or after `reusable-worker-exists`. ' +
         // 2026-12-01：near:* 实际过滤 ctx >= 65% 的 worker，不再声称 FULL worker list。
-        '`near: *` → every worker in this tree with its label, status and ctx. Use it whenever you need to know who is still working — before telling the user "others are still running", or when you suspect a worker is stuck. It reads only, and it is cheap. ' +
+        '`near: *` → every worker\'s label/status/ctx; who\'s working/stuck; cheap, read-only. ' +
         // 2026-12-01：detail 超过 64 KB 会截断为头 32 KB + 尾 4 KB，不再声称 full。
-        '`detail: <id>` → that worker\'s LAST report, truncated above 64 KB (keeps the first 32 KB and last 4 KB, with a `[truncated: ...]` marker in between), plus its context usage; when a worker settled but you did not see the report or do not trust it — never re-dispatch just to re-read one. ' +
-        '`search: <keyword>` → text hits in YOUR OWN past conversation; when you need what the user or a worker said earlier, not for reading files. ' +
-        'Precedence when several are given: detail → search → near → roster (the ignored ones are named in the receipt). ' +
+        '`detail: <id>` → worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, `[truncated: ...]`), ctx usage; never re-dispatch to re-read. ' +
+        '`search: <keyword>` → hits in your own history; not files. ' +
+        'Precedence: match → detail → search → near → tool index (ignored named). ' +
         // 2026-12-01：no-arg 名册是唯一会碰盘的模式（实测工具面 + 写缓存），收尾句据实修正。
-        'The no-argument roster is the only mode that touches disk: it probes the tool surface once (`capture: true`) and writes the tools cache; every other mode only reads and reports.',
+        'Only `no arguments` touches disk (`capture: true`, writes tools cache); rest read-only.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -4372,18 +4532,29 @@ export function apply(ctx, config) {
             type: 'string',
             description:
               // 2026-12-01：实际是双向前缀匹配；文件会命中记录其父目录的 worker，且 "*" 同样过滤 ctx >= 65%。
-              'An absolute path this job will touch; bidirectional prefix matching means a file path also matches workers that recorded its parent directory. "*" lists every worker in this tree with its label, status and ctx, except those already at ctx >= 65%; no path detail. Required unless you pass `detail` or `search`.',
+              'An absolute path this job will touch; bidirectional prefix matching: a file path also matches workers that recorded its parent directory. "*" lists every worker in this tree with label/status/ctx, except ctx >= 65%; no path detail. Optional: omit it (or pass an empty string) for the global tool/skill index; a non-empty relative path or a non-string value is refused.',
           },
           detail: {
             type: 'string',
             description:
               // 2026-12-01：id8 前缀解析只查直接子会话目录；孙代理必须给完整 childSessionId。
-              'Address a worker by full childSessionId. Only for a DIRECT child, an id8 or unambiguous prefix also resolves; grandchildren require the full childSessionId — prefix/id8 resolution searches only the direct-child session directory. Returns its last assistant message plus ctx.',
+              'Address a worker by full childSessionId. A DIRECT child also resolves by id8 or unambiguous prefix; grandchildren need the full childSessionId — prefix/id8 resolution searches only the direct-child session directory. Returns its last assistant message plus ctx.',
           },
           search: {
             type: 'string',
             description:
-              'A keyword to full-text search in your own conversation history (seq / type / time / snippet, at most 10 hits).',
+              'Full-text keyword in your own conversation history (seq / type / time / snippet, at most 10 hits).',
+          },
+          // 工具优先匹配：只匹配、不派活；成功回执给全部最小模式短码 + matchFingerprint。
+          match: {
+            type: 'object',
+            description: 'Tool-first matching for the numbered tools (and optional skills) this job needs. Returns EVERY minimal fully-covering mode and a matchFingerprint; picks no mode and dispatches nothing.',
+            additionalProperties: false,
+            properties: {
+              tools: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { type: 'integer', minimum: 1 } }, names: { type: 'array', items: { type: 'string' } } } },
+              skills: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { type: 'integer', minimum: 1 } }, names: { type: 'array', items: { type: 'string' } } } },
+              task: { type: 'string', description: 'The task slug this match is for; required; binds the dispatch grant to that task.' },
+            },
           },
         },
         required: [],

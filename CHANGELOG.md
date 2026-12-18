@@ -1,6 +1,12 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-17
+## 2026-12-18（同版本 1.2.0：只读 shell 命令免票 + 受控工人 scope 提示）
+
+- 新增 `blackpig-read-command.mjs`：只对整条确证只读的 `pwsh`/`cmd` 命令逐命令豁免手动 `blackpig_scope` 票（PowerShell 只读 cmdlet / CMD 内部只读内建，仅已验 `win32`）；不增工具级豁免，写锁、审批与既有声明不变。
+- 受控且工具面含 `blackpig_scope` 的黑猪工人：pwsh 描述前缀提示先声明；runtime-context 开场提示一次；`scope-required` 报错缩短但保留错误码、命令占位、只读/写入例与「不要原样重试」；`readOnly` 违规提示在冻结结果上通过 accept decision 回传；下游 pre-execute 抛错时以 `return await next()` 释放声明票/claim/active/pending。
+- 保守边界：只按名称解析的外部 CMD 程序、查看器白名单、目录打开/启动例外（`Invoke-Item`/`explorer`/`start`、嵌套 `cmd`）不豁免，全部 `shadow` 回原登记；未验平台仍只观察，不扩大权限。
+
 ## 2026-12-18（同版本 1.2.0；离线 livetest：RC4 `tools.setRoot` 退出黑猪/切回黑猪兼容修复）
 
 **仅改 `_bp-vhome` livetest 工作副本的 `guard-v10.mjs`、`README.md`、`CHANGELOG.md`、`verify.ps1`；生产/发布/重启/外网未触碰；上一工人的 `section-mute.mjs` / `cordis.patch.yml` 技能隐藏修复保持不变。** 证据：`_tmp\bp-root-fix-20261218\evidence-before\`（修改前 guard，port 59061）与 `_tmp\bp-root-fix-20261218\evidence-after\`（修改后，port 59062）；探针 `_tmp\bp-root-fix-20261218\probe-root-fix.mjs`、`overlay-root-fix.yml`、`run-root-fix.cmd`；技能回归 `_tmp\bp-root-fix-20261218\evidence-skills-after\`。
