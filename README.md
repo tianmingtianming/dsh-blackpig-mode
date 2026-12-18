@@ -210,7 +210,7 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 
 | 文件 | 作用 |
 | --- | --- |
-| `cordis.patch.yml` | 整套 preset 声明：2 个 `insert`，28 个顶层插件行（其中 2 个是 `cordis:group`，组内还有 4 行），人格前缀整段内联在这里 〔2026-12-01 改·事实〕 |
+| `cordis.patch.yml` | 整套 preset 声明：2 个 `insert`，28 个顶层插件行（其中 2 个是 `cordis:group`，组内还有 4 行），人格前缀整段内联在这里；2026-12-18 起 blackpigmodel 的 `skill-filesystem` 与 `tool-skill` 一起 disabled（协调者不加载任何 skill） 〔2026-12-18 改·事实〕 |
 | `blackpig-subagent-model.mjs` | **子代理模型覆盖（Host 侧）**：按根会话保存 provider/model 覆盖（可选 `reasoningEffort`；`get` 原样返回，`set` 只接受字符串或省略，省略即不存该字段）；**2026-12-17 模型值修复**：provider/model 按宿主 `dsh-agent selectionSchema` / `dsh-subagent` control 的 `z.string().min(1)` 契约当 opaque 值，只拒绝非字符串/空串/缺 provider/model/多余键，**不再**用路径式 `isId` 拒绝含 `/` 或多段的合法 model（`isValueId`）；`isId` 仍只用于 **sessionId/parentSession** 路径安全（拒 `\\`、`/`、控制字符、`.`/`..`、首尾空白、>256）；值原样保存/回读/注入，不 trim、不归一化、不特判厂商；`set` 失败保留原选择并回 `save-failed`；`/blackpig-subagent-model` RPC 仅允许当前 `blackpigmodel` 根会话；RPC 注册等待 `connection` + `webServer` 两个服务（只等 `connection` 会抢跑、报「RPC channels require a WebServer」并永久丢通道）；`agent/created` 对所有深度新起的黑猪根委派链子代理先原子持久化 `seen`；仅深度 1 的根直接子代理在根有覆盖时同步 `agent.model.select({provider, model, ...(reasoningEffort 为字符串时附带)})` 一次（无 `reasoningEffort` 时注入对象不含该键，让适配器/模型默认生效），深度 ≥2 不注入根 override、原生继承直接父代理当前模型（depth1 手选 D 后其子继承 D）；无覆盖时不注入 〔2026-12-17 改·事实〕 |
 | `client.js` | **子代理模型下拉（浏览器侧）**：注册 `conversation.input.right` 槽位，仅在非子代理且 `agentPreset === 'blackpigmodel'` 的会话显示；模型列表优先读内置共享 `modelDirectories` 的 store，不可用时回退到同一 `ctx.remote.models.catalog()` groups 并订阅同样的刷新事件/重连重置；没有「继承/默认」选项；菜单用 `createPortal` 挂到 `document.body`（脱离 `.composerSeat` 的 transform 包含块，`position:fixed` 的视口坐标才落在屏幕上）；菜单照内置 ModelSelect 做两级：根页「模型」「推理等级」两个 cell（当前模型无 reasoning 元数据时不显示推理等级 cell）→ 钻入模型列表（按 provider 分组、`deepseek-account` 组名显示「DeepSeek 账号」；可选模型数 >4 显示搜索框，NFKC 小写 + 空格分词，名称/ID 前缀、子串、有序子序列或描述子串匹配）或推理等级列表（取当前模型 `reasoning.efforts` 的 `id`/`name`，`defaultEffort` 缺失时多一行「Default」；`deepseek-account`/`deepseek-official` 隐藏 `off` 除非它是 default）；无 override 时默认高亮 = 大脑根会话 `modelSelection.next` 的 provider/model/reasoningEffort（无记录用 catalog default），有 override 显示保存值；**2026-12-17 修复**：选中判定用 `JSON.stringify([provider,model])` 精确比较（不拼斜杠 key，不把同名不同 provider 混在一起），推理档位只从该精确 provider/model 的 `reasoning.efforts/defaultEffort` 取；换模型只发 provider+model 清旧 effort（选 effort 保留当前模型）；保存失败（RPC error）恢复上一确认 override 并把错误 message 显示在 `role=alert`/title；开菜单前先 `closeForeignPopovers()` 关闭外部 popover（否则原生工作区菜单会吞下一击使 trigger 一直 disabled）；选模型只保存 provider+model，重选当前生效值只关闭不写；外部点击同时检查 anchor 与 portaled menu；Escape 在子页先退回根页（当前模型在目录中时）否则关闭；触发按钮保持紧凑形态（图标 +「子代理」+ 当前模型名（`maxWidth:100`，可截断）+ 下箭头；不加 effort 小字以免挤掉内置选择器；完整模型名+effort 在 title / aria-label；`.tag` 为 `flex:0 0 auto; white-space:nowrap; font-weight:400`、静止透明仅 hover / focus-visible 着色；`.trigger` 无 220px 固定宽度）；子代理判定用 `useSession(s => s.subagent != null)`（DSH 0.3.0-rc.2 的 useSession 是 useSelector(sel, eq)）〔2026-12-17 改·事实〕 |
 | `guard-v10.mjs` | 大脑的工具面收窄与硬拦：`deny = 可见集 − 保留集`，只在大脑自己的 agent scope 上装；另有**一处结构性摘除**作用于队友（subtalk 摘 `blackpig_stop_subagent`），那不是收窄 |
@@ -220,7 +220,7 @@ preset id 固定是 `blackpigmodel`，不能两个 bundle 各声明一次。会�
 | `blackpig-missions.mjs` | **任务台账**：记「派出去但没确认完成」的活，每次派活的回执末尾列 ≤3 条 `UNCLOSED:`；两条关闭路径（重派同 slug / `task: <slug> CLOSE`）；**不自动过期**。纯叶子模块，无 `apply()`、无事件、不加新工具 |
 | `subtalk.mjs` | `blackpig_send_to_subagent` / `blackpig_stop_subagent`：与已派出的代理继续对话或叫停，冷恢复它自己的上下文 |
 | `file-info.mjs` | `blackpig_file_info`：只 stat 不读内容，给类型 / 存在性 / 字节数；`list: true` + `path` 时列目录直接子条目（200 条 / 8 KB 硬顶、不递归），已取代原 `ls` |
-| `section-mute.mjs` | 在 preset scope 注册**空文本段**，遮蔽全局 `harness:source` / `app:web-surface` 两个 prompt 段（空文本段被宿主渲染丢弃）；任何异常只记日志、不影响启动 |
+| `section-mute.mjs` | 在 preset scope 注册**空文本段**，遮蔽全局 `harness:source` / `app:web-surface` 两个 prompt 段（空文本段被宿主渲染丢弃）；并在 coordinator 模式为全局层每个 skill 注册同名不可调用影子（配合同 preset 的 `skill-filesystem` disabled）让 blackpigmodel 的 `skills/list` 为空；worker 模式不改技能目录；任何异常只记日志、不影响启动 〔2026-12-18 改·事实〕 |
 | `package.json` | `dsh.bundle.patch` 声明 + `"main"` 与 `"exports"."` 指向 `blackpig-subagent-model.mjs`（`dsh-client-modules` 只在 Loader 行名是包名根时发现 client 半部）+ `"exports": { "./*": "./*", "./client": "./client.js" }` 子路径映射 + `dsh.client`（`platform: "web"`、`immediately: true`、`inject: ["@deepseek-ai/dsh-client-ui-conversation"]`） 〔2026-12-17 改·事实〕 |
 | `README.md` | 本文件（不参与字节校验） |
 | `check.ps1` | **装前**只读检查（**6 项编号检查**；`-DryRun` 才额外打印装包影响范围，**不编号**，`Report` 编号最大只到 `6/7`，默认不跑），发现同名声明时报行号并 exit 1。装完之后再跑它通常仍返回 0（READY）：「已含包名」判为 INFO（正常升级态），只有另有需清理项（如旧名 `dsh-blackpig-model` 残留）才返回 1（不参与字节校验） |
@@ -898,3 +898,51 @@ MIT，见 [LICENSE](LICENSE)。5 个 `.mjs` 插件与人格文本来自作者的
 - **`deferred` 是「明确暂缓」的唯一写法**：`blackpig_progress_update` 接受 `status: "deferred"`，但**必须带 `note` 点名在等的事实**（否则 `deferred-needs-note` 拒绝）；`status: "open"` 可把 `deferred`/`needs_user` 释放回未结（可带 note 说明依赖已解除）。口头说「我等一下」没有状态、turn 结束后不可见，不再算暂缓。`blackpig_new_task_list`/`blackpig_progress_update` 默认只回**本次变化 + 未完成 + 异常**（以及 `counts`），已完历史不再每次重印；要完整清单（含未改动的已完项和 `kept`）显式传 `detail: true`。实测 10 条 answered 历史 + 1 条未结：默认 184 B / 1 行，完整 1240 B / 11 行（工具输出文本）。　〔2026-12-17 改·事实〕
 - **`scope-ambiguous` 有可操作出路**：同一会话同时开了多张可写声明票、而这次调用无法从参数推导目标（`pwsh` 等）时，闸门拒绝（不改文件的调用会报 `multiple scope declarations`；文案列出各票 `scopeId => 目标`），不会再 FIFO 锁错或让无限票饿死新票。下一步用 `blackpig_scope({ drop: "<scopeId>" })` 撤销不需要的**声明票**（只动 `scopePending`，不碰在飞 claim），再重试同一次调用；`uses: 1` 的票被真实调用消费一次后即失效。写调用同时存在 readOnly 票与可写票时取**可写票**（不会拿 readOnly 票放行写命令）。同一会话树里别的 worker 已占同目录时仍拒绝并点名持有者与 `childSessionId`，等它释放后新调用可再跑。　〔2026-12-17 改·事实〕
 - **任务清单 / 待办的职责分开**：用户交付物写黑猪任务清单（`blackpig_new_task_list` / `blackpig_progress_update`）；`todo_write` 只用于多阶段、跨回合、有依赖或成批执行计划，**不是每个 worker 一条的 id 账本**。找不到 worker 的完整 id 时，看 `blackpig_subagent_preset` 的派活回执（其中 `childSessionId` 逐字复制），或 `blackpig_query` 翻此前派过的 worker；旧版找不到目标时的错误文案还教「你的 todo_write 条目」，已改正。　〔2026-12-17 改·事实〕
+
+## skills/list 隐藏全部技能（仅 blackpigmodel 协调者；2026-12-18 离线 livetest）
+
+**背景**：DSH 0.3.0-rc.4 下，协调者工具面已无 `skill`、`tool-skill` 已 disabled、system prompt 无 `available_skills` 目录，但 `skills/list` RPC 直接读 skill registry，仍会列出技能：全局层的 `computer-use`（`cua-windows` 默认 `offerSkill: true`）、`office`、`diagnose-windows-sandbox-acl` 等，加上 blackpigmodel preset 自己挂的 `skill-filesystem` 扫描到的项目/用户/自定义目录技能。
+
+**修法（仅 coordinator scope，两处）**：
+
+1. `cordis.patch.yml` 的 blackpigmodel preset：`skill-filesystem` 置 `disabled: true`（与已 disabled 的 `tool-skill` 一致；协调者不加载任何 skill，worker 用各自 preset 的配置，不受影响）。
+2. `section-mute.mjs` 的 coordinator 模式（默认；worker 模式不注册）：`apply()` 调 `registerSkillShadows(ctx, warn)` → `ctx.inject(['skills'])` → `skills.list({})`（省略 scope 只读全局层）→ 对每个全局 skill 名 `skills.register({ name, description: ..., source: 'runtime', provider: 'blackpig-shadow', invocation: { modelInvocable: false, userInvocable: false }, content: '' })`，并监听 `skills/change` 补齐后续新增的全局技能。注册表 scope 分层最近一层同名直接胜出，`skills/list` 再按 `isUserInvocable` 过滤，因此协调者得到空目录；`skills.register()` 要求非空 `description`，故影子带占位描述（不可调用、不进模型目录）。异常只 `warn('blackpig-section-mute: ...')`，不影响 prompt 组装。
+
+**离线实测（假 provider `bp-probe`、真离线宿主 `_bp-vhome`，port 58941，三 HOME 隔离，未联网/未重启/未发布）**：证据 `_bp-vhome\evidence\_skills-shadow-20261218\shadow-result.json`（`shadow-probe.log`）。
+
+| 模式 | `skills/list` | 工具面（发送给模型的 tools） | 提示词 |
+| --- | --- | --- | --- |
+| `blackpigmodel`（coordinator） | **0 项**（空） | 14 项，无 `skill` | 无 `available_skills` / 无 computer-use 目录（仅 workspace AGENTS 文本提到 `blackpig-search` 一词） |
+| `blackpig-worker` | 4 项（`blackpig-search`、`computer-use`、`diagnose-windows-sandbox-acl`、`office`）——保持原样 | 13 项，无 `skill`（该离线 profile 已 disabled `tool-skill`） | 无 `available_skills`（保持原样） |
+| `standard` | 6 项，含 `computer-use` | 34 项，含 `skill` | 有 `<available_skills>` 目录 |
+| `cordis` | 6 项，含 `computer-use` | 34 项，含 `skill` | 有 `<available_skills>` 目录 |
+
+动态补技能：probe 在启动后向全局层注册 `zz-shadow-probe`，blackpigmodel 的 `skills/list` 仍为 **0 项**，blackpig-worker 变为 5 项（含该新技能）——`skills/change` 监听生效且只在协调者遮蔽（见 `shadow-result.json` 的 `dynamic`）。
+
+**边界**：不改全局 `cua-windows` provider / `offerSkill`，不改全局技能注册表；仅 blackpigmodel preset；`blackpig-worker`、`standard`、`cordis` 等其它模式保持原样。　〔2026-12-18 改·事实〕
+
+## RC4 `tools.setRoot` 退出黑猪 / 切回黑猪兼容修复（2026-12-18 离线 livetest）
+
+**背景（DSH 0.3.0-rc.4 + 本包 1.2.0）**：`guard-v10.mjs` 在 `agent/created` 对协调者自己的 agent scope 调 `agent.ctx.tools.setRoot(createFilteredRoot())` 收窄工具面（`restrict()` 管不到注册在 agent 自层的工具）。切到其它 preset 时宿主只 `binding.parent.rebind(newGeneration.key)`，不销毁 agent scope；guard 的 `agent-preset/selected → resync → sync` 发现 owner 已不是 `blackpigmodel`，调用 `releaseRoot(agent)` → `setRoot()` 的 disposer。RC4 的 disposer（`dsh-tools/lib/index.js` `setRoot`）只把该 scope 的 `record.registry = undefined`，**保留这条最近 root 记录且不回落**；`selectBaseRoot()` 于是抛 `ToolRegistryUnavailableError`（报错原文 `The selected tool registry is unavailable. Load a native or PTC tool registry in this composition before running the agent.`），四个真实会话均因此失败。官方 `dsh-tools/README.md` 的 “Compose registries” 节写明：“An unloaded root stays selected as unavailable, so lookups, new batches, and prompt assemblies fail with `TOOL_REGISTRY_UNAVAILABLE` until a replacement is installed”。
+
+**修法（只改 `guard-v10.mjs`）**：
+
+1. 新增 `toolRootsOf(agent)`：按能力探测宿主的 `tools.roots` WeakMap（RC4 `ToolsService.roots`，key 就是 agent 对象；实测 `ctx.reflect.get('tools', false).roots` 可用）。`installCoordinatorRoot()` 成功 `setRoot()` 后把 `state.rc4Roots = true`。
+2. `releaseRoot(agent)`：当 `state.rc4Roots === true` 时，先从宿主 `roots` 删掉**仅本 agent 的** guard 选择记录，再调用原 `setRoot()` disposer（清理 effect、发出 `tools/change`）。这样后续 `selectBaseRoot(agent)` 沿 scope 链自然落回目标 preset generation 的根 / 宿主 unscoped native 根。若探测不到 `roots` 或删除抛错，则**保留过滤 root 不卸**并 warn，避免让会话落到无 root 可用。旧宿主无 `roots` 字段时走原 disposer 路径。
+3. `resync()`：对 `sync(agent)` 之后补调 `installCoordinatorRoot(agent)`，因此空白会话 `blackpigmodel → 其它 → blackpigmodel` 返回时重新装回过滤 root（原实现只在 `agent/created` 安装，切回不会补装）。
+4. 不改宿主 / 生产 profile / 全局 root；`roots.delete(agent)` 只动目标 agent 自己的记录，其它会话的 root 记录不受影响。
+
+**离线真宿主实测（假 provider `bp-probe`，`_bp-vhome` livetest，port 59061 修改前 / 59062 修改后，`DSH_HOME`/`USERPROFILE`/`HOME` 三变量隔离，未联网/未重启生产/未发布）**：证据 `_tmp\bp-root-fix-20261218\evidence-before\`、`evidence-after\`（`root-fix-result-*.json`、`probe-*.log`、`host.out`）与 `evidence-skills-after\`。
+
+| 场景 | 修改前（port 59061） | 修改后（port 59062） |
+| --- | --- | --- |
+| `blackpigmodel → standard` 发消息 | `getAll(agent)` 报 TOOL_REGISTRY_UNAVAILABLE；`turn/end reason.kind=error`；无出站请求 | `turn/end completed`；工具面 34 项 = 同轮新建 standard 基线（集合逐名相等） |
+| `blackpigmodel → chat` 发消息 | 同上 error | `completed`；工具面仅 `web_fetch`、`web_search` 2 项 = chat 基线/自带 native root 的 `allow` |
+| `blackpigmodel → minimal` 发消息 | 同上 error | `completed`；工具面 3 项 `cua_run_code,pwsh,read_image` = minimal 基线 |
+| `blackpigmodel` 未切走 | 正常，工具面 14 项（无 `cua_run_code`） | 正常 14 项；在 agent 自层注册探针工具 `probe_agent_layer_tool` 后仍被过滤 root 挡在模型面外、`getAll(agent)` 14 项不含它 |
+| 空白会话 `blackpigmodel → standard → blackpigmodel` 后注册探针工具并发消息 | 返回后 `roots.get(agent).registry===undefined`，报 TOOL_REGISTRY_UNAVAILABLE，error | 返回后 `record.registry` live、`getAll=14`；探针工具不可见；`turn/end completed`，工具面 14 项 |
+| 未参与切换的 `standard` / `cordis` / `blackpigmodel` 会话 | — | 均 `completed`，工具面分别 34 / 34 / 14，逐名等于各自基线，不受目标 agent 清理影响 |
+
+**技能列表隐藏回归**：同一离线包重跑原 `skills-shadow` 探针（`_tmp\bp-root-fix-20261218\evidence-skills-after\shadow-result.json`）：`blackpigmodel` `skills/list` 仍 **0 项**、工具面 14 项无 `skill`；`blackpig-worker` 4 项、`standard` 6 项、`cordis` 6 项，动态新增 `zz-shadow-probe` 后 worker 5 项、协调者仍 0 项——与另一工人的 2026-12-18 修复结果一致，未被 guard 修复破坏。
+
+**边界 / 未验证**：宿主在会话第一条消息启动后以 `agent-preset/locked` 禁止再切 preset（`dsh-agent-preset-registry` `select()`），因此「切回黑猪」只能在空白会话做往返验证或另开新会话；PTC 目标未在本轮真宿主实测；本修法依赖 RC4 未文档化的 `tools.roots` 字段（已实测访问方式），升级宿主需复验；未发布、未装回生产、未重启。　〔2026-12-18 改·事实〕

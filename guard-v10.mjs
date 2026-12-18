@@ -2271,18 +2271,91 @@ export function apply(ctx, config) {
    */
   const rootState = new WeakMap()
 
+  /**
+   * RC4 的 ToolsService 用 `roots` WeakMap 记录每个 scope 的根选择；key 是 agent
+   * 对象（dsh-agent-loop 的 `createScope(loopCtx, this)` 用 agent 本身作 scope key）。
+   *
+   * `tools.setRoot()` 的 disposer 在卸载时只把 `record.registry = undefined`，
+   * 记录仍留在表里并被 `selectBaseRoot()` 当成最近根 → 之后所有查询/提示词组装都抛
+   * `TOOL_REGISTRY_UNAVAILABLE`，不会回落到目标 preset 根或宿主默认根。
+   *
+   * 这里按能力探测取宿主的原始选择表；拿不到时返回 undefined，由调用方决定是否
+   * 保持过滤 root 不卸（宁可模式切走后表面仍旧收窄，也不能让会话失去工具注册表）。
+   * 只读字段/只删本 agent 一条记录，不碰任何全局配置或其它会话。
+   */
+  const toolRootsOf = (agent) => {
+    const probes = []
+    try {
+      probes.push(ctx?.reflect?.get?.('tools', false))
+    } catch {
+      // 反射不可用就试下一个来源。
+    }
+    try {
+      probes.push(ctx?.get?.('tools'))
+    } catch {
+      // 服务未就绪/不可用就试下一个来源。
+    }
+    try {
+      probes.push(agent?.ctx?.tools)
+    } catch {
+      // agent scope 的 tools getter 可能抛错：不影响其它来源。
+    }
+    for (const service of probes) {
+      try {
+        const roots = service?.roots
+        if (roots !== undefined && roots !== null && typeof roots.delete === 'function') return roots
+      } catch {
+        // 该来源的 roots getter 抛错则试下一个。
+      }
+    }
+    return undefined
+  }
+
   /** 卸掉过滤 root（会话被销毁 / 切走其它 preset 时不能把 24 项留给别人）。 */
   const releaseRoot = (agent) => {
     const state = rootState.get(agent)
     if (state === undefined) return
     rootState.delete(agent)
     if (typeof state.root !== 'function') return
+    // RC4 兼容：先把 guard 自己这条 agent-scope 根选择记录从宿主的表里删掉，再调
+    // disposer。这样 disposer 里同步发出的 tools/change 观察者也会自然看到目标
+    // preset generation 的根（chat 的 allow 根、standard/minimal 继承的宿主 native
+    // 根、PTC 根）；否则记录只会被置成 unavailable，成为遮住目标根的最近根。
+    if (state.rc4Roots === true) {
+      let roots
+      try {
+        roots = toolRootsOf(agent)
+      } catch {
+        roots = undefined
+      }
+      if (roots === undefined) {
+        warn(
+          'could not locate the host tool-root selection table; keeping the filtered root installed so this session is not left without a tool registry',
+          agentScopeKeyOf(agent),
+        )
+        return
+      }
+      try {
+        roots.delete(agent)
+      } catch (error) {
+        warn(
+          `could not remove the filtered tool-root selection record; keeping the filtered root installed: ${error instanceof Error ? error.message : String(error)}`,
+          agentScopeKeyOf(agent),
+        )
+        return
+      }
+    }
     try {
       state.root()
     } catch (error) {
       warn(
         `releasing the filtered tool root failed: ${error instanceof Error ? error.message : String(error)}`,
         agentScopeKeyOf(agent),
+      )
+    }
+    if (state.rc4Roots === true) {
+      logInfo(
+        `blackpig-guard: removed the filtered tool root selection for coordinator ${agent?.id ?? '<unknown id>'}; the target preset or host default root is inherited again`,
       )
     }
   }
@@ -3496,12 +3569,18 @@ export function apply(ctx, config) {
   const resync = (id) => {
     if (typeof id === 'string' && id !== '') {
       const agent = tracked.get(id) ?? agentById(ctx, id)
-      if (agent !== undefined) sync(agent)
+      if (agent !== undefined) {
+        sync(agent)
+        // 切回黑猪时重新装回过滤 root（根只在 agent/created 装一次；切走时已释放）。
+        // installCoordinatorRoot 自己检查委派子会话与 owner；不归本 preset 时是 no-op。
+        installCoordinatorRoot(agent)
+      }
       return
     }
     for (const agent of [...tracked.values()]) {
       try {
         sync(agent)
+        installCoordinatorRoot(agent)
       } catch (error) {
         // ⚠️ 2026-11-07 修（R10，#1）：批量重算必须逐项吞错。
         // tracked 里可能有多个大脑；一个 agent 的 sync 抛错（宿主 API 变化、
@@ -3719,7 +3798,11 @@ export function apply(ctx, config) {
       }
 
       // 与 restrict 一样吞回自己的 tools/change 回声，避免安装窗口里重入 sync。
+      const hadRootSelection = toolRootsOf(agent) !== undefined
       state.root = quietly(() => tools.setRoot(createFilteredRoot()))
+      // 标记宿主是否存在 RC4 的 roots 选择表：只有这时才需要额外清记录；旧宿主没有
+      // 这个字段，disposer 自己负责恢复，releaseRoot 走原路径。
+      state.rc4Roots = hadRootSelection
       logInfo(
         `blackpig-guard: filtered tool root installed for coordinator ${agent?.id ?? '<unknown id>'} — ` +
           `${ROOT_KEEP.size} names allowed; anything outside the keep-list is not offered to the model.`,

@@ -1,6 +1,26 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-17
+## 2026-12-18（同版本 1.2.0；离线 livetest：RC4 `tools.setRoot` 退出黑猪/切回黑猪兼容修复）
+
+**仅改 `_bp-vhome` livetest 工作副本的 `guard-v10.mjs`、`README.md`、`CHANGELOG.md`、`verify.ps1`；生产/发布/重启/外网未触碰；上一工人的 `section-mute.mjs` / `cordis.patch.yml` 技能隐藏修复保持不变。** 证据：`_tmp\bp-root-fix-20261218\evidence-before\`（修改前 guard，port 59061）与 `_tmp\bp-root-fix-20261218\evidence-after\`（修改后，port 59062）；探针 `_tmp\bp-root-fix-20261218\probe-root-fix.mjs`、`overlay-root-fix.yml`、`run-root-fix.cmd`；技能回归 `_tmp\bp-root-fix-20261218\evidence-skills-after\`。
+
+- **根因（DSH 0.3.0-rc.4）**：guard 在 `agent/created` 对 agent scope `tools.setRoot(createFilteredRoot())`；切 preset 时宿主 `binding.parent.rebind(newGeneration.key)` 保留同一 agent scope，guard `agent-preset/selected → resync → sync` 的 `owner !== presetId` 分支调用 `releaseRoot()` → `setRoot()` disposer。RC4 disposer 只置 `record.registry = undefined` 并保留 WeakMap 最近记录，`selectBaseRoot()` 不再回落到新 preset generation 根/宿主根而抛 `ToolRegistryUnavailableError`；官方 `dsh-tools/README.md` 明说 unloaded root 仍被选中为 unavailable，直到装替代 root。修改前探针在 `blackpigmodel→standard/chat/minimal` 均复现 `turn/end error`（无出站请求、`getAll` 同错），空白往返返回后 `record.registry` 也为 undefined。
+- **`guard-v10.mjs` 修法**：新增 `toolRootsOf(agent)` 能力探测宿主 `tools.roots` WeakMap（key=agent；RC4 `ctx.reflect.get('tools', false).roots` 实测可取）；`installCoordinatorRoot()` 成功 `setRoot` 后记 `state.rc4Roots = true`；`releaseRoot()` 先从 `roots` 删除仅本 agent 的 guard 记录再调用 disposer（观察者可见目标根；探测/删除失败则保留过滤 root 并 warn，绝不把会话留成无 root；旧宿主无 `roots` 时走原路径）；`resync()` 在 `sync(agent)` 后补调 `installCoordinatorRoot(agent)`，切回黑猪重新装过滤 root。
+- **离线真宿主实测（假 provider `bp-probe`，三 HOME 隔离，port 59061→59062）**：修改后 `blackpigmodel→standard` 完成且工具面 34 项=standard 基线；`→chat` 完成且仅 `web_fetch,web_search` 2 项；`→minimal` 完成且 3 项 `cua_run_code,pwsh,read_image`；未切走黑猪 14 项且 agent 自层探针工具 `probe_agent_layer_tool` 仍被过滤 root 隐藏；空白 `blackpigmodel→standard→blackpigmodel` 返回后 `roots.get(agent).registry` live、`getAll=14`、探针工具不可见、发消息 `completed` 14 项；未参与切换的 standard(34)/cordis(34)/blackpigmodel(14) 均 `completed` 且工具面逐名等于基线。
+- **技能隐藏回归**：重跑 `skills-shadow` 探针（`evidence-skills-after\shadow-result.json`）：`blackpigmodel` `skills/list` 0 项、工具面 14 项；`blackpig-worker` 4 项、`standard` 6 项、`cordis` 6 项；动态技能后 worker 5 项、协调者仍 0 项——上一修复保持有效。
+- **`verify.ps1`**：字节表 `guard-v10.mjs 228136 → 231725`；新增静态断言 `const toolRootsOf = (agent) =>`、`state.rc4Roots === true`、`roots.delete(agent)`、`installCoordinatorRoot(agent)`；保持 UTF-8 BOM、PS 7.7.1 与 5.1 Parser 均 0 errors。`node --check guard-v10.mjs` 和 `node --check probe-root-fix.mjs` 均 exit 0。
+- **边界**：宿主在首条消息启动后 `agent-preset/locked`，切回黑猪仅以空白会话往返验证；PTC 目标未真宿主实测；依赖 RC4 未文档化 `tools.roots`，升级需复验；未发布/未装回/未重启生产。　〔2026-12-18 改·事实〕
+
+## 2026-12-18（同版本 1.2.0；离线 livetest：blackpigmodel 协调者 `skills/list` 隐藏全部技能）
+
+**仅改 `_bp-vhome` livetest 工作副本；生产/发布/重启/外网未触碰。** 生产只读基线证据 `_tmp\bp-rc4-compat-20261218\skills-root-d7e0b315.txt` / `skills-worker-c61b90c1.txt` 显示修改前 blackpigmodel 与 blackpig-worker 的 `skills/list` 各 5 项（含 `computer-use`）、`sessions-scan` 显示协调者工具面 14 项无 CUA、`system-prompt-check` 显示无 CUA 提示段；本轮离线实测证据 `_bp-vhome\evidence\_skills-shadow-20261218\shadow-result.json`（假 provider `bp-probe` 真离线宿主，port 58941，DSH_HOME/USERPROFILE/HOME 三变量隔离；`shadow-probe.log`、`verify-strict.log`）。
+
+- **`cordis.patch.yml`（仅 blackpigmodel preset）**：`skill-filesystem` 置 `disabled: true`（与已 disabled 的 `tool-skill` 一致）；协调者不加载任何 skill。仅动 blackpigmodel 段，worker / standard / cordis 等 preset 的 skill-filesystem 仍启用。
+- **`section-mute.mjs`**：新增 `registerSkillShadows(ctx, warn)`，只在 coordinator 模式（`!workerMode`）`ctx.inject(['skills'])` 后读取全局层 `skills.list({})`，为每个全局技能注册同名 preset 层影子（`source:'runtime'`、`provider:'blackpig-shadow'`、`modelInvocable:false`、`userInvocable:false`、`content:''`；给非空占位 `description` 以满足 `skills.register()` 校验）；监听 `skills/change` 补齐后续新增的全局技能。`ctx.inject` / `register` 两处异常分别 try/catch 只 `warn('blackpig-section-mute: ...')`；worker 模式不调用，不改 worker 的技能目录。
+- **离线实测（port 58941）**：blackpigmodel `skills/list` **0 项**、工具面 14 项无 `skill`、发送给模型的近端请求中无 `available_skills` / 无 computer-use 目录（仅 workspace AGENTS 文本含 `blackpig-search` 一词）；blackpig-worker `skills/list` **4 项**（`blackpig-search`、`computer-use`、`diagnose-windows-sandbox-acl`、`office`，保持原样）、工具面 13 项无 `skill`（该离线 profile 原本已 disabled `tool-skill`）；standard 与 cordis 各 **6 项**（含 `computer-use`）、工具面 34 项含 `skill`、提示词含 `<available_skills>` 目录。动态补技能：probe 启动后向全局层注册 `zz-shadow-probe`，blackpigmodel 仍 **0 项**、blackpig-worker 变 **5 项**（含新技能），`skills/change` 监听生效且仅协调者遮蔽。详细原文见 `shadow-result.json`。
+- **`README.md` / `CHANGELOG.md` / `verify.ps1`**：README 文件说明与新增「skills/list 隐藏全部技能」节；verify 字节表 `section-mute 13654 → 18365`、新增 `ctx.inject(['skills'])` / `blackpig-shadow` / `modelInvocable: false` / `userInvocable: false` 及 `skill-filesystem disabled` 静态断言；保持 UTF-8 BOM（EF BB BF）、PS 7.7.1 与 5.1 Parser 均 0 errors。离线 `verify.ps1 -Profile livetest -StrictSizes`（三 HOME 离线）**exit 0 / FAIL 0 / WARN 0**，25 文件齐全、section-mute 18365 字节 [OK]；`node --check section-mute.mjs` exit 0。
+
 ## 2026-12-17（同版本 1.2.0；离线 livetest 末次验收补遗：报告已回后的下一步、read-error 真宿主对照、等待对象）
 
 **仅改 `_bp-vhome` livetest 工作副本；生产/发布/重启/外网均未触碰。** 证据与逐项计数见 `_tmp\bp-handoff-audit-20261217\acceptance.md`（假 provider 真离线宿主；新版 REPORT-WAITING 真宿主结果在 `_bp-vhome\evidence\_acceptance-20261217\`；旧 `_integration-20261217` 49 项为旧文案历史结果，不覆盖）。

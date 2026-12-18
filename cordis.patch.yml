@@ -130,8 +130,13 @@
             sampleOverCapGlobResults: false
         - id: tool-jobs
           name: "@deepseek-ai/dsh-tool-jobs"
+        # ── 2026-12-18：协调者不加载任何 SKILL；skills/list 为空 ─────────────
+        # 该 preset 层的 skill-filesystem provider 会让 blackpigmodel 的 skills/list
+        # 列出项目/用户/自定义目录技能；协调者没有 skill 工具，tool-skill 已 disabled，
+        # 这里把 skill-filesystem 也禁用。worker 用各自 preset，不受影响。
         - id: skill-filesystem
           name: "@deepseek-ai/dsh-skill-filesystem"
+          disabled: true
         # ── 2026-12-13：禁用 tool-skill（提示词残留 ⑦）─────────────────────────
         # 事实：协调者工具表 14 个里没有 `skill`（被 guard 裁掉），但本插件仍在
         # 每个 step 经 `agent/pre-step` 注入一条 user message：

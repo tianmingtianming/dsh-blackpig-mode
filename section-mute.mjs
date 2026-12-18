@@ -35,6 +35,33 @@
  * persona / goal / present 等仍生效的说明。失败取向与原实现一致：任何异常只记
  * 日志、原样返回 decision，绝不让遮蔽失败打断组装。
  *
+ * ── 2026-12-18 扩展：黑猪协调者不列出任何 skill ───────────────────────────
+ *
+ * 宿主 `dsh-web-app/cua.patch.yml` 的 `cua-windows` 默认 `offerSkill: true`，
+ * `@deepseek-ai/dsh-cua` 通过 `ctx.inject(['skills'])` 在**全局** skill registry
+ * 注册 `computer-use`；另外 `office`、`diagnose-windows-sandbox-acl` 等由全局
+ * provider 提供。协调者 preset 里原来还挂着自己的 `skill-filesystem`（供项目/
+ * 用户/自定义目录技能），所以 blackpigmodel 的 `skills/list` 仍会列出 5 个技能，
+ * 尽管工具面没有 `skill`、`tool-skill` 已 disabled、system prompt 也没有技能目录。
+ * 用户要求协调者不加载任何 SKILL、`skills/list` 为空。
+ *
+ * 两层修复（只作用于 blackpigmodel preset）：
+ *   1. 包内 `cordis.patch.yml` 把 blackpigmodel 的 `skill-filesystem` 置为
+ *      disabled（不再扫描项目/用户/自定义技能目录；黑猪协调者本来就没有 `skill`
+ *      工具）。
+ *   2. 本模块只在 coordinator 模式（worker 模式不做）里 `ctx.inject(['skills'])`，
+ *      读取全局层技能名并为每个名字注册同名的 preset 层影子（`source: 'runtime'`、
+ *      `provider: 'blackpig-shadow'`、`modelInvocable: false`、
+ *      `userInvocable: false`、`content: ''`）。skills 注册表按 scope 分层，最近
+ *      一层同名直接胜出；`skills/list` 再按 `isUserInvocable` 过滤，于是协调者
+ *      得到空目录。监听 `skills/change` 补齐后来新增的全局技能。全局 CUA
+ *      provider 与 `offerSkill` 配置不动；worker / standard / cordis 等其它模式照常
+ *      看到原有技能。
+ *
+ * `ctx.skills.register()` 要求非空 `description`（空串会抛
+ * `SKILL_INVALID_DEFINITION`），所以给一句占位说明；影子不可调用，描述不会到达
+ * 模型。
+ *
  * @module blackpig-model/section-mute
  */
 
@@ -43,6 +70,9 @@ export const name = 'blackpig-section-mute'
 
 /** 需要 `systemPrompt` 服务；没有它就不能注册段。 */
 export const inject = ['systemPrompt']
+
+/** 影子技能统一使用的占位 description（`ctx.skills.register()` 要求非空）。 */
+const SHADOW_SKILL_DESCRIPTION = 'Shadowed in Black Pig mode; skills are not offered to the coordinator.'
 
 /** 目标段：`[段名, 已知 order 兜底]`。只用于默认的 coordinator 模式。 */
 const TARGETS = [
@@ -127,6 +157,62 @@ const WORKER_REDACT_SECTIONS = new Map([
 ])
 
 /**
+ * 在 coordinator preset scope 内注册与全局层同名、不可调用的影子技能，
+ * 让 `skills/list`（按 `isUserInvocable` 过滤）对黑猪协调者返回空目录。
+ *
+ * 只读全局层（`skills.list({})` 省略 scope 即 global）：preset 层自己的影子不会
+ * 反过来被枚举。所有全局技能都被遮蔽（不只是 userInvocable 的），这样模型目录/
+ * 直接加载也拿不到；worker 模式不调用本函数，其它模式不挂本插件。
+ *
+ * @param ctx - preset scope 的插件上下文（用于 `ctx.inject` 等待 skills 服务）。
+ * @param warn - 本模块的 warn 记录函数。
+ */
+function registerSkillShadows(ctx, warn) {
+  try {
+    ctx.inject(['skills'], (skillsCtx) => {
+      const shadowed = new Set()
+      let refreshing = false
+      const refresh = async () => {
+        if (refreshing) return
+        refreshing = true
+        try {
+          const skills = await skillsCtx.skills.list({})
+          for (const skill of skills) {
+            const name = skill?.name
+            if (typeof name !== 'string' || name === '' || shadowed.has(name)) continue
+            try {
+              skillsCtx.skills.register({
+                name,
+                description: SHADOW_SKILL_DESCRIPTION,
+                source: 'runtime',
+                provider: 'blackpig-shadow',
+                invocation: { modelInvocable: false, userInvocable: false },
+                content: '',
+              })
+              shadowed.add(name)
+            } catch (error) {
+              warn(`could not shadow skill "${name}": ${error instanceof Error ? error.message : String(error)}`)
+            }
+          }
+        } catch (error) {
+          warn(`could not list global skills for shadowing: ${error instanceof Error ? error.message : String(error)}`)
+        } finally {
+          refreshing = false
+        }
+      }
+      refresh()
+      try {
+        skillsCtx.on('skills/change', () => { refresh() })
+      } catch (error) {
+        warn(`could not watch the skill catalog for shadowing: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+  } catch (error) {
+    warn(`could not register the skill shadows: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
  * @param ctx - preset scope 的插件上下文。
  * @param config - 该行的 `config`：`{ enabled, mode }`。
  *   mode 默认 `'coordinator'`（原行为不变）；`'worker'` 只静音 CUA 段并删掉
@@ -153,6 +239,10 @@ export function apply(ctx, config) {
   const shadowSections = workerMode ? [] : TARGETS
   const muteSections = workerMode ? new Set() : MUTE_SECTIONS
   const redactSections = workerMode ? WORKER_REDACT_SECTIONS : REDACT_SECTIONS
+
+  // ── 技能目录：协调者不显示任何 skill（worker 模式不碰）───────────────────
+  // 只在 coordinator 模式注册；只属于本 preset scope，不碰全局注册表。
+  if (!workerMode) registerSkillShadows(ctx, warn)
 
   // ── 第一层：同名空段遮蔽（原有机制，对 global 段可靠） ──────────────────
   for (const [sectionName, fallbackOrder] of shadowSections) {

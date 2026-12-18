@@ -128,7 +128,7 @@ $expected = [ordered]@{
     'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
     'blackpig-subagent-model.mjs' = 24821  # 2026-12-17 实测（provider/model opaque value ids allow slashes; effort cleared on model switch）
     'client.js'           = 42523  # 2026-12-17 实测（failed save restores previous selection + includes RPC reason + closes foreign popovers before open）
-    'guard-v10.mjs'       =  228136  # 2026-12-16 实测（失败闸只认错误原文片段；字节以本表为准）
+    'guard-v10.mjs'       =  231725  # 2026-12-18 实测（RC4 setRoot 退出清理本 agent 根选择记录 + 切回黑猪补装过滤 root；字节以本表为准）
     'blackpig-roster.mjs' =   227207  # 2026-12-17 实测（item3/4/5/6 + 轮次 key）；字节以本表为准
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 42618  # 2026-12-17 实测（markReported/markCtxAtStart 按真实轮次；无 roundId 多候选拒写）
@@ -142,7 +142,7 @@ $expected = [ordered]@{
     'blackpig-watchdog.mjs'   =   144485  # 2026-12-17 实测（R1 read-error + subagent/end.runId 传轮次）；字节以本表为准
     'subtalk.mjs'         =  67217  # 2026-12-17 实测（accepted send 调 rearm + missions round）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
-    'section-mute.mjs'    =  13654  # 2026-12-16 实测（section 异常兜底不打断瀑布）
+    'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
     'compat.mjs'          = 75457   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
     'package.json'        =  1403  # 2026-12-17 实测：version 1.2.0，根导出供 client 行发现（1,403 B）；无 BOM
     'README.md'           =  100417  # 2026-12-16 实测（skipSizeCheck）
@@ -779,8 +779,13 @@ try {
         $muteText = Get-Content -LiteralPath $mutePath -Raw -Encoding UTF8
         if (-not $muteText.Contains('harness:source')) { [void]$personaProblems.Add('section-mute.mjs 缺 harness:source') }
         if (-not $muteText.Contains('app:web-surface')) { [void]$personaProblems.Add('section-mute.mjs 缺 app:web-surface') }
+        if (-not $muteText.Contains("ctx.inject(['skills']")) { [void]$personaProblems.Add('section-mute.mjs 缺 ctx.inject(skills)') }
+        if (-not $muteText.Contains("provider: 'blackpig-shadow'")) { [void]$personaProblems.Add('section-mute.mjs 缺 blackpig-shadow') }
+        if (-not $muteText.Contains('modelInvocable: false')) { [void]$personaProblems.Add('section-mute.mjs 缺 modelInvocable: false') }
+        if (-not $muteText.Contains('userInvocable: false')) { [void]$personaProblems.Add('section-mute.mjs 缺 userInvocable: false') }
     }
     if (-not $cordisRaw.Contains('id: section-mute')) { [void]$personaProblems.Add('cordis.patch.yml 缺 section-mute 挂载行') }
+    if (-not ($cordisRaw -match '(?ms)- id: skill-filesystem\s*\r?\n\s*name: "@deepseek-ai/dsh-skill-filesystem"\s*\r?\n\s*disabled: true')) { [void]$personaProblems.Add('cordis.patch.yml skill-filesystem 未禁用（协调者应不加载任何 skill）') }
 } catch {
     [void]$personaProblems.Add('读取失败: ' + $_.Exception.Message)
 }
@@ -1009,6 +1014,16 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
     if (Test-Path -LiteralPath $guardV10Path -PathType Leaf) {
         $guardV10Text = Get-Content -LiteralPath $guardV10Path -Raw -Encoding UTF8
         if (-not $guardV10Text.Contains("'blackpig_query'")) { [void]$worklogProblems.Add('guard-v10.mjs 的 DEFAULT_KEEP 缺 blackpig_query') }
+        # 2026-12-18 RC4 tools.setRoot 兼容：退出黑猪必须清掉 guard 自己的 agent-scope
+        # 根选择记录（否则 session scope 留下 unavailable 的最近 root），切回黑猪须补装过滤 root。
+        foreach ($needle in @(
+            'const toolRootsOf = (agent) =>',
+            'state.rc4Roots === true',
+            'roots.delete(agent)',
+            'installCoordinatorRoot(agent)'
+        )) {
+            if (-not $guardV10Text.Contains($needle)) { [void]$worklogProblems.Add("guard-v10.mjs 的 RC4 根选择恢复契约缺 $needle") }
+        }
     }
     # (d3) 批次 11：blackpig_subagent_preset 的复用 / CLOSE / 降级回执。
     # CLOSE（parseCloseDirective）与「CLOSE 先于 duplicate-task」已由 (g) 的任务台账断言覆盖，不重复。
