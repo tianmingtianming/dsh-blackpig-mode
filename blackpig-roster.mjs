@@ -71,6 +71,12 @@ import {
 } from './blackpig-task-list.mjs'
 // 工具优先匹配（提案，2026-12-18）：纯函数模块，无 ctx/fs/host 依赖。
 import { createGrant, matchModes, rosterFingerprint, verifyGrant } from './tool-first-match.mjs'
+import {
+  isTaskBoundToChild,
+  occupancyDecision,
+  rejectionMessage,
+  questionTaskMatches,
+} from './blackpig-task-occupancy.mjs'
 
 /**
  * 工具优先派活的 grant 表：进程内、按会话 id 索引。
@@ -1928,6 +1934,14 @@ export const QUERY_NEAR_REQUIRED_MESSAGE =
 /** 名单里「上下文占用」的过滤阈值：与复用门槛同一个数（`ctx >= 65%` 不列）。 */
 const QUERY_CTX_MAX_PCT = 65
 
+/**
+ * 2026-12-19: one occupancy decision for all new-task paths.
+ * Unknown occupancy is not a hard blocker; a known value >=65 is.
+ */
+function newTaskOccupancyOf(ctx, childId) {
+  return occupancyDecision(ctxOccupancyForQuery(ctx, childId))
+}
+
 /** `detail` 返回正文的上限（UTF-8 字节）：超了做「开头 + 结尾」的结构化截断。 */
 const QUERY_DETAIL_MAX_BYTES = 64 * 1024
 
@@ -3153,7 +3167,16 @@ export function apply(ctx, config) {
     }
     const catalog = await readCallerChildCatalog(ctx, sub, sender, signal)
     if (catalog.searched !== true) return null
-    return catalog.rows.filter((row) => row?.mode === 'continuable')
+    const rows = catalog.rows.filter((row) => row?.mode === 'continuable')
+    // New-task candidates only: workers at/above the occupancy cutoff are not
+    // recommended or forced into reuseId/fresh choice. Already-bound work is
+    // handled by explicit reuse/send validation below, not by hiding it here.
+    const out = []
+    for (const row of rows) {
+      const decision = newTaskOccupancyOf(ctx, row?.id)
+      if (decision.eligible) out.push(row)
+    }
+    return out
   }
 
   /**
@@ -3681,6 +3704,33 @@ export function apply(ctx, config) {
             `reuseId resolved to ${resolved.id}, which is not a reusable worker of this conversation.`,
             { stop: true },
           )
+        }
+
+        // 2026-12-19: explicit reuseId is allowed only for work already bound to
+        // this child, or for a worker below the occupancy cutoff. A high-ctx
+        // worker cannot start a new task just because the caller passed an id.
+        const boundTask = isTaskBoundToChild(callerSessionId, taskSlug, resolved.id)
+        if (!boundTask) {
+          const decision = newTaskOccupancyOf(ctx, resolved.id)
+          if (!decision.eligible) {
+            return failure(
+              'reuse-task-occupancy-blocked',
+              rejectionMessage({ code: 'reuse-task-occupancy-blocked', action: 'start a new task', worker: resolved.id, pct: decision.percent }),
+              { stop: false, presetId, degraded: ['reuse-task-occupancy-blocked'] },
+            )
+          }
+        }
+
+        // A new task must be registered on the named question before sending.
+        // The durable task id comes from `task`, never from a keyword in prose.
+        if (!boundTask && questionId !== '') {
+          if (!questionTaskMatches(questionOwnerSessionId, questionId, taskSlug)) {
+            return failure(
+              'question-task-mismatch',
+              `question ${questionId} is not registered for task ${taskSlug}. Register the question with its durable task id before assigning a reused worker; no message was sent.`,
+              { stop: false, presetId, degraded: ['question-task-mismatch'] },
+            )
+          }
         }
 
         // ── 批二③：`reuseId` 的模式必须与本次 `preset` 一致 ──────────────────
@@ -4457,7 +4507,7 @@ export function apply(ctx, config) {
             type: 'string',
             description:
               'Cold-resume an existing reusable worker instead of starting a new one: a full childSessionId ' +
-              'or an unambiguous prefix. Required (or `fresh: true`) when reusable workers exist.',
+              'or an unambiguous prefix. Only workers below 65% context are offered for new tasks; a high-context worker may continue only work already bound to its task. Required (or `fresh: true`) when other reusable workers exist.',
           },
           fresh: {
             type: 'boolean',
@@ -4517,7 +4567,7 @@ export function apply(ctx, config) {
         '`no arguments` → global tool/skill index; before first dispatch or if lost/stale. ' +
         '`near: <absolute path>` → workers whose work touched it; before dispatch or after `reusable-worker-exists`. ' +
         // 2026-12-01：near:* 实际过滤 ctx >= 65% 的 worker，不再声称 FULL worker list。
-        '`near: *` → every worker\'s label/status/ctx; who\'s working/stuck; cheap, read-only. ' +
+        '`near: *` → workers below 65% context with label/status/ctx; who\'s working/stuck; cheap, read-only. ' +
         // 2026-12-01：detail 超过 64 KB 会截断为头 32 KB + 尾 4 KB，不再声称 full。
         '`detail: <id>` → worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, `[truncated: ...]`), ctx usage; never re-dispatch to re-read. ' +
         '`search: <keyword>` → hits in your own history; not files. ' +
@@ -4532,7 +4582,7 @@ export function apply(ctx, config) {
             type: 'string',
             description:
               // 2026-12-01：实际是双向前缀匹配；文件会命中记录其父目录的 worker，且 "*" 同样过滤 ctx >= 65%。
-              'An absolute path this job will touch; bidirectional prefix matching: a file path also matches workers that recorded its parent directory. "*" lists every worker in this tree with label/status/ctx, except ctx >= 65%; no path detail. Optional: omit it (or pass an empty string) for the global tool/skill index; a non-empty relative path or a non-string value is refused.',
+              'An absolute path this job will touch; bidirectional prefix matching: a file path also matches workers that recorded its parent directory. "*" lists workers in this tree below 65% context with label/status/ctx; no path detail. Optional: omit it (or pass an empty string) for the global tool/skill index; a non-empty relative path or a non-string value is refused.',
           },
           detail: {
             type: 'string',

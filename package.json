@@ -25,6 +25,7 @@
     "blackpig-crash-reconcile.mjs",
     "blackpig-retention.mjs",
     "blackpig-missions.mjs",
+    "blackpig-task-occupancy.mjs",
     "file-info.mjs",
     "section-mute.mjs",
     "blackpig-roster.mjs",

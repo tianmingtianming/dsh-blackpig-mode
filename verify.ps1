@@ -121,32 +121,33 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-18 对齐）：package.json 的 files[] 共 25 项，**全部**在这张表里；
+    # 覆盖口径（2026-12-18 对齐）：package.json 的 files[] 共 27 项，**全部**在这张表里；表内共 28 项（files[] 27 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
+    'cordis.patch.yml'    =  51827  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
     'blackpig-subagent-model.mjs' = 28126  # 2026-12-17 实测（provider/model opaque value ids allow slashes; effort cleared on model switch）
-    'client.js'           = 52708  # 2026-12-17 实测（failed save restores previous selection + includes RPC reason + closes foreign popovers before open）
+    'client.js'           = 82210  # 2026-12-19 实测（仅离线候选：会话面板不再渲染原始请求/来源正文；D8满载仅compact圆点迁移；分组+Picker边界）
     'guard-v10.mjs'       =  231725  # 2026-12-18 实测（RC4 setRoot 退出清理本 agent 根选择记录 + 切回黑猪补装过滤 root；字节以本表为准）
-    'blackpig-roster.mjs' =   236834  # 2026-12-18 实测（LF 入库口径；q15 去重 + q16 无参引导两句 + q19 question/prompt/query 去重 + near 空值等价无参修正 + nextAction 嵌套例）；字节以本表为准
+    'blackpig-roster.mjs' =   239221  # 2026-12-18 实测（LF 入库口径；q15 去重 + q16 无参引导两句 + q19 question/prompt/query 去重 + near 空值等价无参修正 + nextAction 嵌套例）；字节以本表为准
     'tool-first-match.mjs' =    8156  # 2026-12-18 实测（LF 入库口径；match-required nextAction 改用 {tools:{indices:[...]},task:"<slug>"}）；字节以本表为准
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 42618  # 2026-12-17 实测（markReported/markCtxAtStart 按真实轮次；无 roundId 多候选拒写）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  26590  # 2026-12-16 实测（待齐提醒去重忽略 running 易变耗时）
-    'blackpig-task-list.mjs' = 103409  # 2026-12-18 q19 实测（咨询说明只在参数；question-workers-pending 拒绝句去重保留强提醒；字节以本表为准）
+    'blackpig-task-occupancy.mjs' = 4350  # 2026-12-19 实测（共享任务占用策略 helper；与 task-list/roster/subtalk 同批）
+    'blackpig-task-list.mjs' = 104423  # 2026-12-18 q19 实测（咨询说明只在参数；question-workers-pending 拒绝句去重保留强提醒；字节以本表为准）
     'blackpig-coverage-gate.mjs' = 16280  # 2026-12-15 实测（rc.2 无 tools.resolve ⇒ visible/names/getAll 三路探测；字节以本表为准）
     'blackpig-msg-ack.mjs' =  34303  # 2026-12-16 实测（timeout 后可被真实 claimed/discarded 确认）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
     'blackpig-file-guard.mjs' =   215747  # 2026-12-18 q20 实测（只读 shell 命令先豁免/影子记录 + 受控工人 pwsh 描述/开场提示 + 缩短 scope-required + readOnly 冻结结果提示回落 + 下游异常 await 释放；查看器白名单接线已撤销；SCOPE_EXEMPT 39→45，写锁/审批/既有声明不变；字节以本表为准）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   =   144485  # 2026-12-17 实测（R1 read-error + subagent/end.runId 传轮次）；字节以本表为准
-    'subtalk.mjs'         =  66996  # 2026-12-18 q19 实测（send 说明删 brief 契约重复句，OUT 证据形式保留；字节以本表为准）
+    'subtalk.mjs'         = 73185  # 2026-12-18 q19 实测（send 说明删 brief 契约重复句，OUT 证据形式保留；字节以本表为准）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
     'compat.mjs'          = 75482   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
-    'package.json'        =  1464  # 2026-12-18 实测（LF 入库口径）：version 1.2.0，files[] 新增 blackpig-read-command.mjs；无 BOM
+    'package.json'        = 1499  # 2026-12-18 实测（LF 入库口径）：version 1.2.0，files[] 新增 blackpig-read-command.mjs；无 BOM
     'README.md'           =  126830  # 2026-12-18 实测（只读 shell 免票与保守边界节；skipSizeCheck）
     'CHANGELOG.md'        = 142269  # 2026-12-18 实测（只读 shell 免票条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
@@ -1720,8 +1721,32 @@ process.exit(failures === 0 ? 0 : 1)
             [void]$worklogProblems.Add('blackpig-subagent-model.mjs 仍用 isId 校验 provider/model（会拒含 / 的合法 ID）')
         }
         foreach ($needle in @('setOverride(previous)', '未能保存子代理模型设置，请重试', 'choice.key === selectedKey')) {
-            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺模型保存失败恢复/精确匹配 needle $needle") }
+                    }
+        # 2026-12-19 panel layout fix: one scroll body, wrap long IDs/Chinese text/unbroken strings, no fixed 28px id column.
+        foreach ($needle in @('overflow-wrap:anywhere', 'overscroll-behavior:contain', 'grid-template-columns:max-content minmax(0,1fr)', 'PANEL_SLUG}-taskTop', 'PANEL_SLUG}-taskId', 'PANEL_SLUG}-taskMeta')) {
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 panel layout needle $needle") }
         }
+        foreach ($legacy in @('grid-template-columns:28px 1fr auto', 'slice(0, 8) · ')) {
+            if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含 panel layout 旧串 $legacy") }
+        }
+        # 2026-12-19 user-facing panel must not render the original request section, label or request text.
+        # Durable per-task request binding stays in server data/RPC; only the panel view is removed.
+        foreach ($legacy in @('原始请求', 'originalRequest', 'PANEL_SLUG}-taskSource', '来源：', 'distinctRequests')) {
+            if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍渲染原始请求字段 $legacy") }
+        }
+        # 2026-12-19 display-only grouping（取代全局 newest-first）：未决先于已关闭，组内按创建索引倒序；源顺序/索引/计数/存储不改。
+        foreach ($needle in @('const panelDisplayGroup = item => {', "return status === 'answered' || status === 'dropped' ? 'closed' : 'unresolved';", '.map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))', "a.group === 'unresolved' ? -1 : 1", "'data-display-group': group", 'orderedItems.map(({ it, index, group }) => {')) {
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 panel grouping needle $needle") }
+        }
+        if ($smClient.Contains('.sort((a, b) => b.index - a.index)')) { [void]$worklogProblems.Add('client.js 仍是全局 newest-first 排序（新口径要求 unresolved 先于 closed）') }
+        # 2026-12-19 bottom Picker 403 CSS bug: fit-content menu grew to the nowrap long-name max-content width (808.5px).
+        foreach ($needle in @('width:min(420px,calc(100vw - 24px));min-width:min(240px,calc(100vw - 24px));max-width:min(420px,calc(100vw - 24px));min-height:0', '.${SLUG}-groups:not([hidden]){display:flex;flex-direction:column;gap:2px;min-width:0;max-width:100%;min-height:0;overflow-x:hidden;overflow-y:auto}', '.${SLUG}-option{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:100%;min-width:0;max-width:100%;min-height:34px')) { if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 Picker 长名边界 needle $needle") } }
+        if ($smClient.Contains('flex-direction:column;width:fit-content;min-width:min(240px')) { [void]$worklogProblems.Add('client.js Picker 菜单仍是 fit-content（长 nowrap 模型名会撑出视口）') }
+        # 2026-12-19 D8 compact footprint: narrow chip shows only status dot, natural 21px width; full summary still in aria-label/title and popover untouched.
+        foreach ($needle in @('.${PANEL_SLUG}-chip.compact{gap:0;padding:0 6px;flex:none;justify-content:center}')) { if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 D8 compact footprint needle $needle") } }
+        foreach ($legacy in @('compactGlyph', 'gap:5px;padding:0 7px;flex:none')) { if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含旧 D8 42px compact 占位 $legacy") } }
+        # 2026-12-19 responsive relocation: only our header entry is unregistered when saturated; action lives in our Picker menu; timer returns compact header when fit; native/peer CSS untouched.
+        foreach ($needle in @('const panelPlacement = {', 'function registerHeaderPanel()', 'function unregisterHeaderPanel()', 'registerHeaderPanel();', 'requestRelocation(trailing, known)', 'data-dsh-blackpig-panel-action', "'data-dsh-blackpig-panel-dialog': 'picker'", '会话面板入口已移入本菜单', "maxWidth: 'clamp(48px, 16vw, 100px)'", 'useMovedPanel(sessionId, panelRelocated, trigger)')) { if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 relocation needle $needle") } }
     }
 
     # (g) 任务台账（批次三）：落盘 / 上限 / 两条关闭路径 / 不自动过期 / 纯叶子模块
@@ -1806,6 +1831,27 @@ process.exit(failures === 0 ? 0 : 1)
             }
             if ($filesList -notcontains 'blackpig-read-command.mjs') {
                 [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-read-command.mjs')
+            }
+            if ($filesList -notcontains 'blackpig-task-occupancy.mjs') {
+                [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-task-occupancy.mjs')
+            }
+            if ($filesList.Count -ne 27) {
+                [void]$worklogProblems.Add("包 package.json 的 files[] 应为 27 项，实际 $($filesList.Count) 项")
+            }
+            if ($expected.Count -ne 28) {
+                [void]$worklogProblems.Add("verify.ps1 字节表应为 28 项（files[] 27 + package.json），实际 $($expected.Count) 项")
+            }
+            $occPath = Join-Path $pkgDir 'blackpig-task-occupancy.mjs'
+            if (-not (Test-Path -LiteralPath $occPath -PathType Leaf)) {
+                [void]$worklogProblems.Add('缺 blackpig-task-occupancy.mjs（共享占用策略 helper）')
+            } else {
+                $occText = Get-Content -LiteralPath $occPath -Raw -Encoding UTF8
+                foreach ($needle in @('TASK_OCCUPANCY_MAX_PCT = 65', 'export function normalizeTaskSlug', 'export function explicitTaskSlug', 'export function occupancyDecision', 'export function isTaskBoundToChild', 'export function childHasDifferentTask', 'export function rejectionMessage')) {
+                    if (-not $occText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-occupancy.mjs 缺 $needle") }
+                }
+                if ($occText -match 'percent\s*<\s*65' -or $occText -match 'percent\s*<=\s*65') {
+                    [void]$worklogProblems.Add('blackpig-task-occupancy.mjs 仍硬编码阈值而非 TASK_OCCUPANCY_MAX_PCT')
+                }
             }
         } catch {
             # 包 package.json 解析失败已由 1/5 的字节表覆盖，这里不重复计

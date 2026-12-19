@@ -192,6 +192,7 @@ const OUTPUT_SCHEMA = {
         properties: {
           id: { type: 'string' },
           text: { type: 'string' },
+          task: { type: 'string', description: 'Optional durable task slug bound to this question; used to validate reuse/direct-send associations.' },
           status: { type: 'string' },
           note: { type: 'string' },
           basis: { type: 'string' },
@@ -1281,7 +1282,11 @@ export function validateNewItems(raw) {
     }
     if (seen.has(id)) return { ok: false, reason: 'items-invalid', message: `items[${i}].id repeats "${id}" inside this call.` }
     seen.add(id)
-    items.push({ id, text })
+    const task = typeof entry.task === 'string' ? entry.task.trim() : ''
+    if (task !== '' && !/^[a-z0-9._-]{1,64}$/i.test(task)) {
+      return { ok: false, reason: 'items-invalid', message: `items[${i}].task must be a stable slug [a-z0-9._-] <=64, or be omitted.` }
+    }
+    items.push({ ...(task === '' ? {} : { task: task.toLowerCase() }), id, text })
   }
   return { ok: true, items }
 }
@@ -1381,6 +1386,7 @@ export function mergeItems(existing, incoming, options = {}) {
         id: entry.id,
         text: entry.text,
         status: 'open',
+        ...typeof entry.task === 'string' && entry.task !== '' ? { task: entry.task } : {},
         ...originRequest === '' ? {} : { request: originRequest },
         updatedAt: Date.now(),
       })
@@ -1390,6 +1396,7 @@ export function mergeItems(existing, incoming, options = {}) {
       items[at] = {
         ...items[at],
         text: entry.text,
+        ...typeof entry.task === 'string' && entry.task !== '' ? { task: entry.task } : {},
         updatedAt: Date.now(),
       }
       updated.push(entry.id)
@@ -1454,6 +1461,7 @@ function toOutputItems(items) {
     id: String(item?.id ?? ''),
     text: String(item?.text ?? ''),
     status: String(item?.status ?? 'open'),
+    ...typeof item?.task === 'string' && item.task !== '' ? { task: item.task } : {},
     ...typeof item?.note === 'string' && item.note !== '' ? { note: item.note } : {},
     ...typeof item?.basis === 'string' && item.basis !== '' ? { basis: item.basis } : {},
     ...typeof item?.reason === 'string' && item.reason !== '' ? { reason: item.reason } : {},
@@ -1542,13 +1550,14 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             type: 'array',
             minItems: 1,
             maxItems: TASK_LIST_MAX_ITEMS,
-            description: 'At least one `{ id, text }`: the questions you understand this turn to be about.',
+             description: 'At least one `{ id, text, task? }`: the questions you understand this turn to be about. `task` is the durable slug used by dispatches and sends.',
             items: {
               type: 'object',
               additionalProperties: false,
               properties: {
                 id: { type: 'string', description: 'Stable short id, e.g. `q1`. Reuse an existing id to overwrite it.' },
                 text: { type: 'string', description: 'The question in one line.' },
+                task: { type: 'string', description: 'Optional durable task slug [a-z0-9._-] <=64; bind once when the question is created so reuse and direct sends can be validated against it.' },
               },
               required: ['id', 'text'],
             },

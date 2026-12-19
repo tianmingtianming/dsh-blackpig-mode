@@ -5,12 +5,13 @@ window.__ModuleLoader__.load({
     const exports = module.exports;
     const React = require('react');
     const h = React.createElement;
-    const { useCallback, useEffect, useRef, useState, useSyncExternalStore } = React;
+    const { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } = React;
     const { createPortal } = require('react-dom');
 
     const CHANNEL = '/blackpig-subagent-model';
     const PANEL_CHANNEL = '/blackpig-session-panel';
-    const SLOT = 'conversation.input.right';
+      const SLOT = 'conversation.input.right';
+      const PANEL_HEADER_SLOT = 'conversation.session.header.utilities';
     const SLUG = 'dsh-blackpig-submodel';
     const PANEL_SLUG = 'dsh-blackpig-panel';
     const SCROLL_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp']);
@@ -34,13 +35,14 @@ window.__ModuleLoader__.load({
       `.${SLUG}-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
       `.${SLUG}-icon{display:flex;flex:none;opacity:.74}`,
       `.${SLUG}-chevron{flex:none;color:var(--dsw-alias-label-caption);transition:transform 120ms ease}`,
-      `.${SLUG}-menu{box-sizing:border-box;position:fixed;margin:0;padding:4px;display:flex;flex-direction:column;width:fit-content;min-width:min(240px,calc(100vw - 24px));max-width:min(420px,calc(100vw - 24px));max-height:min(360px,calc(100dvh - 24px));overflow:hidden;border:0;border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;z-index:1100}`,
+      // 2026-12-19 layout fix: a nowrap long model name made the fit-content drop-up grow past the viewport; bound the menu itself and let option text ellipsize.
+      `.${SLUG}-menu{box-sizing:border-box;position:fixed;margin:0;padding:4px;display:flex;flex-direction:column;width:min(420px,calc(100vw - 24px));min-width:min(240px,calc(100vw - 24px));max-width:min(420px,calc(100vw - 24px));min-height:0;max-height:min(360px,calc(100dvh - 24px));overflow:hidden;border:0;border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;z-index:1100}`,
       `.${SLUG}-settingsMenu{width:min(240px,calc(100vw - 24px))}`,
-      `.${SLUG}-groups:not([hidden]){display:flex;flex-direction:column;gap:2px;min-height:0;overflow-x:hidden;overflow-y:auto}`,
+      `.${SLUG}-groups:not([hidden]){display:flex;flex-direction:column;gap:2px;min-width:0;max-width:100%;min-height:0;overflow-x:hidden;overflow-y:auto}`,
       `.${SLUG}-group{position:relative}`,
       `.${SLUG}-group + .${SLUG}-group{margin-top:3px}`,
       `.${SLUG}-heading{position:sticky;top:0;z-index:1;margin:0;padding:4px 7px 2px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:500;line-height:16px;overflow-wrap:anywhere}`,
-      `.${SLUG}-option{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:auto;min-width:100%;min-height:34px;padding:5px 7px;border:0;border-radius:var(--dsw-radius-md);outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer}`,
+      `.${SLUG}-option{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:100%;min-width:0;max-width:100%;min-height:34px;padding:5px 7px;border:0;border-radius:var(--dsw-radius-md);outline:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer}`,
       `.${SLUG}-option:not(:disabled):hover, .${SLUG}-option:focus-visible, .${SLUG}-optionActive:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}`,
       `.${SLUG}-option:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}`,
       `.${SLUG}-selected{background:transparent}`,
@@ -61,25 +63,45 @@ window.__ModuleLoader__.load({
       `.${SLUG}-status, .${SLUG}-empty{margin:0;padding:8px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}`,
       `.${SLUG}-status.error{color:var(--dsw-alias-state-error-primary)}`,
       `.${SLUG}-help{margin:0;padding:3px 8px 6px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}`,
-      `.${PANEL_SLUG}{position:relative;display:flex;align-items:center;min-width:0;font:inherit}`,
-      `.${PANEL_SLUG}-chip{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;white-space:nowrap}`,
+      `.${PANEL_SLUG}{position:relative;display:flex;align-items:center;flex:0 1 auto;min-width:0;max-width:100%;font:inherit}`,
+      `.${PANEL_SLUG}-chip{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;white-space:nowrap;min-width:0}`,
+      // 2026-12-19 D8 compact footprint: at narrow widths show only the status dot. Natural box = 7px dot + 12px padding + 2px border = 21px (was 42px with glyph), leaving neighbour flex items their original gaps. Full summary stays in aria-label/title and the popover is unchanged.
+      `.${PANEL_SLUG}-chip.compact{gap:0;padding:0 6px;flex:none;justify-content:center}`,
       `.${PANEL_SLUG}-chip:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
       `.${PANEL_SLUG}-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-business-primary,#6ea8fe);flex:none}`,
       `.${PANEL_SLUG}-dot.running{background:#f0b35c}`,
       `.${PANEL_SLUG}-dot.done{background:#58d29b}`,
-      `.${PANEL_SLUG}-popover{box-sizing:border-box;position:fixed;width:min(640px,calc(100vw - 24px));max-height:min(480px,calc(100dvh - 24px));display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;z-index:1100;overflow:hidden}`,
-      `.${PANEL_SLUG}-head{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#2a3442);font-weight:600}`,
-      `.${PANEL_SLUG}-badge{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary);border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:999px;padding:1px 7px}`,
-      `.${PANEL_SLUG}-body{padding:10px 12px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}`,
-      `.${PANEL_SLUG}-secTitle{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dsw-alias-label-tertiary);margin:0 0 4px}`,
-      `.${PANEL_SLUG}-box{border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-md);padding:8px 10px;background:var(--dsw-alias-bg-base,transparent)}`,
-      `.${PANEL_SLUG}-taskRow{display:grid;grid-template-columns:28px 1fr auto;gap:6px;align-items:start;padding:4px 0;border-top:1px dashed var(--dsw-alias-border-l2,#2a3442)}`,
+      `.${PANEL_SLUG}-popover{box-sizing:border-box;position:fixed;width:min(640px,calc(100vw - 24px));max-width:calc(100vw - 16px);max-height:min(480px,calc(100vh - 76px));max-height:min(480px,calc(100dvh - 76px));display:flex;flex-direction:column;min-width:0;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;z-index:1100;overflow:hidden}`,
+      `.${PANEL_SLUG}-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:8px 12px;min-width:0;flex:0 0 auto;border-bottom:1px solid var(--dsw-alias-border-l2,#2a3442);font-weight:600}`,
+      `.${PANEL_SLUG}-badge{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary);border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:999px;padding:1px 7px;max-width:100%;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-headMeta{margin-left:auto;font-weight:400;opacity:.7;font-size:11px;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-body{flex:1 1 auto;min-height:0;min-width:0;padding:10px 12px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px}`,
+      `.${PANEL_SLUG}-error{min-width:0;overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap;color:var(--dsw-alias-state-error-primary)}`,
+      `.${PANEL_SLUG}-secTitle{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dsw-alias-label-tertiary);margin:0 0 4px;min-width:0;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-box{min-width:0;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-md);padding:8px 10px;background:var(--dsw-alias-bg-base,transparent);overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap}`,
+      `.${PANEL_SLUG}-emptyNote{opacity:.7;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-taskRow{display:flex;flex-direction:column;align-items:stretch;gap:4px;min-width:0;padding:8px 0;border-top:1px dashed var(--dsw-alias-border-l2,#2a3442)}`,
       `.${PANEL_SLUG}-taskRow:first-of-type{border-top:0}`,
-      `.${PANEL_SLUG}-statusPill{font-size:10px;border-radius:999px;padding:1px 7px;border:1px solid var(--dsw-alias-border-l2,#2a3442);color:var(--dsw-alias-label-secondary);white-space:nowrap}`,
+      `.${PANEL_SLUG}-taskTop{display:flex;flex-wrap:wrap;align-items:flex-start;gap:4px 8px;min-width:0}`,
+      `.${PANEL_SLUG}-taskId{flex:1 1 160px;min-width:0;font-weight:600;line-height:18px;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-statusPill{flex:0 1 auto;max-width:100%;margin-left:auto;font-size:10px;line-height:16px;border-radius:999px;padding:1px 7px;border:1px solid var(--dsw-alias-border-l2,#2a3442);color:var(--dsw-alias-label-secondary);text-align:center;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
       `.${PANEL_SLUG}-statusPill.done{color:#58d29b;border-color:#2e6b52}`,
       `.${PANEL_SLUG}-statusPill.running{color:#f0b35c;border-color:#6b4e27}`,
-      `.${PANEL_SLUG}-kv{display:grid;grid-template-columns:54px 1fr;gap:6px;padding:2px 0}`,
-      `.${PANEL_SLUG}-k{color:var(--dsw-alias-label-tertiary);font-weight:600}`,
+      `.${PANEL_SLUG}-statusPill.reported{color:#8fb8ff;border-color:#35527a}`,
+      `.${PANEL_SLUG}-statusPill.bad{color:#f2788c;border-color:#6b2e3a}`,
+      `.${PANEL_SLUG}-taskText{min-width:0;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-taskMeta{min-width:0;opacity:.7;font-size:11px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-workers{display:flex;flex-direction:column;gap:2px;min-width:0}`,
+      `.${PANEL_SLUG}-worker{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;min-width:0;font-size:11px;line-height:16px}`,
+      `.${PANEL_SLUG}-workerLabel{min-width:0;color:var(--dsw-alias-label-secondary);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-workerId{min-width:0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;opacity:.8;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-workerState{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-workerState.running{color:#f0b35c}`,
+      `.${PANEL_SLUG}-workerState.reported{color:#8fb8ff}`,
+      `.${PANEL_SLUG}-workerState.bad{color:#f2788c}`,
+      `.${PANEL_SLUG}-kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px;padding:2px 0;min-width:0}`,
+      `.${PANEL_SLUG}-k{color:var(--dsw-alias-label-tertiary);font-weight:600;white-space:nowrap}`,
+      `.${PANEL_SLUG}-kv > :last-child{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
     ].join('');
 
     const icon = (size = 16) => h('svg', {
@@ -191,19 +213,226 @@ window.__ModuleLoader__.load({
         return response.value;
       };
 
+      // Responsive placement for ONLY our panel trigger. Both entries stay on
+      // their real host slots; when header.utilities cannot hold the 21px dot
+      // trigger without making a native/peer button center-unhittable, the
+      // header renderer returns null and the discoverable action moves into
+      // our existing bottom Picker menu. No neighbor styles/DOM/global CSS.
+      const panelPlacement = {
+        relocated: false,
+        forceCompact: false,
+        trailing: new Set(),
+        knownPeers: new Set(),
+        attemptingReturn: false,
+        listeners: new Set(),
+        emit() { for (const listener of [...panelPlacement.listeners]) { try { listener(); } catch { /* keep notifying */ } } },
+        subscribe(listener) { panelPlacement.listeners.add(listener); return () => panelPlacement.listeners.delete(listener); },
+        getRelocated() { return panelPlacement.relocated; },
+        getForceCompact() { return panelPlacement.forceCompact; },
+        update(relocated, forceCompact) {
+          const nextForce = forceCompact === undefined ? panelPlacement.forceCompact : forceCompact === true;
+          if (panelPlacement.relocated === relocated && panelPlacement.forceCompact === nextForce) return;
+          panelPlacement.relocated = relocated;
+          panelPlacement.forceCompact = nextForce;
+          panelPlacement.emit();
+        },
+      };
+
       function ModelGate(props) {
         const isSubagent = props.useSession(s => s.subagent != null);
         const preset = props.useProjection('agentPreset');
         if (isSubagent || preset !== 'blackpigmodel') return null;
-        return h(React.Fragment, null, h(SessionPanelChip, props), h(Picker, props));
+        return h(Picker, props);
       }
 
+      // Header slot registration is owned by this manager so saturation can
+      // dispose ONLY our header entry (a null render would still leave a flex
+      // gap). A lightweight timer exists only while relocated and tests the
+      // counterfactual compact footprint; no host CSS/DOM or peer styles change.
+      let headerRegDispose = null;
+      let headerInjectDispose = null;
+      let relocationTimer = null;
+      let lastFailedReturnAt = 0;
+      function headerRowOf() { return typeof document === 'undefined' ? null : document.querySelector('[data-slot="conversation.session.header.utilities"]')?.parentElement ?? null; }
+      function headerKeyOf(el, index) { return el.getAttribute('aria-label') || el.getAttribute('data-bp-slot-sibling') || el.getAttribute('title') || String(el.innerText || el.className || index); }
+      function headerPeersOf(row, own) {
+        return [...row.querySelectorAll('button')].filter(el => {
+          if (own && own.contains(el)) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        }).map((el, index) => ({ key: headerKeyOf(el, index), el, r: el.getBoundingClientRect() }));
+      }
+      function registerHeaderPanel() {
+        if (headerRegDispose || headerInjectDispose) return;
+        headerInjectDispose = ctx.slots.inject(PANEL_HEADER_SLOT, () => {
+          if (headerRegDispose) return headerRegDispose;
+          headerRegDispose = ctx.slots.register({ name: PANEL_HEADER_SLOT, id: 'blackpig-session-panel:chip', order: 30 }, PanelGate);
+          return headerRegDispose;
+        });
+      }
+      function unregisterHeaderPanel() {
+        const registration = headerRegDispose;
+        headerRegDispose = null;
+        if (typeof registration === 'function') { try { registration(); } catch { /* already disposed */ } }
+        const injection = headerInjectDispose;
+        headerInjectDispose = null;
+        if (typeof injection === 'function') { try { injection(); } catch { /* already disposed */ } }
+      }
+      function predictedHeaderFits() {
+        if (typeof window === 'undefined') return false;
+        const row = headerRowOf();
+        if (!row) return false;
+        const peers = headerPeersOf(row, null);
+        if (peers.length === 0) return false;
+        const FOOTPRINT = 29; // our compact 21px dot trigger + host 8px flex gap
+        return peers.every(p => {
+          const shifted = panelPlacement.trailing.has(p.key) || !panelPlacement.knownPeers.has(p.key);
+          const center = p.r.left + p.r.width / 2 + (shifted ? FOOTPRINT : 0);
+          return center >= 0 && center <= window.innerWidth;
+        });
+      }
+      function requestRelocation(trailing, known) {
+        if (panelPlacement.relocated) return;
+        if (panelPlacement.attemptingReturn) { lastFailedReturnAt = Date.now(); panelPlacement.attemptingReturn = false; }
+        panelPlacement.trailing = new Set(trailing);
+        panelPlacement.knownPeers = new Set(known);
+        panelPlacement.relocated = true;
+        panelPlacement.forceCompact = true;
+        panelPlacement.emit();
+        unregisterHeaderPanel();
+        if (relocationTimer === null) {
+          relocationTimer = setInterval(() => {
+            if (!panelPlacement.relocated) return;
+            if (Date.now() < lastFailedReturnAt + 1500) return;
+            if (!predictedHeaderFits()) return;
+            // Predicted fit: re-register the real header entry in compact mode.
+            // PanelGate's layout effect confirms actual geometry; if it is still
+            // too tight it calls requestRelocation again and backs off 1.5s.
+            panelPlacement.relocated = false;
+            panelPlacement.attemptingReturn = true;
+            panelPlacement.emit();
+            registerHeaderPanel();
+          }, 250);
+        }
+      }
+
+      function PanelGate(props) {
+        const isSubagent = props.useSession(s => s.subagent != null);
+        const preset = props.useProjection('agentPreset');
+        const relocated = useSyncExternalStore(panelPlacement.subscribe, panelPlacement.getRelocated, () => false);
+        const forceCompact = useSyncExternalStore(panelPlacement.subscribe, panelPlacement.getForceCompact, () => false);
+        const check = useCallback(() => {
+          if (typeof document === 'undefined' || isSubagent || preset !== 'blackpigmodel') return;
+          const row = headerRowOf();
+          if (!row) return;
+          const own = row.querySelector('[data-dsh-blackpig-panel="root"]');
+          if (!own) return;
+          // Normal header render: actual geometry is ground truth. A peer is
+          // reachable only when its center is inside the viewport and hit-tests
+          // to itself or its own child. Record trailing peers for the return
+          // prediction, which uses the same insertion point.
+          const peers = headerPeersOf(row, own);
+          if (peers.length === 0) return;
+          const ownLeft = own.getBoundingClientRect().left;
+          const trailing = peers.filter(p => p.r.left >= ownLeft - 0.5).map(p => p.key);
+          const known = peers.map(p => p.key);
+          const badPeers = peers.map(p => {
+            const cx = Math.round((p.r.left + p.r.right) / 2), cy = Math.round((p.r.top + p.r.bottom) / 2);
+            const hit = document.elementFromPoint(cx, cy);
+            const inside = cx >= 0 && cx <= window.innerWidth && cy >= 0 && cy <= window.innerHeight;
+            return { key: p.key, cx, cy, inside, hitOk: !!hit && (hit === p.el || p.el.contains(hit)), hit: hit ? hit.tagName + '.' + String(hit.className || '').slice(0, 50) : null };
+          }).filter(p => !p.inside || !p.hitOk);
+          panelPlacement.lastUnhit = badPeers;
+          const unhittable = badPeers.length > 0;
+          // Relocation is only for the compact dot trigger (<=25px) when the
+          // toolbar is overcrowded. The normal expanded wide chip keeps its
+          // historical right-header presentation even if auxiliary native
+          // controls are tight; never churn registrations/unmount an open dialog.
+          if (unhittable && own.getBoundingClientRect().width <= 25) { requestRelocation(trailing, known); return; }
+          panelPlacement.trailing = new Set(trailing);
+          panelPlacement.knownPeers = new Set(known);
+          if (panelPlacement.attemptingReturn) panelPlacement.attemptingReturn = false;
+        }, [isSubagent, preset]);
+        useLayoutEffect(() => {
+          if (isSubagent || preset !== 'blackpigmodel') return undefined;
+          let scheduled = false;
+          const schedule = () => { if (scheduled) return; scheduled = true; const raf = window.requestAnimationFrame(() => { scheduled = false; check(); }); return raf; };
+          check();
+          window.addEventListener('resize', schedule);
+          const row = headerRowOf();
+          const observer = typeof MutationObserver === 'function' && row ? new MutationObserver(schedule) : null;
+          if (observer && row) observer.observe(row, { childList: true, subtree: true });
+          return () => { window.removeEventListener('resize', schedule); if (observer) observer.disconnect(); };
+        }, [isSubagent, preset, check]);
+        if (isSubagent || preset !== 'blackpigmodel') return null;
+        if (relocated) return null;
+        return h(SessionPanelChip, { ...props, forceCompact });
+      }
+
+      const PANEL_WORKER_LABELS = { running: '运行中', reported: '已回报', failed: '失败', timeout: '超时', 'empty-report': '空报告', 'read-error': '回报异常', stale: '已过期' };
+      const panelWorkerState = value => String(value ?? '').trim().toLowerCase();
+      const panelWorkerRawState = worker => worker?.stale === true ? 'stale' : panelWorkerState(worker?.status);
+      const panelWorkerStatusLabel = state => PANEL_WORKER_LABELS[state] ?? (state || '未知');
+      const panelWorkerShortId = id => { const s = String(id ?? '').trim(); return s === '' ? '无 ID' : (s.length > 8 ? s.slice(0, 8) : s); };
+      const panelWorkerAssignmentLabel = worker => {
+        for (const key of ['assignmentLabel', 'assignment', 'label']) {
+          const value = worker?.[key];
+          if (typeof value === 'string' && value.trim() !== '') return value.trim();
+        }
+        return '';
+      };
+      const panelTaskRunning = item => (Array.isArray(item?.workers) ? item.workers : []).some(worker => panelWorkerRawState(worker) === 'running');
+      const panelRunningCounts = items => ({
+        tasks: items.filter(panelTaskRunning).length,
+        workers: (() => {
+          const ids = new Set();
+          for (const item of items) for (const worker of (Array.isArray(item?.workers) ? item.workers : [])) {
+            if (panelWorkerRawState(worker) !== 'running') continue;
+            const id = String(worker?.childSessionId ?? '').trim();
+            if (id !== '') ids.add(id);
+          }
+          return ids.size;
+        })(),
+      });
+      const panelTaskDisplay = item => {
+        const status = panelWorkerState(item?.status);
+        if (status === 'answered') return { label: '已完成', cls: 'done' };
+        if (status === 'dropped') return { label: '已放弃', cls: '' };
+        if (status === 'needs_user') return { label: '待用户', cls: '' };
+        if (status === 'deferred') return { label: '已暂缓', cls: '' };
+        const workers = (Array.isArray(item?.workers) ? item.workers : []).filter(worker => panelWorkerRawState(worker) !== 'stale');
+        const states = workers.map(worker => panelWorkerRawState(worker));
+        if (states.length > 0) {
+          if (states.includes('running')) return { label: '进行中', cls: 'running' };
+          if (states.every(state => state === 'reported')) return { label: '已回报·待验收', cls: 'reported' };
+          const failed = states.filter(state => state === 'failed').length;
+          const timedOut = states.filter(state => state === 'timeout').length;
+          if (failed > 0 && timedOut > 0) return { label: '失败·超时', cls: 'bad' };
+          if (failed > 0) return { label: '失败', cls: 'bad' };
+          if (timedOut > 0) return { label: '超时', cls: 'bad' };
+          if (states.includes('empty-report')) return { label: '空报告', cls: 'bad' };
+          if (states.includes('read-error')) return { label: '回报异常', cls: 'bad' };
+          if (states.includes('reported')) return { label: '部分已回报', cls: 'reported' };
+        }
+        if (status === 'checking') return { label: '已登记', cls: '' };
+        return { label: '待派活', cls: '' };
+      };
+      // Display-only grouping. Only answered/dropped are closed; every other
+      // status (running/checking, open/awaiting dispatch, deferred, needs_user,
+      // returned-but-unanswered/reported, failed/timeout/read-error and unknown)
+      // stays unresolved. This projector never mutates items or their storage.
+      const panelDisplayGroup = item => {
+        const status = panelWorkerState(item?.status);
+        return status === 'answered' || status === 'dropped' ? 'closed' : 'unresolved';
+      };
+
       function SessionPanelChip(props) {
-        const { sessionId } = props;
+        const { sessionId, forceCompact = false } = props;
         const [open, setOpen] = useState(false);
         const [data, setData] = useState(null);
         const [err, setErr] = useState(null);
         const [placement, setPlacement] = useState(null);
+        const [compact, setCompact] = useState(() => forceCompact === true || (typeof window !== 'undefined' && window.innerWidth < 900));
         const anchor = useRef(null);
         const pop = useRef(null);
         const mounted = useRef(true);
@@ -236,6 +465,19 @@ window.__ModuleLoader__.load({
           return () => { mounted.current = false; clearInterval(timer); };
         }, [refresh]);
 
+        useLayoutEffect(() => {
+          const measure = () => {
+            const el = anchor.current;
+            const hostWidth = el?.parentElement?.parentElement?.getBoundingClientRect?.().width || window.innerWidth;
+            setCompact(forceCompact === true || window.innerWidth < 900 || hostWidth < 820);
+          };
+          measure();
+          window.addEventListener('resize', measure);
+          const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+          if (ro && anchor.current?.parentElement) ro.observe(anchor.current.parentElement);
+          return () => { window.removeEventListener('resize', measure); if (ro) ro.disconnect(); };
+        }, [forceCompact]);
+
         useEffect(() => {
           if (!open) return undefined;
           refresh();
@@ -244,10 +486,13 @@ window.__ModuleLoader__.load({
             const r = anchor.current.getBoundingClientRect();
             const w = pop.current.offsetWidth;
             const hgt = pop.current.offsetHeight;
-            const edge = 12;
+            const edge = 8;
+            const gap = 6;
+            const maxLeft = Math.max(edge, window.innerWidth - w - edge);
+            const maxTop = Math.max(edge, window.innerHeight - hgt - edge);
             setPlacement({
-              left: Math.max(edge, Math.min(r.right - w, window.innerWidth - w - edge)),
-              top: r.top - hgt - 8 >= edge ? r.top - hgt - 8 : Math.min(r.bottom + 8, window.innerHeight - hgt - edge),
+              left: Math.max(edge, Math.min(r.left, maxLeft)),
+              top: Math.max(edge, Math.min(r.bottom + gap, maxTop)),
             });
           };
           place();
@@ -258,31 +503,45 @@ window.__ModuleLoader__.load({
           document.addEventListener('pointerdown', docClick, true);
           document.addEventListener('keydown', key, true);
           window.addEventListener('resize', place);
+          const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
+          if (ro) { if (anchor.current) ro.observe(anchor.current); if (anchor.current?.parentElement) ro.observe(anchor.current.parentElement); }
           return () => {
             document.removeEventListener('pointerdown', docClick, true);
             document.removeEventListener('keydown', key, true);
             window.removeEventListener('resize', place);
+            if (ro) ro.disconnect();
           };
-        }, [open, refresh]);
+        }, [open, refresh, compact]);
 
         const items = Array.isArray(data?.items) ? data.items : [];
-        const runningCount = items.filter(it => it.status === 'checking' || (Array.isArray(it.workers) && it.workers.some(w => w.status === 'running'))).length;
-        const doneCount = items.filter(it => it.status === 'answered').length;
-        const dotCls = runningCount > 0 ? 'running' : (items.length > 0 && doneCount === items.length ? 'done' : '');
-        const summary = err ? '读取失败' : (items.length === 0 ? '暂无派活' : `${runningCount} 运行中 · ${doneCount}/${items.length} 已完成`);
-        const statusLabel = st => st === 'answered' ? '已完成' : st === 'checking' ? '进行中' : st === 'needs_user' ? '待用户' : st === 'deferred' ? '已暂缓' : st === 'dropped' ? '已放弃' : '待派活';
+        const runningCounts = panelRunningCounts(items);
+        const runningTasksCount = runningCounts.tasks;
+        const runningWorkersCount = runningCounts.workers;
+        const doneCount = items.filter(it => panelWorkerState(it?.status) === 'answered').length;
+        const dotCls = runningWorkersCount > 0 ? 'running' : (items.length > 0 && doneCount === items.length ? 'done' : '');
+        const summary = err ? '读取失败' : (items.length === 0 ? '暂无派活' : `${runningTasksCount} 进行中任务 · ${runningWorkersCount} 运行中子代理 · ${doneCount}/${items.length} 已完成`);
+        // Display-only grouped copy. Storage stays append-only registration order
+        // (blackpig-task-list.mjs mergeItems appends new ids; applyUpdates does not move them):
+        // original indexes are kept for data-task-index, counts, labels and source order.
+        // Unresolved work sorts before closed work; newest creation first inside each group.
+        // Sorting a fresh copy never reorders source items or writes back to storage.
+        const orderedItems = items
+          .map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))
+          .sort((a, b) => (a.group === b.group ? 0 : a.group === 'unresolved' ? -1 : 1) || b.index - a.index);
 
-        return h('div', { className: PANEL_SLUG, ref: anchor, 'data-dsh-blackpig-panel': 'root' },
+        return h('div', { className: PANEL_SLUG, ref: anchor, 'data-dsh-blackpig-panel': 'root', 'data-running-tasks': runningTasksCount, 'data-running-workers': runningWorkersCount, 'data-done-count': doneCount, 'data-total-count': items.length, 'data-compact': compact ? 'true' : 'false' },
           h('button', {
             type: 'button',
-            className: `${PANEL_SLUG}-chip`,
+            className: `${PANEL_SLUG}-chip${compact ? ' compact' : ''}`,
             'aria-expanded': open,
             'aria-label': `会话面板：${summary}`,
+            title: `会话面板：${summary}`,
             onClick: () => setOpen(v => !v),
           },
           h('span', { className: `${PANEL_SLUG}-dot${dotCls ? ` ${dotCls}` : ''}` }),
-          h('span', null, '会话'),
-          h('span', { style: { opacity: 0.75 } }, summary)),
+          compact
+            ? null
+            : h(React.Fragment, null, h('span', null, '会话'), h('span', { style: { opacity: 0.75 } }, summary))),
           open && createPortal(h('div', {
             ref: pop,
             role: 'dialog',
@@ -293,33 +552,192 @@ window.__ModuleLoader__.load({
           h('div', { className: `${PANEL_SLUG}-head` },
             h('span', null, '会话面板'),
             h('span', { className: `${PANEL_SLUG}-badge` }, '仅派活'),
-            h('span', { style: { marginLeft: 'auto', fontWeight: 400, opacity: 0.7, fontSize: 11 } }, String(sessionId).slice(0, 12))),
+            h('span', { className: `${PANEL_SLUG}-headMeta` }, String(sessionId).slice(0, 12))),
           h('div', { className: `${PANEL_SLUG}-body` },
-            err && h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)' } }, `读取失败：${err}`),
-            h('div', null,
-              h('div', { className: `${PANEL_SLUG}-secTitle` }, '原始请求'),
-              h('div', { className: `${PANEL_SLUG}-box` }, data?.originalRequest || '（暂无）')),
+            err && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, `读取失败：${err}`),
             h('div', null,
               h('div', { className: `${PANEL_SLUG}-secTitle` }, '已派活任务'),
               h('div', { className: `${PANEL_SLUG}-box` },
-                items.length === 0
-                  ? h('div', { style: { opacity: 0.7 } }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
-                  : items.map(it => {
+                orderedItems.length === 0
+                  ? h('div', { className: `${PANEL_SLUG}-emptyNote` }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
+                  : orderedItems.map(({ it, index, group }) => {
                     const workers = Array.isArray(it.workers) ? it.workers : [];
-                    const workerText = workers.length === 0 ? '无 worker' : workers.map(w => `${String(w.childSessionId).slice(0, 8)} · ${w.status}`).join('，');
-                    const distinctRequests = [...new Set(items.map(x => x?.request).filter(Boolean))];
-                    const stCls = it.status === 'answered' ? 'done' : (it.status === 'checking' ? 'running' : '');
-                    return h('div', { key: it.id, className: `${PANEL_SLUG}-taskRow` },
-                      h('span', { style: { opacity: 0.7 } }, it.id),
-                      h('div', null,
-                        h('div', null, it.text),
-                        (distinctRequests.length > 1 && it.request) && h('div', { style: { opacity: 0.65, fontSize: 11 } }, `来源：${it.request}`),
-                        h('div', { style: { opacity: 0.7, fontSize: 11 } }, workerText),
-                        (it.basis || it.reason) && h('div', { style: { marginTop: 4 } },
-                          it.basis && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '依据'), h('span', null, it.basis)),
-                          it.reason && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '理由'), h('span', null, it.reason)))),
-                      h('span', { className: `${PANEL_SLUG}-statusPill${stCls ? ` ${stCls}` : ''}` }, statusLabel(it.status)));
+                    const display = panelTaskDisplay(it);
+                    const workerNodes = workers.length === 0
+                      ? h('div', { className: `${PANEL_SLUG}-taskMeta` }, '无 worker')
+                      : h('div', { className: `${PANEL_SLUG}-workers` }, workers.map((w, workerIndex) => {
+                        const fullId = String(w?.childSessionId ?? '').trim();
+                        const stateKey = panelWorkerRawState(w);
+                        const visual = stateKey === 'running' ? 'running' : (stateKey === 'reported' ? 'reported' : 'bad');
+                        const note = panelWorkerAssignmentLabel(w);
+                        return h('div', { key: `${fullId || 'worker'}-${workerIndex}`, className: `${PANEL_SLUG}-worker`, 'data-worker-id': fullId, 'data-worker-state': stateKey },
+                          note !== '' && h('span', { className: `${PANEL_SLUG}-workerLabel` }, note),
+                          h('span', { className: `${PANEL_SLUG}-workerId`, title: fullId || undefined }, panelWorkerShortId(fullId)),
+                          h('span', { className: `${PANEL_SLUG}-workerState ${visual}` }, panelWorkerStatusLabel(stateKey)));
+                      }));
+                    return h('div', { key: it.id, className: `${PANEL_SLUG}-taskRow`, 'data-task-id': it.id, 'data-task-index': index, 'data-task-status': it.status, 'data-display-group': group, 'data-worker-count': workers.length },
+                      h('div', { className: `${PANEL_SLUG}-taskTop` },
+                        h('span', { className: `${PANEL_SLUG}-taskId` }, it.id),
+                        h('span', { className: `${PANEL_SLUG}-statusPill${display.cls ? ` ${display.cls}` : ''}` }, display.label)),
+                      h('div', { className: `${PANEL_SLUG}-taskText` }, it.text),
+                      workerNodes,
+                      (it.basis || it.reason) && h('div', { style: { marginTop: 2 } },
+                        it.basis && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '依据'), h('span', null, it.basis)),
+                        it.reason && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '理由'), h('span', null, it.reason))));
                   }))))), document.body));
+      }
+
+      // Relocated panel controller. Mounted for the lifetime of the bottom
+      // Picker, so closing its menu does not unmount an open panel dialog.
+      // It is active only while the header trigger is relocated. Data, labels,
+      // grouping, counts and dialog markup mirror SessionPanelChip exactly.
+      function useMovedPanel(sessionId, enabled, anchorRef) {
+        const [open, setOpen] = useState(false);
+        const [data, setData] = useState(null);
+        const [err, setErr] = useState(null);
+        const [placement, setPlacement] = useState(null);
+        const pop = useRef(null);
+        const mounted = useRef(true);
+        const ticket = useRef(0);
+
+        const refresh = useCallback(() => {
+          if (!sessionId || !enabled) return;
+          const id = ++ticket.current;
+          callPanel('get', { sessionId }).then(val => {
+            if (!mounted.current || id !== ticket.current) return;
+            setData(val);
+            setErr(null);
+          }).catch(e => {
+            if (!mounted.current || id !== ticket.current) return;
+            setErr(e instanceof Error ? e.message : 'Failed to load');
+          });
+        }, [sessionId, enabled]);
+
+        useEffect(() => {
+          mounted.current = true;
+          return () => { mounted.current = false; ticket.current += 1; };
+        }, []);
+
+        useEffect(() => {
+          ticket.current += 1;
+          setOpen(false);
+          setData(null);
+          setErr(null);
+          setPlacement(null);
+        }, [sessionId, enabled]);
+
+        useEffect(() => {
+          if (!enabled || !sessionId) return undefined;
+          refresh();
+          const timer = setInterval(refresh, 3000);
+          return () => clearInterval(timer);
+        }, [enabled, sessionId, refresh]);
+
+        useEffect(() => {
+          if (!open || !enabled) return undefined;
+          refresh();
+          const place = () => {
+            if (!pop.current || !anchorRef.current) return;
+            const r = anchorRef.current.getBoundingClientRect();
+            const w = pop.current.offsetWidth;
+            const hgt = pop.current.offsetHeight;
+            const edge = 8;
+            const gap = 6;
+            const above = r.top - hgt - gap;
+            const below = r.bottom + gap;
+            const maxLeft = Math.max(edge, window.innerWidth - w - edge);
+            const maxTop = Math.max(edge, window.innerHeight - hgt - edge);
+            const aboveBudget = Math.floor(r.top - gap - edge);
+            const belowBudget = Math.floor(window.innerHeight - r.bottom - gap - edge);
+            if (aboveBudget >= 120) {
+              // Bottom-anchored alternate: give the dialog a viewport-safe cap
+              // so it sits above our Picker trigger without covering it.
+              const height = Math.min(hgt, aboveBudget);
+              setPlacement({ left: Math.max(edge, Math.min(r.left, maxLeft)), top: Math.max(edge, r.top - gap - height), maxHeight: aboveBudget });
+            } else {
+              setPlacement({ left: Math.max(edge, Math.min(r.left, maxLeft)), top: above >= edge ? above : Math.max(edge, Math.min(below, maxTop)), maxHeight: Math.max(120, belowBudget) });
+            }
+          };
+          place();
+          const docClick = event => {
+            // Unlike the header chip, a click on the Picker trigger closes this
+            // dialog first (pointerdown), then the trigger's click opens its menu.
+            if (pop.current?.contains(event.target)) return;
+            setOpen(false);
+          };
+          const key = event => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+            anchorRef.current?.focus();
+          };
+          document.addEventListener('pointerdown', docClick, true);
+          document.addEventListener('keydown', key, true);
+          window.addEventListener('resize', place);
+          const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
+          if (ro) { if (pop.current) ro.observe(pop.current); if (anchorRef.current) ro.observe(anchorRef.current); }
+          return () => {
+            document.removeEventListener('pointerdown', docClick, true);
+            document.removeEventListener('keydown', key, true);
+            window.removeEventListener('resize', place);
+            if (ro) ro.disconnect();
+          };
+        }, [open, enabled, refresh, anchorRef]);
+
+        const items = Array.isArray(data?.items) ? data.items : [];
+        const runningCounts = panelRunningCounts(items);
+        const doneCount = items.filter(it => panelWorkerState(it?.status) === 'answered').length;
+        const dotCls = runningCounts.workers > 0 ? 'running' : (items.length > 0 && doneCount === items.length ? 'done' : '');
+        const summary = err ? '读取失败' : (items.length === 0 ? '暂无派活' : `${runningCounts.tasks} 进行中任务 · ${runningCounts.workers} 运行中子代理 · ${doneCount}/${items.length} 已完成`);
+        const orderedItems = items
+          .map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))
+          .sort((a, b) => (a.group === b.group ? 0 : a.group === 'unresolved' ? -1 : 1) || b.index - a.index);
+        const node = open && enabled && createPortal(h('div', {
+          ref: pop,
+          role: 'dialog',
+          'aria-label': '黑猪会话面板',
+          'data-dsh-blackpig-panel-dialog': 'picker',
+          className: `${PANEL_SLUG}-popover ${PANEL_SLUG}-fromPicker`,
+          style: placement ? { left: placement.left, top: placement.top, maxHeight: placement.maxHeight ? `${placement.maxHeight}px` : undefined, visibility: 'visible' } : { left: 12, top: 12, visibility: 'hidden' },
+        },
+        h('div', { className: `${PANEL_SLUG}-head` },
+          h('span', null, '会话面板'),
+          h('span', { className: `${PANEL_SLUG}-badge` }, '仅派活'),
+          h('span', { className: `${PANEL_SLUG}-headMeta` }, String(sessionId).slice(0, 12))),
+        h('div', { className: `${PANEL_SLUG}-body` },
+          err && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, `读取失败：${err}`),
+          h('div', null,
+            h('div', { className: `${PANEL_SLUG}-secTitle` }, '已派活任务'),
+            h('div', { className: `${PANEL_SLUG}-box` },
+              orderedItems.length === 0
+                ? h('div', { className: `${PANEL_SLUG}-emptyNote` }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
+                : orderedItems.map(({ it, index, group }) => {
+                  const workers = Array.isArray(it.workers) ? it.workers : [];
+                  const display = panelTaskDisplay(it);
+                  const workerNodes = workers.length === 0
+                    ? h('div', { className: `${PANEL_SLUG}-taskMeta` }, '无 worker')
+                    : h('div', { className: `${PANEL_SLUG}-workers` }, workers.map((w, workerIndex) => {
+                      const fullId = String(w?.childSessionId ?? '').trim();
+                      const stateKey = panelWorkerRawState(w);
+                      const visual = stateKey === 'running' ? 'running' : (stateKey === 'reported' ? 'reported' : 'bad');
+                      const note = panelWorkerAssignmentLabel(w);
+                      return h('div', { key: `${fullId || 'worker'}-${workerIndex}`, className: `${PANEL_SLUG}-worker`, 'data-worker-id': fullId, 'data-worker-state': stateKey },
+                        note !== '' && h('span', { className: `${PANEL_SLUG}-workerLabel` }, note),
+                        h('span', { className: `${PANEL_SLUG}-workerId`, title: fullId || undefined }, panelWorkerShortId(fullId)),
+                        h('span', { className: `${PANEL_SLUG}-workerState ${visual}` }, panelWorkerStatusLabel(stateKey)));
+                    }));
+                  return h('div', { key: it.id, className: `${PANEL_SLUG}-taskRow`, 'data-task-id': it.id, 'data-task-index': index, 'data-task-status': it.status, 'data-display-group': group, 'data-worker-count': workers.length },
+                    h('div', { className: `${PANEL_SLUG}-taskTop` },
+                      h('span', { className: `${PANEL_SLUG}-taskId` }, it.id),
+                      h('span', { className: `${PANEL_SLUG}-statusPill${display.cls ? ` ${display.cls}` : ''}` }, display.label)),
+                    h('div', { className: `${PANEL_SLUG}-taskText` }, it.text),
+                    workerNodes,
+                    (it.basis || it.reason) && h('div', { style: { marginTop: 2 } },
+                      it.basis && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '依据'), h('span', null, it.basis)),
+                      it.reason && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '理由'), h('span', null, it.reason))));
+                }))))), document.body);
+        return { open: open && enabled, data, err, summary, dotCls, placement, node, openDialog: () => { if (!enabled) return; refresh(); setOpen(true); }, closeDialog: () => setOpen(false) };
       }
 
       function Picker(props) {
@@ -344,6 +762,8 @@ window.__ModuleLoader__.load({
         const catalogTicket = useRef(0);
         const mounted = useRef(true);
         const onClose = useRef(null);
+        const panelRelocated = useSyncExternalStore(panelPlacement.subscribe, panelPlacement.getRelocated, () => false);
+        const movedPanel = useMovedPanel(sessionId, panelRelocated, trigger);
         const modelSelection = props.useProjection('modelSelection');
         // Prefer the exact shared directory instance the built-in composer
         // selector reads. Its store already owns catalog lifecycle, refresh
@@ -753,6 +1173,18 @@ window.__ModuleLoader__.load({
             h('span', { className: `${SLUG}-cellValue` }, effortLabel ?? ''),
             chevronRight()));
           }
+          if (panelRelocated) {
+            menuItems.push(h('button', {
+              key: 'session-panel', type: 'button', role: 'menuitem',
+              className: `${SLUG}-cell ${SLUG}-panelCell`, 'data-dsh-blackpig-panel-action': 'picker',
+              'aria-haspopup': 'dialog', 'aria-expanded': movedPanel.open,
+              title: `会话面板：${movedPanel.summary}。标题栏空间不足时，会话面板入口移到本菜单。`,
+              onClick: () => { closeMenu(); movedPanel.openDialog(); },
+            },
+            h('span', { className: `${SLUG}-cellLabel` }, '会话面板'),
+            h('span', { className: `${SLUG}-cellValue`, 'data-panel-summary': 'true' }, movedPanel.summary),
+            chevronRight()));
+          }
           menuItems.push(h('p', { key: 'help', id: helpId, className: `${SLUG}-help` },
             override === null ? '当前跟随大脑模型与推理等级；只影响以后新建的子代理。' : '只影响以后新建的子代理；已有子代理保持原设置。'));
         } else if (pane === 'model') {
@@ -839,12 +1271,12 @@ window.__ModuleLoader__.load({
         const triggerText = `${currentText}${triggerEffort}`;
         const menuLabel = pane === 'model' ? '模型' : pane === 'effort' ? '推理等级' : '模型与推理等级';
 
-        return h('div', { className: SLUG, ref: anchor, 'data-dsh-blackpig-submodel': 'root' },
+        return h('div', { className: SLUG, ref: anchor, 'data-dsh-blackpig-submodel': 'root', 'data-panel-relocated': panelRelocated ? 'true' : 'false' },
           h('button', {
             ref: trigger, type: 'button',
             title: error
               ? `子代理模型：${error}。点击重试。`
-              : `子代理模型：${triggerText}。只对当前会话以后新建的子代理生效；未手选时跟随大脑当前模型与推理等级；已有子代理保持原设置。`,
+              : `子代理模型：${triggerText}。只对当前会话以后新建的子代理生效；未手选时跟随大脑当前模型与推理等级；已有子代理保持原设置。${panelRelocated ? '会话面板入口已移入本菜单。' : ''}`,
             'aria-label': `子代理模型：${triggerText}`,
             'aria-haspopup': 'menu', 'aria-expanded': open,
             'aria-controls': open ? menuId : undefined,
@@ -868,7 +1300,10 @@ window.__ModuleLoader__.load({
           },
           h('span', { className: `${SLUG}-icon`, 'aria-hidden': true }, icon(15)),
           h('span', { className: `${SLUG}-tag` }, '子代理'),
-          h('span', { className: `${SLUG}-text`, style: { maxWidth: 100 } }, currentText),
+          // Own-footprint compaction at narrow widths: long labels already use
+          // ellipsis + full aria/title/menu, so shrink the visible cap before it
+          // can push our bottom test/sibling controls past a 403px viewport.
+          h('span', { className: `${SLUG}-text`, style: { maxWidth: 'clamp(48px, 16vw, 100px)' } }, currentText),
           h('svg', { className: `${SLUG}-chevron`, width: 12, height: 12, viewBox: '0 0 12 12', fill: 'none',
             'aria-hidden': true, style: { transform: open ? 'rotate(180deg)' : undefined } },
             h('path', { d: 'm3 4.5 3 3 3-3', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' }))),
@@ -883,7 +1318,7 @@ window.__ModuleLoader__.load({
               if (target?.closest?.('button') != null) { event.preventDefault(); return; }
               if (target?.closest?.('input, select, textarea, a[href], [role="button"], [contenteditable], [tabindex]') === null) event.preventDefault();
             },
-          }, menuItems), document.body));
+          }, menuItems), document.body), movedPanel.node);
       }
 
       function readyIcon() {
@@ -895,6 +1330,10 @@ window.__ModuleLoader__.load({
       ctx.slots.inject(SLOT, () => ctx.slots.register({
         name: SLOT, id: 'blackpig-subagent-model:selector', order: 0,
       }, ModelGate));
+      // Placement B: the task panel is a separate header utility in host flow.
+      // Unique id + stable order; DSH sorts ascending order then registration order.
+      // No absolute positioning, no other plugin is touched, and Picker remains in input.right.
+      registerHeaderPanel();
     }
 
     // Local visual hiding only; accessible errors remain live.

@@ -107,6 +107,17 @@ import { briefGaps, briefRefusal } from './blackpig-roster.mjs'
 // 问题维度：accepted 投递 = 同一个 child 的新一轮开工，要把已结算的 worker 重新登记为 running。
 import { reactivateQuestionWorkersForChild, roundIdOfChild, sessionIdOfAgent } from './blackpig-task-list.mjs'
 import { reactivateMissionRounds } from './blackpig-missions.mjs'
+import {
+  briefTaskSlug,
+  childHasDifferentTask,
+  explicitTaskSlug,
+  hasCloseDirective,
+  isTaskBoundToChild,
+  normalizeTaskSlug,
+  occupancyDecision,
+  questionTaskMatches,
+  rejectionMessage,
+} from './blackpig-task-occupancy.mjs'
 // 2026-12-03：发送成功后登记「已发出未确认」，供 blackpig-msg-ack 的 snapshot 与超时告警使用。
 // 只在**发送成功（拿到 messageId）之后**调；recordSent 自身永不抛错，不影响回执。
 import { recordSent } from './blackpig-msg-ack.mjs'
@@ -635,7 +646,13 @@ export function apply(ctx, config) {
             description: 'The brief body to deliver — the follow-up instruction or correction itself, not a file path. ' +
               'Same contract as `blackpig_subagent_preset`: `TASK:` what to do, `INPUT:` the absolute paths it should read ' +
               '(one per line), `OUT:` what must come back — an unlabelled message cannot be executed safely because the ' +
-              'worker cannot see this conversation, so a brief missing any of the three is refused with `brief-not-structured`.',   // 批次 1 改动 16：原文案说的是「文件路径」，但本参数的本义是 brief 正文
+              'worker cannot see this conversation, so a brief missing any of the three is refused with `brief-not-structured`. ' +
+              'A new task must name the same durable `task` id used by the original dispatch; only supplements/corrections/close on that bound task may resume a high-context worker. ' +
+              'The TASK line is the durable task identity: start it with a normalized stable slug (letters/digits/dot/underscore/hyphen), e.g. `TASK: occ-a supplement for panel`.',
+          },
+          task: {
+            type: 'string',
+            description: 'Durable task id for this send. Required for new work; for follow-up/correction it must match the task already bound to the target worker. A slug CLOSE is a control call and sends nothing.',
           },
           interrupt: {
             type: 'boolean',
@@ -643,6 +660,10 @@ export function apply(ctx, config) {
               'Default false: the message is delivered and read at the next natural step. ' +
               'Pass true to cancel a running call first - a correction stuck behind a long tool call; the host gives no receipt, ' +
               'and the child stops only at its next observation of the signal.',
+          },
+          question: {
+            type: 'string',
+            description: 'For NEW work, the registered question id this send binds to. Its task field must equal the durable task slug. Omit for same-task followups.',
           },
         },
         required: ['agent_id', 'message'],
@@ -795,6 +816,98 @@ export function apply(ctx, config) {
           }
         }
 
+        // 2026-12-19: direct send is also a possible new-work bypass. Require a
+        // durable task identity: explicit `task` or a TASK line that normalizes
+        // to a stable slug. Control (interrupt/stop) is untouched elsewhere.
+        // Explicit task argument / lowercase `task:` line is the durable identity.
+        // Natural-language `TASK:` is only a same-task followup hint; it must not
+        // silently create a new binding.
+        const explicitTask = explicitTaskSlug(args?.task, args.message)
+        const messageTask = briefTaskSlug(args.message)
+        const taskSlug = explicitTask || messageTask
+        if (!hasCloseDirective(args?.task, args.message) && taskSlug === '') {
+          return {
+            ok: false,
+            refused: true,
+            reason: 'task-required: a direct send must name the durable task id (task parameter or TASK line) so it cannot become a new-work bypass',
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: target.state,
+          }
+        }
+        if (explicitTask !== '' && messageTask !== '' && explicitTask !== messageTask) {
+          return {
+            ok: false,
+            refused: true,
+            reason: `task-mismatch: task=${explicitTask} but TASK line=${messageTask}; nothing was sent`,
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: target.state,
+          }
+        }
+
+        const callerSessionId = sessionIdOfAgent(sender) ?? ''
+        const bound = isTaskBoundToChild(callerSessionId, taskSlug, targetId)
+        const differentTask = childHasDifferentTask(callerSessionId, taskSlug, targetId)
+        const explicitQuestion = typeof args?.question === 'string' ? args.question.trim() : ''
+        if (explicitQuestion !== '' && !questionTaskMatches(callerSessionId, explicitQuestion, taskSlug)) {
+          return {
+            ok: false,
+            refused: true,
+            reason: `question-task-mismatch: question ${explicitQuestion} is not registered for task ${taskSlug}; nothing was sent`,
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: target.state,
+          }
+        }
+        if (!bound && taskSlug !== '') {
+          if (differentTask && explicitTask === '') {
+            return {
+              ok: false,
+              refused: true,
+              reason: 'task-required: this worker is bound to a different durable task; pass the exact task and question for new work',
+              interruptRequested: false,
+              interruptVerified: false,
+              targetState: target.state,
+            }
+          }
+          if (explicitTask !== '' && explicitQuestion !== '' && !questionTaskMatches(callerSessionId, explicitQuestion, taskSlug)) {
+            return {
+              ok: false,
+              refused: true,
+              reason: `question-task-mismatch: question ${explicitQuestion} is not registered for task ${taskSlug}; nothing was sent`,
+              interruptRequested: false,
+              interruptVerified: false,
+              targetState: target.state,
+            }
+          }
+          let decision = occupancyDecision(undefined)
+          // A precise live projection is preferred when ctx.get('sessionProjections')
+          // is available; otherwise unknown occupancy is advisory, not a ban.
+          try {
+            const projections = ctx?.get?.('sessionProjections')
+            const live = typeof projections?.snapshot === 'function'
+              ? projections.snapshot(liveAgentOf(ctx, targetId)?.agent?.session, ['contextPressure'])?.values?.contextPressure
+              : undefined
+            if (live && typeof live.contextWindow === 'number' && live.contextWindow > 0) {
+              const tokens = Number.isFinite(live.projectedTokens) ? live.projectedTokens : live.pressureTokens
+              if (Number.isFinite(tokens) && tokens >= 0) {
+                decision = occupancyDecision({ percent: Math.min(100, Math.round((tokens / live.contextWindow) * 100)), skip: false })
+              }
+            }
+          } catch {}
+          if (!decision.eligible) {
+            return {
+              ok: false,
+              refused: true,
+              reason: rejectionMessage({ code: 'send-task-occupancy-blocked', action: 'start a new task', worker: targetId, pct: decision.percent }),
+              interruptRequested: false,
+              interruptVerified: false,
+              targetState: target.state,
+            }
+          }
+        }
+
         let interruptRequested = false
         let interruptReason = ''
         if (shouldInterrupt) {
@@ -873,13 +986,20 @@ export function apply(ctx, config) {
         try {
           const questionOwnerSessionId = sessionIdOfAgent(sender)
           if (questionOwnerSessionId !== undefined) {
-            const rearmed = reactivateQuestionWorkersForChild(questionOwnerSessionId, targetId)
+            // Automatic binding for accepted NEW work: only when a registered
+            // question/task pair was explicitly supplied. Followups on an
+            // already-bound task keep the existing binding and are deduped by
+            // the helper; unrelated old rows are never reactivated.
+            const shouldBindNew = !bound && explicitTask !== '' && explicitQuestion !== '' && questionTaskMatches(callerSessionId, explicitQuestion, taskSlug)
+            const rearmed = (bound || shouldBindNew)
+              ? reactivateQuestionWorkersForChild(questionOwnerSessionId, targetId)
+              : { ok: true, matched: 0, questionIds: [], text: '' }
             if (rearmed?.ok === true && rearmed.matched > 0) {
               logInfo(ctx, `blackpig-subtalk: re-armed ${rearmed.matched} question worker entr${rearmed.matched === 1 ? 'y' : 'ies'} for ${String(targetId).slice(0, 8)} after accepted send (${rearmed.questionIds.join(', ')})`)
             }
             // 台账侧同样是新一轮：只改该 childId 未结任务条目的 roundId，不改 task/childId、
             // 不新增条目；旧轮迟到报告带旧 runId，找不到本轮条目，不污染新任务。
-            reactivateMissionRounds({ callerSessionId: questionOwnerSessionId, childId: targetId, roundId: roundIdOfChild(targetId) })
+            if (bound || shouldBindNew) reactivateMissionRounds({ callerSessionId: questionOwnerSessionId, childId: targetId, roundId: roundIdOfChild(targetId) })
           }
         } catch (error) {
           logWarn(ctx, `blackpig-subtalk: re-arming question workers for ${String(targetId).slice(0, 8)} failed after an accepted send: ${error instanceof Error ? error.message : String(error)}`)
