@@ -126,8 +126,8 @@ $expected = [ordered]@{
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    =  51199  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
-    'blackpig-subagent-model.mjs' = 24821  # 2026-12-17 实测（provider/model opaque value ids allow slashes; effort cleared on model switch）
-    'client.js'           = 42523  # 2026-12-17 实测（failed save restores previous selection + includes RPC reason + closes foreign popovers before open）
+    'blackpig-subagent-model.mjs' = 28126  # 2026-12-17 实测（provider/model opaque value ids allow slashes; effort cleared on model switch）
+    'client.js'           = 52708  # 2026-12-17 实测（failed save restores previous selection + includes RPC reason + closes foreign popovers before open）
     'guard-v10.mjs'       =  231725  # 2026-12-18 实测（RC4 setRoot 退出清理本 agent 根选择记录 + 切回黑猪补装过滤 root；字节以本表为准）
     'blackpig-roster.mjs' =   236834  # 2026-12-18 实测（LF 入库口径；q15 去重 + q16 无参引导两句 + q19 question/prompt/query 去重 + near 空值等价无参修正 + nextAction 嵌套例）；字节以本表为准
     'tool-first-match.mjs' =    8156  # 2026-12-18 实测（LF 入库口径；match-required nextAction 改用 {tools:{indices:[...]},task:"<slug>"}）；字节以本表为准
@@ -135,8 +135,8 @@ $expected = [ordered]@{
     'blackpig-missions.mjs' = 42618  # 2026-12-17 实测（markReported/markCtxAtStart 按真实轮次；无 roundId 多候选拒写）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  26590  # 2026-12-16 实测（待齐提醒去重忽略 running 易变耗时）
-    'blackpig-task-list.mjs' = 104528  # 2026-12-18 q19 实测（咨询说明只在参数；question-workers-pending 拒绝句去重保留强提醒；字节以本表为准）
-    'blackpig-coverage-gate.mjs' = 16281  # 2026-12-15 实测（rc.2 无 tools.resolve ⇒ visible/names/getAll 三路探测；字节以本表为准）
+    'blackpig-task-list.mjs' = 103409  # 2026-12-18 q19 实测（咨询说明只在参数；question-workers-pending 拒绝句去重保留强提醒；字节以本表为准）
+    'blackpig-coverage-gate.mjs' = 16280  # 2026-12-15 实测（rc.2 无 tools.resolve ⇒ visible/names/getAll 三路探测；字节以本表为准）
     'blackpig-msg-ack.mjs' =  34303  # 2026-12-16 实测（timeout 后可被真实 claimed/discarded 确认）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
     'blackpig-file-guard.mjs' =   215747  # 2026-12-18 q20 实测（只读 shell 命令先豁免/影子记录 + 受控工人 pwsh 描述/开场提示 + 缩短 scope-required + readOnly 冻结结果提示回落 + 下游异常 await 释放；查看器白名单接线已撤销；SCOPE_EXEMPT 39→45，写锁/审批/既有声明不变；字节以本表为准）
@@ -145,10 +145,10 @@ $expected = [ordered]@{
     'subtalk.mjs'         =  66996  # 2026-12-18 q19 实测（send 说明删 brief 契约重复句，OUT 证据形式保留；字节以本表为准）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
-    'compat.mjs'          = 75457   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
+    'compat.mjs'          = 75482   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
     'package.json'        =  1464  # 2026-12-18 实测（LF 入库口径）：version 1.2.0，files[] 新增 blackpig-read-command.mjs；无 BOM
-    'README.md'           =  124217  # 2026-12-18 实测（只读 shell 免票与保守边界节；skipSizeCheck）
-    'CHANGELOG.md'        = 139399  # 2026-12-18 实测（只读 shell 免票条；skipSizeCheck）
+    'README.md'           =  126830  # 2026-12-18 实测（只读 shell 免票与保守边界节；skipSizeCheck）
+    'CHANGELOG.md'        = 142269  # 2026-12-18 实测（只读 shell 免票条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28528  # 记录值（2026-12-09 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -1167,7 +1167,7 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'export async function resumeProviderGate',
             'export function providerAvailabilityGateOf',
             'RESUME_PROVIDER_UNKNOWN',
-            'The blackpig task list tracks user deliverables; todo_write is only for a multi-stage or cross-round execution plan, not a per-worker id book.'
+            'The blackpig task list tracks dispatched tasks only; todo_write is only for multi-stage, cross-round, dependency, or batched execution plans, not a per-worker id book.'
         )) {
         if ($compatText.Contains('your todo_write entry')) { [void]$worklogProblems.Add('目标错误文案仍在教 todo_write entry（与待办归属冲突）') }
             if (-not $compatText.Contains($needle)) { [void]$worklogProblems.Add("复用闸实现缺 $needle（compat.mjs）") }
@@ -1605,27 +1605,27 @@ process.exit(failures === 0 ? 0 : 1)
             'This reminder is sent once for this unchanged state.',
             "deferred-needs-note",
             'const detail = options?.detail === true',
-            # 2026-12-18 咨询自主结项：首建分类、BASIS/REASON 两段依据、重分类拒绝三者缺一不可。
-            "CONSULTATION_IMMUTABLE = 'consultation-immutable'",
-            "CONSULTATION_BASIS_REQUIRED = 'consultation-basis-required'",
-            "CONSULTATION_BASIS_MARK = 'BASIS:'",
-            "CONSULTATION_REASON_MARK = 'REASON:'",
-            'function parseConsultationNote(',
+            # 2026-12-19 dispatch-only task-list: consultation removed; separate basis/reason properties required on answered.
+            'export function validateCompletionFields(',
             'if (basis === reason) return { ok: false }',
-            'parseConsultationNote(entry?.note).ok !== true',
-            'target.consultation === true',
-            'if (before !== after) reclassifications.push(entry.id)',
-            'consultation-basis-required)',
-            'Set true ONLY for a pure discussion',
+            'validateCompletionFields(entry?.basis, entry?.reason).ok',
+            'export function humanMessageTextOf(',
+            'export function latestHumanRequestOf(',
+            'export function legacyRequestForTurn(',
+            'request: originRequest',
             'This investigation has NOT come back. Do not answer, do not conclude, do not guess, and do not present a partial conclusion; if you are not certain, do not answer.'
         )) {
             if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺 $needle") }
         }
         foreach ($legacy in @(
+            'CONSULTATION_IMMUTABLE',
+            'CONSULTATION_BASIS_REQUIRED',
+            'parseCompletionNote',
+            'target.consultation === true',
             'Set `consultation: true` ONLY for a pure discussion',
             'wait until every worker on it settles (reported / failed / empty-report / timeout), and if you are not certain, do not answer.'
         )) {
-            if ($taskListText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 仍含 q19 已删重复句: $legacy") }
+            if ($taskListText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 仍含已删除旧串: $legacy") }
         }
         foreach ($needle in @(
             'roundIdOfChild(childSessionId)',

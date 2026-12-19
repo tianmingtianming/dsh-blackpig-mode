@@ -1,6 +1,16 @@
 # Changelog — dsh-blackpig-mode
 
-本卡最近全文复核：2026-12-17
+本卡最近全文复核：2026-12-19
+## 2026-12-19（同版本 1.2.0；仅离线 livetest：dispatch-only 任务清单 + 紧凑会话面板 + 原始请求绑定）
+
+**仅改 `_bp-vhome` livetest 工作副本；生产/发布/重启/外网未触碰；`dsh-verify` 官方 baseline 未改。** 离线验收证据：`_bp-vhome\evidence\_panel-acceptance-20261219-r6\`（真实离线宿主 + 假 provider `bp-probe` + 三 HOME 隔离 + 无头 Chrome，**11/11 PASS**；r5 保留为历史 7/7 及 r2–r4 历史失败）；回归：`_bp-vhome\evidence\_panel-20261219\r5\`（13/13 PASS）。
+
+- **Dispatch-only 任务清单与结项字段**：`blackpig-task-list.mjs` 移除 `consultation` 例外与标记解析；`blackpig_progress_update` 的 `answered` 必须携带独立的 `basis` 与 `reason`（去空白非空、互不相同、≤300 字符），`note` 不再可绕过；保留 `answered-without-dispatch`、`checking-needs-worker`、`question-workers-pending`。
+- **原始请求按任务绑定（本次修复）**：`blackpig_new_task_list` 创建新项时读取调用方事件日志中最近一条真实人类 `user/message`（`source.kind === 'user'`，排除 worker 返回、notice、`[IDLE-CHECK]`/`[WATCHDOG-STALLED]`/`[SETTLE-MISSED]` 等注入提醒），写入条目 `request`；后续无关追问不覆盖已绑定的 `request`。无参 `blackpig_query({})` 的 `liveCapture` 会现场派 `PROBE_PROMPT='reply OK'` 探针子代理，假 provider 必须按 prompt 区分探针与真实 worker；真实派活需 `fresh: true` 或不复用探针子代理。旧记录缺 `request` 时仅按 `firstSeenTurn` 对应回合的人类请求回退，回合未知/不匹配返回空，绝不拿问候语或最新消息乱贴。面板 RPC `/blackpig-session-panel/get` 按条目 `request` 聚合 `originalRequest`（去重保序），不再读全局最新消息。
+- **紧凑会话面板（仅 root `blackpigmodel`）**：`client.js` 的 `SessionPanelChip` 挂在现有 `ModelGate`（`useSession(s => s.subagent != null)` 与 `agentPreset === 'blackpigmodel'` 门控）内，中文标签（会话/会话面板/仅派活/原始请求/已派活任务/依据/理由/状态），popover 经 `createPortal` 挂 `document.body`；切换 `sessionId` 时关闭弹层、清旧数据并递增 `panelTicket` 以丢弃迟到响应。非黑猪/子代理/standard 会话不挂载。
+- **`blackpig-subagent-model.mjs`**：`panelState` 逐项读取 `item.request` 或按 `firstSeenTurn` 回退 `legacyRequestForTurn`；新增 `PANEL_CHANNEL` `/blackpig-session-panel` 的 `get` 路由并沿用 `isBlackpigRoot` fail-closed。
+- **边界**：仅离线 `bp-probe` 假 provider 与无头 Chrome 验证，未接真实模型/付费/生产/重启/发布；`dsh-verify`（workspace 级）受既有 `dsh-sculta-mode` 277→278 基线漂移影响仍 exit 1（与本包无关，未覆盖 baseline）。　〔2026-12-19 改·事实〕
+
 ## 2026-12-18（同版本 1.2.0：只读 shell 命令免票 + 受控工人 scope 提示）
 
 - 新增 `blackpig-read-command.mjs`：只对整条确证只读的 `pwsh`/`cmd` 命令逐命令豁免手动 `blackpig_scope` 票（PowerShell 只读 cmdlet / CMD 内部只读内建，仅已验 `win32`）；不增工具级豁免，写锁、审批与既有声明不变。

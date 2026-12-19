@@ -12,11 +12,13 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { taskListOf, legacyRequestForTurn } from './blackpig-task-list.mjs';
 
 export const name = 'blackpig-subagent-model';
 export const inject = [];
 
 export const CHANNEL = '/blackpig-subagent-model';
+export const PANEL_CHANNEL = '/blackpig-session-panel';
 export const FORMAT = 'dsh-blackpig-mode/subagent-model-overrides';
 export const FORMAT_VERSION = 1;
 export const DATA_CATEGORY = 'data';
@@ -513,6 +515,69 @@ export function apply(ctx) {
       return failure('storage-unavailable', 'The saved overrides could not be read.');
     }
   };
+
+  function extractNoteParts(note) {
+    if (typeof note !== 'string' || note.trim() === '') return null;
+    return null;
+  }
+
+  async function panelState(sessionId) {
+    const live = liveSessionOf(sessionId);
+    let events;
+    try { events = live?.snapshotEvents?.(); } catch { events = undefined; }
+    if (!Array.isArray(events)) {
+      try {
+        const query = ctx.get('sessionQuery') ?? ctx.sessionQuery;
+        const read = await query?.readSession?.(sessionId);
+        if (Array.isArray(read?.events)) events = read.events;
+      } catch { /* ignore */ }
+    }
+    const bucket = taskListOf(sessionId);
+    const rawItems = Array.isArray(bucket?.items) ? bucket.items : [];
+    const items = rawItems.map(item => {
+      const workers = Array.isArray(item?.workers) ? item.workers.map(w => ({
+        childSessionId: String(w?.childSessionId ?? ''),
+        status: String(w?.status ?? 'running'),
+        ...(Number.isFinite(w?.startedAt) ? { startedAt: w.startedAt } : {}),
+        ...(Number.isFinite(w?.settledAt) ? { settledAt: w.settledAt } : {}),
+      })) : [];
+      const basis = typeof item?.basis === 'string' && item.basis !== '' ? item.basis : undefined;
+      const reason = typeof item?.reason === 'string' && item.reason !== '' ? item.reason : undefined;
+      const bound = typeof item?.request === 'string' && item.request.trim() !== ''
+        ? item.request.trim()
+        : legacyRequestForTurn(events, item?.firstSeenTurn);
+      return {
+        id: String(item?.id ?? ''),
+        text: String(item?.text ?? ''),
+        status: String(item?.status ?? 'open'),
+        request: bound,
+        ...(typeof item?.note === 'string' && item.note !== '' ? { note: item.note } : {}),
+        ...(basis !== undefined ? { basis } : {}),
+        ...(reason !== undefined ? { reason } : {}),
+        workers,
+      };
+    });
+    const requests = [];
+    for (const item of items) {
+      if (item.request !== '' && !requests.includes(item.request)) requests.push(item.request);
+    }
+    return { sessionId, originalRequest: requests.join('\n'), items };
+  }
+
+  const handlePanelRpc = async (endpoint, payload) => {
+    if (disposed) return failure('unavailable', 'Plugin is shutting down.');
+    if (!isRecord(payload) || !isId(payload.sessionId)) return failure('invalid-request', 'A valid sessionId is required.');
+    if (endpoint !== 'get') return failure('unknown-endpoint', 'Supported endpoints: get.');
+    let allowed = false;
+    try { allowed = await isBlackpigRoot(payload.sessionId); } catch { allowed = false; }
+    if (!allowed) return failure('not-allowed', 'Session panel is only available for root sessions running the blackpigmodel preset.');
+    try {
+      return result(await panelState(payload.sessionId));
+    } catch (error) {
+      warn(ctx, 'panel state read failed', error);
+      return failure('storage-unavailable', 'Could not read session panel state.');
+    }
+  };
   if (typeof ctx.inject === 'function') {
     // Registering an RPC channel requires the Web server at registration time.
     // The connection plugin alone may become available before the Web server, so
@@ -520,11 +585,13 @@ export function apply(ctx) {
     // 'connection' races the Web server and permanently loses the channel.
     ctx.inject(['connection', 'webServer'], scope => {
       scope.effect(() => scope.connection.rpc.handle(CHANNEL, handleRpc), 'blackpig-subagent-model: RPC channel');
+      scope.effect(() => scope.connection.rpc.handle(PANEL_CHANNEL, handlePanelRpc), 'blackpig-session-panel: RPC channel');
     });
   } else {
     const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined;
     if (typeof connection?.rpc?.handle === 'function') {
       ctx.effect(() => connection.rpc.handle(CHANNEL, handleRpc), 'blackpig-subagent-model: RPC channel');
+      ctx.effect(() => connection.rpc.handle(PANEL_CHANNEL, handlePanelRpc), 'blackpig-session-panel: RPC channel');
     } else warn(ctx, 'connection.rpc is unavailable; UI requests cannot be served');
   }
 }

@@ -1,8 +1,18 @@
 # 黑猪模式（Black Pig Mode）— DSH agent preset
 
-本卡最近全文复核：2026-12-06
+本卡最近全文复核：2026-12-19（仅离线 livetest 候选更新，生产未改）
 
 > **本插件只作用于 `blackpigmodel`。** 用其它模式（DSH 内置的 `minimal` / `standard`，或别的部署自己的 preset）派出的代理，**不受本插件任何约束** —— 本包不改别人模式的语义。
+
+## 2026-12-19 离线候选变化（仅 `_bp-vhome` livetest；生产/发布/重启未碰）〔2026-12-19 改·事实〕
+
+- **任务清单只记已派任务（dispatch-only）**：`blackpig_new_task_list` / `blackpig_progress_update` 移除 `consultation` 例外。`answered` 必须同时带独立的 `basis`（证据）与 `reason`（理由），两者去空白后非空且不同（≤300 字符）；`note` 不再是结项依据，也不能绕过。`answered-without-dispatch` / `checking-needs-worker` / `question-workers-pending` 保留。
+- **任务绑定真实原始请求**：`blackpig_new_task_list` 每次新增条目时，从本轮调用方事件日志取最近一条真实人类 `user/message`（仅 `source.kind === 'user'`，过滤 worker 报告、notice、IDLE-CHECK 等注入提醒），作为该条目的 `request` 固化；后续无关追问不覆盖。旧条目没有 `request` 时只按 `firstSeenTurn` 匹配该回合的人类请求，未知则留空（不误用首条/最新消息）。`blackpig_query({})` 的 `liveCapture` 探针子代理 `reply OK` 与真实派活子代理在假 provider 中按 prompt 区分；有可续探针时真实派活需 `fresh: true`。
+- **紧凑会话面板**：仅 `blackpigmodel` root 会话在输入工具栏挂一个「会话」chip，点击弹出中文面板（`会话面板` / `仅派活` / `原始请求` / `已派活任务`；每条任务展示 `依据` / `理由` 与 worker 报告状态）；通过 `/blackpig-session-panel/get` 读取；标准会话、子代理与其它模式不挂载；切换会话关闭弹层并丢弃迟到响应。
+- **离线验收**：真实离线宿主（`bp-probe` 假 provider，三 HOME 隔离）+ 无头 Chrome 于 `_bp-vhome\evidence\_panel-acceptance-20261219-r6\`：**11/11 PASS**（真实 `blackpig_new_task_list` 绑定 `pr2`，`pr2` 精确匹配且后续追问不改写；真实 `blackpig_subagent_preset` 派活 + `subagent` 父链接确认；`blackpig_progress_update` 独立 `basis`/`reason` 结项；无参 query 探针与真实 child 分离；子代理页等待历史与 worker 文本渲染后确认 0 个面板 chip；返回 root 与刷新后仍为同一任务）。包内 `verify.ps1 -Profile livetest -StrictSizes` FAIL 0 / WARN 0 exit 0。
+- **限制**：`dsh-verify.ps1`（workspace 级）277→278 的基线漂移来自既有 `dsh-sculta-mode`（`preset-sculta-worker`），与本包无关，未覆盖官方 baseline；没有接真实模型供应商/付费请求；尚未在生产或重启后的桌面实例验证。　〔2026-12-19 改·事实〕
+
+---
 
 一个 DeepSeek Harness（DSH）的 agent preset：**规划者不持有任何动手工具**。它读不到文件内容、跑不了命令、搜不了网页、抓不了网页，只能拆任务、派活、核对交付、汇总结论。所有实际的读写、命令、搜索都交给子代理去做。
 

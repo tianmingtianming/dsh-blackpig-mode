@@ -9,8 +9,10 @@ window.__ModuleLoader__.load({
     const { createPortal } = require('react-dom');
 
     const CHANNEL = '/blackpig-subagent-model';
+    const PANEL_CHANNEL = '/blackpig-session-panel';
     const SLOT = 'conversation.input.right';
     const SLUG = 'dsh-blackpig-submodel';
+    const PANEL_SLUG = 'dsh-blackpig-panel';
     const SCROLL_KEYS = new Set(['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp']);
     // The same Host catalog invalidation events the built-in model selector
     // listens to. Its shared `modelDirectories` store is preferred when the
@@ -59,6 +61,25 @@ window.__ModuleLoader__.load({
       `.${SLUG}-status, .${SLUG}-empty{margin:0;padding:8px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}`,
       `.${SLUG}-status.error{color:var(--dsw-alias-state-error-primary)}`,
       `.${SLUG}-help{margin:0;padding:3px 8px 6px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}`,
+      `.${PANEL_SLUG}{position:relative;display:flex;align-items:center;min-width:0;font:inherit}`,
+      `.${PANEL_SLUG}-chip{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;white-space:nowrap}`,
+      `.${PANEL_SLUG}-chip:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
+      `.${PANEL_SLUG}-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-business-primary,#6ea8fe);flex:none}`,
+      `.${PANEL_SLUG}-dot.running{background:#f0b35c}`,
+      `.${PANEL_SLUG}-dot.done{background:#58d29b}`,
+      `.${PANEL_SLUG}-popover{box-sizing:border-box;position:fixed;width:min(640px,calc(100vw - 24px));max-height:min(480px,calc(100dvh - 24px));display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;z-index:1100;overflow:hidden}`,
+      `.${PANEL_SLUG}-head{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsw-alias-border-l2,#2a3442);font-weight:600}`,
+      `.${PANEL_SLUG}-badge{font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary);border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:999px;padding:1px 7px}`,
+      `.${PANEL_SLUG}-body{padding:10px 12px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}`,
+      `.${PANEL_SLUG}-secTitle{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dsw-alias-label-tertiary);margin:0 0 4px}`,
+      `.${PANEL_SLUG}-box{border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-md);padding:8px 10px;background:var(--dsw-alias-bg-base,transparent)}`,
+      `.${PANEL_SLUG}-taskRow{display:grid;grid-template-columns:28px 1fr auto;gap:6px;align-items:start;padding:4px 0;border-top:1px dashed var(--dsw-alias-border-l2,#2a3442)}`,
+      `.${PANEL_SLUG}-taskRow:first-of-type{border-top:0}`,
+      `.${PANEL_SLUG}-statusPill{font-size:10px;border-radius:999px;padding:1px 7px;border:1px solid var(--dsw-alias-border-l2,#2a3442);color:var(--dsw-alias-label-secondary);white-space:nowrap}`,
+      `.${PANEL_SLUG}-statusPill.done{color:#58d29b;border-color:#2e6b52}`,
+      `.${PANEL_SLUG}-statusPill.running{color:#f0b35c;border-color:#6b4e27}`,
+      `.${PANEL_SLUG}-kv{display:grid;grid-template-columns:54px 1fr;gap:6px;padding:2px 0}`,
+      `.${PANEL_SLUG}-k{color:var(--dsw-alias-label-tertiary);font-weight:600}`,
     ].join('');
 
     const icon = (size = 16) => h('svg', {
@@ -164,12 +185,141 @@ window.__ModuleLoader__.load({
         if (!response?.ok) throw new Error(response?.error?.message ?? 'Could not read or save the subagent model setting.');
         return response.value;
       };
+      const callPanel = async (endpoint, payload) => {
+        const response = await ctx.connection.rpc.call(PANEL_CHANNEL, endpoint, payload);
+        if (!response?.ok) throw new Error(response?.error?.message ?? 'Could not read session panel state.');
+        return response.value;
+      };
 
       function ModelGate(props) {
         const isSubagent = props.useSession(s => s.subagent != null);
         const preset = props.useProjection('agentPreset');
         if (isSubagent || preset !== 'blackpigmodel') return null;
-        return h(Picker, props);
+        return h(React.Fragment, null, h(SessionPanelChip, props), h(Picker, props));
+      }
+
+      function SessionPanelChip(props) {
+        const { sessionId } = props;
+        const [open, setOpen] = useState(false);
+        const [data, setData] = useState(null);
+        const [err, setErr] = useState(null);
+        const [placement, setPlacement] = useState(null);
+        const anchor = useRef(null);
+        const pop = useRef(null);
+        const mounted = useRef(true);
+        const panelTicket = useRef(0);
+
+        const refresh = useCallback(() => {
+          if (!sessionId) return;
+          const ticket = ++panelTicket.current;
+          callPanel('get', { sessionId }).then(val => {
+            if (!mounted.current || ticket !== panelTicket.current) return;
+            setData(val);
+            setErr(null);
+          }).catch(e => {
+            if (!mounted.current || ticket !== panelTicket.current) return;
+            setErr(e instanceof Error ? e.message : 'Failed to load');
+          });
+        }, [sessionId]);
+
+        useEffect(() => {
+          panelTicket.current += 1;
+          setOpen(false);
+          setData(null);
+          setErr(null);
+        }, [sessionId]);
+
+        useEffect(() => {
+          mounted.current = true;
+          refresh();
+          const timer = setInterval(refresh, 3000);
+          return () => { mounted.current = false; clearInterval(timer); };
+        }, [refresh]);
+
+        useEffect(() => {
+          if (!open) return undefined;
+          refresh();
+          const place = () => {
+            if (!pop.current || !anchor.current) return;
+            const r = anchor.current.getBoundingClientRect();
+            const w = pop.current.offsetWidth;
+            const hgt = pop.current.offsetHeight;
+            const edge = 12;
+            setPlacement({
+              left: Math.max(edge, Math.min(r.right - w, window.innerWidth - w - edge)),
+              top: r.top - hgt - 8 >= edge ? r.top - hgt - 8 : Math.min(r.bottom + 8, window.innerHeight - hgt - edge),
+            });
+          };
+          place();
+          const docClick = e => {
+            if (!anchor.current?.contains(e.target) && !pop.current?.contains(e.target)) setOpen(false);
+          };
+          const key = e => { if (e.key === 'Escape') setOpen(false); };
+          document.addEventListener('pointerdown', docClick, true);
+          document.addEventListener('keydown', key, true);
+          window.addEventListener('resize', place);
+          return () => {
+            document.removeEventListener('pointerdown', docClick, true);
+            document.removeEventListener('keydown', key, true);
+            window.removeEventListener('resize', place);
+          };
+        }, [open, refresh]);
+
+        const items = Array.isArray(data?.items) ? data.items : [];
+        const runningCount = items.filter(it => it.status === 'checking' || (Array.isArray(it.workers) && it.workers.some(w => w.status === 'running'))).length;
+        const doneCount = items.filter(it => it.status === 'answered').length;
+        const dotCls = runningCount > 0 ? 'running' : (items.length > 0 && doneCount === items.length ? 'done' : '');
+        const summary = err ? '读取失败' : (items.length === 0 ? '暂无派活' : `${runningCount} 运行中 · ${doneCount}/${items.length} 已完成`);
+        const statusLabel = st => st === 'answered' ? '已完成' : st === 'checking' ? '进行中' : st === 'needs_user' ? '待用户' : st === 'deferred' ? '已暂缓' : st === 'dropped' ? '已放弃' : '待派活';
+
+        return h('div', { className: PANEL_SLUG, ref: anchor, 'data-dsh-blackpig-panel': 'root' },
+          h('button', {
+            type: 'button',
+            className: `${PANEL_SLUG}-chip`,
+            'aria-expanded': open,
+            'aria-label': `会话面板：${summary}`,
+            onClick: () => setOpen(v => !v),
+          },
+          h('span', { className: `${PANEL_SLUG}-dot${dotCls ? ` ${dotCls}` : ''}` }),
+          h('span', null, '会话'),
+          h('span', { style: { opacity: 0.75 } }, summary)),
+          open && createPortal(h('div', {
+            ref: pop,
+            role: 'dialog',
+            'aria-label': '黑猪会话面板',
+            className: `${PANEL_SLUG}-popover`,
+            style: placement ? { left: placement.left, top: placement.top, visibility: 'visible' } : { left: 12, top: 12, visibility: 'hidden' },
+          },
+          h('div', { className: `${PANEL_SLUG}-head` },
+            h('span', null, '会话面板'),
+            h('span', { className: `${PANEL_SLUG}-badge` }, '仅派活'),
+            h('span', { style: { marginLeft: 'auto', fontWeight: 400, opacity: 0.7, fontSize: 11 } }, String(sessionId).slice(0, 12))),
+          h('div', { className: `${PANEL_SLUG}-body` },
+            err && h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)' } }, `读取失败：${err}`),
+            h('div', null,
+              h('div', { className: `${PANEL_SLUG}-secTitle` }, '原始请求'),
+              h('div', { className: `${PANEL_SLUG}-box` }, data?.originalRequest || '（暂无）')),
+            h('div', null,
+              h('div', { className: `${PANEL_SLUG}-secTitle` }, '已派活任务'),
+              h('div', { className: `${PANEL_SLUG}-box` },
+                items.length === 0
+                  ? h('div', { style: { opacity: 0.7 } }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
+                  : items.map(it => {
+                    const workers = Array.isArray(it.workers) ? it.workers : [];
+                    const workerText = workers.length === 0 ? '无 worker' : workers.map(w => `${String(w.childSessionId).slice(0, 8)} · ${w.status}`).join('，');
+                    const distinctRequests = [...new Set(items.map(x => x?.request).filter(Boolean))];
+                    const stCls = it.status === 'answered' ? 'done' : (it.status === 'checking' ? 'running' : '');
+                    return h('div', { key: it.id, className: `${PANEL_SLUG}-taskRow` },
+                      h('span', { style: { opacity: 0.7 } }, it.id),
+                      h('div', null,
+                        h('div', null, it.text),
+                        (distinctRequests.length > 1 && it.request) && h('div', { style: { opacity: 0.65, fontSize: 11 } }, `来源：${it.request}`),
+                        h('div', { style: { opacity: 0.7, fontSize: 11 } }, workerText),
+                        (it.basis || it.reason) && h('div', { style: { marginTop: 4 } },
+                          it.basis && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '依据'), h('span', null, it.basis)),
+                          it.reason && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '理由'), h('span', null, it.reason)))),
+                      h('span', { className: `${PANEL_SLUG}-statusPill${stCls ? ` ${stCls}` : ''}` }, statusLabel(it.status)));
+                  }))))), document.body));
       }
 
       function Picker(props) {
