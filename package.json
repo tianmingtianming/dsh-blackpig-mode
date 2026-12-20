@@ -58,6 +58,10 @@
     "bundle"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tianmingtianming/dsh-blackpig-mode.git"
+  },
   "engines": {
     "dsh": ">=0.3.0-rc.1 <0.4.0"
   }
