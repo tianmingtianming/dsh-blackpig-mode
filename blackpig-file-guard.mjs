@@ -3485,10 +3485,10 @@ function noteReadCommandShadow(stats, verdict, tool, warn) {
 // ── q20（2026-12-18）：受控工人的 shell/scope 提示（只改描述与提示，不改任何放行判定）──
 
 /** pwsh 工具描述前缀（仅对受控且可用 blackpig_scope 的工人）。 */
-const SHELL_DESC_PREFIX = 'Before the first non-exempt shell command in this turn, call blackpig_scope first: readOnly:true for reads, paths or dirs for writes; re-declare on a new turn. '
+const SHELL_DESC_PREFIX = 'Before the first non-exempt shell command in this turn, call blackpig_scope first: readOnly:true for reads, paths or dirs for writes; omitting uses means unlimited calls this turn; re-declare on a new turn or when its uses are exhausted (a dropped ticket is void). '
 
 /** 工人开场提示（runtime-context snapshot；只提示，不改宿主安装文件、不改工具面与守卫）。 */
-const SHELL_OPENING_HINT = 'Shell check: before using pwsh, call blackpig_scope first - see the pwsh tool description.'
+const SHELL_OPENING_HINT = 'Shell check: before a non-exempt pwsh call, call blackpig_scope first - omitting uses means unlimited calls this turn; re-declare on a new turn or when its uses are exhausted - see the pwsh tool description.'
 
 /** 工人开场快照名 / 顺序（独立快照位，避免重复）。 */
 const SHELL_OPENING_CONTEXT_NAME = 'blackpig-scope-shell-hint'

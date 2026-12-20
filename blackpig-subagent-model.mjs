@@ -33,6 +33,71 @@ const MAX_PARENT_WALK = 64;
 const STATE_DIR_PARTS = [DATA_CATEGORY, 'dsh-blackpig-mode', 'subagent-models'];
 const EMPTY_STATE = () => ({ overrides: new Map(), seen: new Set() });
 
+// ── Per-dispatch reasoning-effort bindings (bp-schedule) ────────────────────
+// A dispatch reserves the child Session id itself (startActivation `childId`)
+// and may set the complete selection through the official `agentOptions` start
+// option. This process-wide registry remembers which child id was dispatched
+// with an explicit reasoning effort, so the root dropdown override below can
+// never replace that per-dispatch choice. Keyed by the reserved child Session
+// id, one-shot, bounded and short-lived; never a shared "current dispatch"
+// variable, so concurrent dispatches cannot be applied to the wrong child.
+const DISPATCH_BINDINGS_KEY = Symbol.for('dsh-blackpig-mode:dispatch-model-bindings:v1');
+const DISPATCH_BINDING_TTL_MS = 300000;
+const DISPATCH_BINDING_MAX = 64;
+
+function dispatchBindings() {
+  let bag = globalThis[DISPATCH_BINDINGS_KEY];
+  if (!isRecord(bag) || !(bag.bindings instanceof Map)) {
+    bag = { bindings: new Map() };
+    globalThis[DISPATCH_BINDINGS_KEY] = bag;
+  }
+  return bag.bindings;
+}
+
+function pruneDispatchBindings(map, now) {
+  for (const [id, entry] of map) {
+    if (!isRecord(entry) || typeof entry.at !== 'number' || now - entry.at > DISPATCH_BINDING_TTL_MS) map.delete(id);
+  }
+  while (map.size > DISPATCH_BINDING_MAX) {
+    const first = map.keys().next();
+    if (first.done === true) break;
+    map.delete(first.value);
+  }
+}
+
+/** Bind one reserved child Session id to the complete selection this dispatch applies. */
+export function bindDispatchSelection(childId, selection) {
+  if (!isId(childId) || !isSelection(selection)) return false;
+  const bindings = dispatchBindings();
+  pruneDispatchBindings(bindings, Date.now());
+  bindings.set(childId, {
+    provider: selection.provider,
+    model: selection.model,
+    ...(typeof selection.reasoningEffort === 'string' ? { reasoningEffort: selection.reasoningEffort } : {}),
+    at: Date.now(),
+  });
+  return true;
+}
+
+/** Drop a binding that was never consumed (failed or aborted start). */
+export function releaseDispatchSelection(childId) {
+  if (!isId(childId)) return false;
+  return dispatchBindings().delete(childId);
+}
+
+/** Take and remove the one-shot binding for a newly created child. */
+export function takeDispatchSelection(childId) {
+  if (!isId(childId)) return undefined;
+  const bindings = dispatchBindings();
+  pruneDispatchBindings(bindings, Date.now());
+  const entry = bindings.get(childId);
+  if (entry === undefined) return undefined;
+  bindings.delete(childId);
+  const selection = { provider: entry.provider, model: entry.model };
+  if (typeof entry.reasoningEffort === 'string') selection.reasoningEffort = entry.reasoningEffort;
+  return isSelection(selection) ? selection : undefined;
+}
+
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -158,6 +223,67 @@ async function replaceFile(path, contents) {
       try { await unlink(temporary); } catch { /* Preserve the original write error. */ }
     }
   }
+}
+
+/**
+ * Read the saved root dropdown selection without writing anything. Returns
+ * null when there is no override or the store cannot be read (in both cases
+ * the host would inject nothing, so normal inheritance applies).
+ */
+export async function readRootModelOverride(ctx, sessionId) {
+  if (!isId(sessionId)) return null;
+  let directoryPath;
+  try {
+    let resolver;
+    try { resolver = typeof ctx?.get === 'function' ? ctx.get('dshHomePath') : undefined; } catch { resolver = undefined; }
+    if (typeof resolver !== 'function' && typeof ctx?.reflect?.get === 'function') {
+      try {
+        const reflected = ctx.reflect.get('dshHomePath', false);
+        if (typeof reflected === 'function') resolver = reflected;
+      } catch { /* treat as unavailable */ }
+    }
+    if (typeof resolver !== 'function') return null;
+    directoryPath = resolver(...STATE_DIR_PARTS);
+  } catch { return null; }
+  if (typeof directoryPath !== 'string' || directoryPath === '') return null;
+  try {
+    const source = await readFile(join(directoryPath, 'overrides.json'), 'utf8');
+    const state = toStoredState(JSON.parse(source.replace(/^\uFEFF/, '')));
+    const override = state.overrides.get(sessionId);
+    return override === undefined ? null : offlineCopy(override);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    return null;
+  }
+}
+
+/**
+ * Resolve the model selection a brand-new delegate will actually run with:
+ * the root's saved dropdown override for a direct child of that root, else the
+ * parent's own current choice (normal inheritance). Read-only: never changes
+ * the saved override, the parent, or any user default.
+ */
+export async function effectiveNewDelegateSelection(ctx, options = {}) {
+  const { parent, callerSessionId, callerIsRoot } = options;
+  let inherited = null;
+  try {
+    const raw = typeof parent?.model?.current === 'function' ? parent.model.current() : undefined;
+    inherited = isSelection(raw) ? offlineCopy(raw) : null;
+  } catch { inherited = null; }
+  if (callerIsRoot === true && isId(callerSessionId)) {
+    const override = await readRootModelOverride(ctx, callerSessionId);
+    if (override !== null && isSelection(override)) return { ok: true, selection: override, source: 'root-override' };
+  }
+  if (inherited === null) {
+    return {
+      ok: false,
+      code: 'model-unknown',
+      message:
+        'the provider/model this dispatch would run with could not be read (neither a saved root selection ' +
+        'nor the parent\'s current model is available); reasoning_effort cannot be validated and nothing was dispatched',
+    };
+  }
+  return { ok: true, selection: inherited, source: 'inherited' };
 }
 
 export function apply(ctx) {
@@ -463,12 +589,19 @@ export function apply(ctx) {
     // captured under the same FIFO commit queue, so the selected model is
     // consistent with what was written.
     const injectsRootOverride = depth === 1;
+    // A per-dispatch choice (bound to this reserved child Session id) is already
+    // applied through the official start `agentOptions`; take the one-shot
+    // binding first so the root dropdown override can never replace that
+    // per-dispatch reasoning effort.
+    const dispatchSelection = takeDispatchSelection(header.id);
     let injection;
     try {
       await commitReplacing(next => {
         if (next.seen.has(header.id)) throw new Error('delegation was already recorded during startup');
         const override = next.overrides.get(rootKey);
-        if (injectsRootOverride && override !== undefined) {
+        if (dispatchSelection !== undefined) {
+          injection = dispatchSelection;
+        } else if (injectsRootOverride && override !== undefined) {
           injection = {
             provider: override.provider,
             model: override.model,

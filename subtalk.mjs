@@ -103,10 +103,22 @@ import {
 } from './compat.mjs'
 // brief 三段判据只有一份：`blackpig_subagent_preset` 与 `blackpig_send_to_subagent` 是同一条「给 worker
 // 派活」契约的两个入口，各写一个正则必然漂（改了 A 忘了 B 就是两套标准）。
-import { briefGaps, briefRefusal } from './blackpig-roster.mjs'
+import {
+  acquireChildEffortLock,
+  briefGaps,
+  briefRefusal,
+  normalizeReportMode,
+  withReportMode,
+  modelEffortCatalogOf,
+  judgeEffortChoice,
+  effortIsSame,
+  effectiveEffortOf,
+  inspectChildModel,
+  REPORT_MODES,
+} from './blackpig-roster.mjs'
 // 问题维度：accepted 投递 = 同一个 child 的新一轮开工，要把已结算的 worker 重新登记为 running。
 import { reactivateQuestionWorkersForChild, roundIdOfChild, sessionIdOfAgent } from './blackpig-task-list.mjs'
-import { reactivateMissionRounds } from './blackpig-missions.mjs'
+import { closeMission, parseCloseDirective, reactivateMissionRounds } from './blackpig-missions.mjs'
 import {
   briefTaskSlug,
   childHasDifferentTask,
@@ -665,6 +677,28 @@ export function apply(ctx, config) {
             type: 'string',
             description: 'For NEW work, the registered question id this send binds to. Its task field must equal the durable task slug. Omit for same-task followups.',
           },
+          report_mode: {
+            type: 'string',
+            enum: ['brief', 'evidence', 'full', 'delta'],
+            description:
+              'REQUIRED for every send that starts or continues real work (an idle/finished target, a new task, or an unbound worker): ' +
+              'how the worker must report back. One of `brief` (aim ~500 characters), `evidence` (aim up to ~2000 characters), ' +
+              '`full` (as long as the task needs; never create extra files for the report), `delta` (only new findings, ' +
+              'corrections and risks since its previous report). The matching English report instruction is appended to your ' +
+              'message automatically; it always keeps RESULT / EVIDENCE / FILES plus required evidence and risks. Optional only ' +
+              'for a pure supplement/steer to a BUSY worker on its already-bound task, or a task CLOSE control call.',
+          },
+          reasoning_effort: {
+            type: 'string',
+            description:
+              'Reasoning effort for the target worker\'s actual model, as one real effort id (copy it verbatim from the ' +
+              '`efforts=` list in the candidate / query line). REQUIRED when that model exposes several efforts: no automatic ' +
+              'default, no silent downgrade; the error lists the allowed ids. Omit for a single-effort or no-effort model. ' +
+              'The effort is changed with the host selectModel (ancestor authority = you, never user) only when the worker is ' +
+              'idle with no pending input; a busy or queued worker is never re-tuned (`busy-cannot-switch-effort`). If the ' +
+              'effort is applied but the message fails, the receipt says `effort-applied-send-failed` - do not blind-resend. ' +
+              'Optional only for a pure supplement/steer to a BUSY same-task worker or a task CLOSE control call.',
+          },
         },
         required: ['agent_id', 'message'],
       }),
@@ -676,6 +710,9 @@ export function apply(ctx, config) {
             ok: { type: 'boolean' },
             messageId: { type: 'string' },
             refused: { type: 'boolean' },
+            // bp-schedule：`task: <slug> CLOSE` 控制调用（零发信）时给的显式标记，
+            // render 据此印「control call (no message sent)」，不冒充进收件箱。
+            control: { type: 'boolean' },
             reason: { type: 'string' },
             interruptRequested: { type: 'boolean' },
             interruptVerified: { type: 'boolean' },
@@ -705,6 +742,14 @@ export function apply(ctx, config) {
               return args?.agent_id ?? args?.agent ?? '<unknown>'
             }
           })()
+          if (value?.control === true) {
+            return [
+              {
+                type: 'text',
+                text: `blackpig_send_to_subagent control call (no message sent): ${value?.reason ?? '?'}`,
+              },
+            ]
+          }
           return [
             {
               type: 'text',
@@ -739,6 +784,63 @@ export function apply(ctx, config) {
 
         if (sub === undefined || typeof sub.sendMessage !== 'function') {
           throw new Error('blackpig_send_to_subagent requires the subagents service, which is not available in this composition')
+        }
+
+        // ── bp-schedule 修（控制契约）：`task: <slug> CLOSE` 是控制调用，不是消息 ──────
+        // 工具说明明示「A slug CLOSE is a control call and sends nothing」。旧实现只在
+        // task-required 闸放过该指令，却仍走中断并把正文投递给 worker（真宿主 M3 实测：
+        // 正文含 `task: s1 CLOSE` 的 send 让假 provider 收到了新请求）。最小修复：用
+        // 与 `blackpig_subagent_preset` 同一控制语法解析 → 只关调用方自己的台账、零
+        // 中断、零发信、零调档，也不要求 report_mode / reasoning_effort；不含该控制行
+        // 的正常消息仍走原有全部闸与流程（不误吞、不改变授权与台账语法）。
+        const closeSlug = parseCloseDirective(args?.task, args?.message)
+        if (closeSlug !== '') {
+          const closeCaller = sessionIdOfAgent(sender) ?? ''
+          if (closeCaller === '') {
+            return {
+              ok: false,
+              refused: true,
+              reason:
+                'no-caller: this CLOSE control call has no caller session id, so the task ledger entry cannot be closed. ' +
+                'Nothing was sent and no interrupt was issued',
+              interruptRequested: false,
+              interruptVerified: false,
+              targetState: 'unknown',
+            }
+          }
+          let removed
+          try {
+            removed = closeMission(closeCaller, closeSlug, warn)
+          } catch (error) {
+            return {
+              ok: false,
+              refused: true,
+              reason:
+                `close-failed: closing task ${closeSlug} failed: ` +
+                (error instanceof Error ? error.message : String(error)) +
+                '. Nothing was sent and no interrupt was issued',
+              interruptRequested: false,
+              interruptVerified: false,
+              targetState: 'unknown',
+            }
+          }
+          const controlDetail = removed === undefined
+            ? `the task ledger has no unclosed entry \`${closeSlug}\` (it may have been re-dispatched or already closed).`
+            : `closed ${closeSlug} (closedBy=explicit).`
+          return {
+            ok: true,
+            refused: false,
+            control: true,
+            reason:
+              `task-close control call: ${controlDetail} \`dispatched: false\` - no message was sent to any worker, ` +
+              'no interrupt was issued and no reasoning effort was changed.' +
+              (typeof removed?.childId === 'string' && removed.childId !== ''
+                ? ` the original worker ${removed.childId} is unaffected.`
+                : ''),
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: 'unknown',
+          }
         }
 
         // 逐次可覆盖默认取向：
@@ -908,6 +1010,176 @@ export function apply(ctx, config) {
           }
         }
 
+        // ── bp-schedule 修（队列）：跨入口按完整 childId 的互斥（选档 → 中断 → 发送）──
+        // 与 `blackpig_subagent_preset`(reuseId) 共享同一张占位表（完整 childId 为键）。
+        // 在任何选档/状态读取之前占用；非阻塞，已被占用 ⇒ 明确冲突、不排队、不改档、
+        // 不中断、不发消息；所有退出都在下面的 finally 释放。
+        const releaseEffortLock = acquireChildEffortLock(targetId)
+        if (releaseEffortLock === null) {
+          return {
+            ok: false,
+            refused: true,
+            reason:
+              `effort-lock-conflict: another dispatch or send is already selecting the model or delivering a message for ` +
+              `worker ${targetId}; nothing was switched, sent or interrupted. Retry after that call returns`,
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: target.state,
+          }
+        }
+        try {
+
+        // ── bp-schedule：report_mode / reasoning_effort 闸（任何中断或发送之前）──────
+        // 分类（用目标自己的状态，未知不猜）：
+        //   · CLOSE 控制调用 ⇒ 不要求新参数、不调档（保持现有语义）；
+        //   · 运行中或有排队输入 且 任务已绑定本次 task 的补充/纠错 ⇒ 两参数非必填、绝不调档；
+        //   · 其余（空闲/已结束目标、新任务、未绑定）⇒ 真实派活：report_mode 必填，多档模型
+        //     reasoning_effort 必填；需要换档时仅在目标空闲且无 pending 时调用宿主
+        //     selectModel（ancestor 授权 = 调用方本人，绝不冒充 user），确认返回后才继续发送。
+        const controlCall = hasCloseDirective(args?.task, args.message)
+        const reportModeRaw = args?.report_mode
+        const reportMode = normalizeReportMode(reportModeRaw)
+        if (reportModeRaw !== undefined && reportMode === '') {
+          return {
+            ok: false,
+            refused: true,
+            reason: `report-mode-invalid: report_mode ${JSON.stringify(reportModeRaw)} is not supported; allowed values: ${REPORT_MODES.join(', ')}. Nothing was sent`,
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: target.state,
+          }
+        }
+        let switchApplied = false
+        let switchChosen
+        let switchBefore
+        if (!controlCall) {
+          const targetModelState = await inspectChildModel(ctx, targetId, exec?.signal)
+          if (targetModelState.ok !== true) {
+            return {
+              ok: false,
+              refused: true,
+              reason: `${targetModelState.code}: ${targetModelState.message}`,
+              interruptRequested: false,
+              interruptVerified: false,
+              targetState: target.state,
+            }
+          }
+          const busy = targetModelState.running || targetModelState.pending
+          const supplementBusy = bound && busy
+          const effortRaw = args?.reasoning_effort
+          const effortAbsent = effortRaw === undefined || effortRaw === null || effortRaw === ''
+          if (!supplementBusy && reportMode === '') {
+            return {
+              ok: false,
+              refused: true,
+              reason:
+                `report-mode-required: report_mode is required for this send (one of ${REPORT_MODES.join(', ')}); it is optional only ` +
+                'for a pure supplement/steer to a BUSY worker on its already-bound task, or a task CLOSE control call. Nothing was sent',
+              interruptRequested: false,
+              interruptVerified: false,
+              targetState: target.state,
+            }
+          }
+          if (targetModelState.selection === null) {
+            if (!(supplementBusy && effortAbsent)) {
+              return {
+                ok: false,
+                refused: true,
+                reason:
+                  `model-unknown: the actual model of worker ${targetId} could not be read (no recorded or inherited ` +
+                  'provider/model), so reasoning_effort cannot be validated. Nothing was sent and no interrupt was issued',
+                interruptRequested: false,
+                interruptVerified: false,
+                targetState: target.state,
+              }
+            }
+          } else {
+            const effortCatalog = await modelEffortCatalogOf(
+              ctx,
+              targetModelState.selection.provider,
+              targetModelState.selection.model,
+              exec?.signal,
+            )
+            if (effortCatalog.ok !== true) {
+              return {
+                ok: false,
+                refused: true,
+                reason: `${effortCatalog.code}: ${effortCatalog.message}`,
+                interruptRequested: false,
+                interruptVerified: false,
+                targetState: target.state,
+              }
+            }
+            // 忙碌纯补充省略 effort 合法（不调档）；给了就必须是该模型真实档位。
+            const choice = supplementBusy && effortAbsent ? { ok: true, effort: undefined } : judgeEffortChoice(effortCatalog, effortRaw)
+            if (choice.ok !== true) {
+              return {
+                ok: false,
+                refused: true,
+                reason: `${choice.code}: ${choice.message}`,
+                interruptRequested: false,
+                interruptVerified: false,
+                targetState: target.state,
+              }
+            }
+            const before = effectiveEffortOf(targetModelState.selection, effortCatalog)
+            switchChosen = choice.effort
+            switchBefore = before
+            if (!effortIsSame(effortCatalog, targetModelState.selection.reasoningEffort, choice.effort)) {
+              if (busy) {
+                return {
+                  ok: false,
+                  refused: true,
+                  reason:
+                    `busy-cannot-switch-effort: worker ${targetId} is ${targetModelState.running ? 'running' : 'queued with pending input'}` +
+                    `${supplementBusy ? ' on its bound task; a supplement never re-tunes' : ''}; its reasoning effort cannot be changed now ` +
+                    `(current: ${before ?? 'unspecified'}; requested: ${choice.effort}). Nothing was sent and no interrupt was issued`,
+                  interruptRequested: false,
+                  interruptVerified: false,
+                  targetState: target.state,
+                }
+              }
+              if (typeof sub.selectModel !== 'function') {
+                return {
+                  ok: false,
+                  refused: true,
+                  reason:
+                    'model-switch-unavailable: the host subagents.selectModel API is unavailable, so the requested ' +
+                    'reasoning_effort cannot be applied. Nothing was sent and no interrupt was issued',
+                  interruptRequested: false,
+                  interruptVerified: false,
+                  targetState: target.state,
+                }
+              }
+              try {
+                await sub.selectModel(
+                  targetId,
+                  {
+                    provider: targetModelState.selection.provider,
+                    model: targetModelState.selection.model,
+                    reasoningEffort: choice.effort,
+                  },
+                  { kind: 'ancestor', agent: sender },
+                  exec?.signal,
+                )
+              } catch (error) {
+                return {
+                  ok: false,
+                  refused: true,
+                  reason:
+                    `model-switch-failed: selecting reasoning_effort=${JSON.stringify(choice.effort)} for worker ${targetId} failed: ` +
+                    (error instanceof Error ? error.message : String(error)) +
+                    '. Nothing was sent and no interrupt was issued',
+                  interruptRequested: false,
+                  interruptVerified: false,
+                  targetState: target.state,
+                }
+              }
+              switchApplied = true
+            }
+          }
+        }
+
         let interruptRequested = false
         let interruptReason = ''
         if (shouldInterrupt) {
@@ -947,24 +1219,59 @@ export function apply(ctx, config) {
         // 发送失败必须响亮：让调用方拿到原因，能改派。
         // 走 compat.callSendMessage：它是**唯一**的发送入口；这里已经有解析好的 id，
         // 用 resolvedId 交过去，避免二次解析（也避免新宿主下名字被当 id 直接发出去）。
-        const sent = await callSendMessage(compatView.ctx, {
-          target: requestedTarget,
-          resolvedId: targetId,
-          message: args.message,
-          sender,
-          signal: exec.signal,
-          sub,
-          isKnownId,
-          logger,
-          // 2026-11-19（缺陷 1）：把「这次是怎么解析出来的」一并交回 compat，让结构化
-          // 结果带上 note —— 回执正文由上面的 render 拼进文本（宿主只回显输入值）。
-          resolvedBy: resolved.how,
-          resolutionNote: resolved.note,
-        })
+        const deliveredMessage = reportMode === '' ? args.message : withReportMode(args.message, reportMode)
+        let sent
+        try {
+          sent = await callSendMessage(compatView.ctx, {
+            target: requestedTarget,
+            resolvedId: targetId,
+            message: deliveredMessage,
+            sender,
+            signal: exec.signal,
+            sub,
+            isKnownId,
+            logger,
+            // 2026-11-19（缺陷 1）：把「这次是怎么解析出来的」一并交回 compat，让结构化
+            // 结果带上 note —— 回执正文由上面的 render 拼进文本（宿主只回显输入值）。
+            resolvedBy: resolved.how,
+            resolutionNote: resolved.note,
+          })
+        } catch (error) {
+          if (switchApplied) {
+            return {
+              ok: false,
+              refused: true,
+              reason:
+                `effort-applied-send-failed: reasoning_effort=${JSON.stringify(switchChosen)} WAS already recorded for worker ` +
+                `${targetId} by the host selectModel call, but delivering the message failed: ` +
+                (error instanceof Error ? error.message : String(error)) +
+                '. Do not blind-resend: the worker is already at the requested effort; re-send only the message if you still need it delivered',
+              interruptRequested,
+              interruptVerified: false,
+              targetState: target.state,
+            }
+          }
+          throw error
+        }
         const messageId = sent?.messageId
         if (sent?.ok === false || typeof messageId !== 'string' || messageId === '') {
           // compat.callSendMessage already validated the host receipt; respect that verdict
           // here instead of turning String(undefined) into an ok:true admission receipt.
+          if (switchApplied) {
+            return {
+              ok: false,
+              refused: true,
+              reason:
+                `effort-applied-send-failed: reasoning_effort=${JSON.stringify(switchChosen)} WAS already recorded for worker ` +
+                `${targetId} by the host selectModel call, but the message was NOT delivered: ` +
+                (typeof sent?.reason === 'string' && sent.reason !== '' ? sent.reason : 'message-id-missing') +
+                '. Do not blind-resend: the worker is already at the requested effort; re-send only the message if you still need it delivered',
+              interruptRequested,
+              interruptVerified: false,
+              targetState: target.state,
+              ...(typeof sent?.note === 'string' && sent.note !== '' ? { resolvedNote: sent.note } : {}),
+            }
+          }
           return {
             ok: false,
             refused: true,
@@ -1050,11 +1357,14 @@ export function apply(ctx, config) {
             ...(typeof sent?.note === 'string' && sent.note !== '' ? { resolvedNote: sent.note } : {}),
           }
         }
+        const effortNote = switchApplied
+          ? `reasoning_effort=${JSON.stringify(switchChosen)} applied via host selectModel before this send (previous: ${switchBefore ?? 'unspecified'})`
+          : ''
         return {
           ok: true,
           messageId: String(messageId),
           refused: false,
-          reason: interruptReason !== ''
+          reason: (interruptReason !== ''
             ? interruptReason
             // 实测缺陷：`interrupt` 为 false 或省略时不发中断，`interruptReason` 恒为空，
             // 于是 `targetState=finished` 的回执只剩「accepted into the inbox」一句 ——
@@ -1071,7 +1381,7 @@ export function apply(ctx, config) {
                 'a second send runs the brief a second time.'
               : target.state === 'unknown'
                 ? 'the target could not be checked (neither the live agent registry nor the durable child catalog could be read); the host accepted the message, but nothing here proves it reached the intended worker. Do not resend to confirm.'
-                : '',
+                : '') + (effortNote === '' ? '' : (interruptReason !== '' || target.state === 'finished' || target.state === 'unknown' ? ' | ' : '') + effortNote),
           interruptRequested,
           // 宿主 `interrupt()` 没有返回值、对不存在目标是静默 no-op —— 永远无法验证。
           interruptVerified: false,
@@ -1080,6 +1390,9 @@ export function apply(ctx, config) {
           ...(typeof sent?.note === 'string' && sent.note !== ''
             ? { resolvedNote: sent.note, resolvedId: sent.targetId, resolvedHow: sent.resolvedBy }
             : {}),
+        }
+        } finally {
+          releaseEffortLock()
         }
       },
     })

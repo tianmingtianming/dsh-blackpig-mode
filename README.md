@@ -42,7 +42,19 @@
 
 ### 已发布的能力
 
-公开发布的 1.2.0 包含：只记已派任务的清单、`answered` 独立 `basis`/`reason`、原始人类请求绑定、上下文复用闸、报告结算与唤醒、子代理模型选择；任务面板**未决优先显示分组**；「会话」入口位于根会话右上标题栏真正的 header 工具槽（底部只留子代理 Picker），窄屏时缩为圆点、过密时安全迁入 Picker 菜单并自动回迁；底部模型菜单长名称不溢出视口。生产包与说明以 Release 资产为准。
+1.2.1 在 1.2.0 之上加入**调度升级**：`report_mode`（`brief` / `evidence` / `full` / `delta`）与按实际模型动态校验的 `reasoning_effort` 成为真实派活的必填口径（多档必选真实 id、单档可省、无档省略），CLOSE 变成真正的零发信控制调用，跨入口同 worker 的选档/发送加互斥保护，inbox/模型状态读不到时按未知 fail-closed。1.2.0 的只记已派任务清单、`answered` 独立 `basis`/`reason`、原始人类请求绑定、上下文复用闸、报告结算与唤醒、子代理模型选择、任务面板**未决优先显示分组**与 header 工具槽「会话」入口全部保留。安装以 npm 为主源（`dsh-blackpig-mode@1.2.1`），GitHub Release 资产为备用；两者内容同源。
+
+### 1.2.1 调度升级与迁移（破坏性变化）
+
+- **`report_mode` 必填**：`blackpig_subagent_preset`（新派与 `reuseId`）与 `blackpig_send_to_subagent`（唤醒空闲/已结束 worker 或新任务）每次真实派活都必须显式传 `report_mode`：`brief`（目标约 500 字符）、`evidence`（目标约 2000 字符）、`full`（按任务需要，不强制额外文件）、`delta`（只报新增修正与风险）。工具会把对应的英文汇报指令追加到正文末尾，`RESULT` / `EVIDENCE` / `FILES` 与必需证据/风险不变。省略或非法值会被拒（`report-mode-required` / `report-mode-invalid`），不派活、不发信。
+- **`reasoning_effort` 按实际模型动态校验**：多档模型必须显式给一个真实档位 id（不自动、不静默降档），省略或非法值报错并列出可选 id；无档模型必须省略；单档模型可省略。可用档位与当前档位会短提示在 `blackpig_query` 的 match / 候选 / near 回执里（`efforts=...; current=...`）。
+- **迁移示例**：
+  - 新派：`blackpig_subagent_preset({ preset, task, question, prompt, report_mode: "evidence", reasoning_effort: "<match/候选里的 efforts id>", match, matchFingerprint })`（无档/单档模型可省略 `reasoning_effort`）。
+  - 复用：`blackpig_subagent_preset({ preset, task, prompt, reuseId, report_mode, reasoning_effort, match, matchFingerprint })`。
+  - 续派：`blackpig_send_to_subagent({ agent_id, message, report_mode, reasoning_effort })`。
+- **运行中同任务补充 / CLOSE 例外**：给运行中（或有排队输入）且已绑定同一 task 的 worker 发补充/纠错时，`report_mode` / `reasoning_effort` 可省略，且不会调档；任何情况下都不允许借补充为**空闲** worker 或**新任务**逃避必填。`task: <slug> CLOSE` 是控制调用：只关调用方任务台账、不要求这两个参数、**不向 worker 发送任何消息**、不调档。
+- **失败边界与根选择优先级**：换档只在目标空闲且无 pending 输入时经宿主 `selectModel` 进行；忙碌/排队时要求换档会被拒（`busy-cannot-switch-effort`）；选档成功但消息发送失败会明确回 `effort-applied-send-failed`，不要盲目重发。同一 worker 的并发选档/发送会被互斥位拒绝（`effort-lock-conflict`）。模型或队列状态读不到时按未知处理（`model-state-unknown`），不调档、不派活、不发信。新派 worker 的实际模型按根会话的模型选择（根覆盖）优先，否则继承父会话；每次派活的档位不会被根选择覆盖。
+- **pwsh 两短提示**：受控 worker 的 pwsh 描述前缀与开场提示现在明确：省略 `uses` 表示本轮不限次数；新轮或声明票 `uses` 用完需重新声明。`blackpig_scope` 声明票、`readOnly` / `paths` / `dirs` / `drop` 语义不变。
 
 ## 黑猪的核心取舍
 
@@ -50,10 +62,13 @@
 
 ## 开始使用
 
-环境：DeepSeek Harness（DSH）桌面版，0.3 系列；版本号 `1.2.0`，MIT。安装或升级从 GitHub Release URL 安装，不用本地 `file:` 路径：
+环境：DeepSeek Harness（DSH）桌面版，0.3 系列；版本号 `1.2.1`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.0/dsh-blackpig-mode-1.2.0.tgz
+# 主源（npm）
+dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.1
+# 备用（GitHub Release v1.2.1）
+dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.1/dsh-blackpig-mode-1.2.1.tgz
 ```
 
 安装后从 DSH 窗口选择「黑猪模式」根会话。第一次使用建议先问一个普通问题确认对话正常，再让它派一个只读核对任务，观察面板中的任务状态、worker 状态和报告。更新包后通常需要关闭并重开 DSH 窗口；重启由用户自行决定，升级前先备份 profile 与旧包。

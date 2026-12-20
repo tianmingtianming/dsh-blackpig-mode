@@ -30,7 +30,7 @@
  * @module blackpig-model/blackpig-roster
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -77,6 +77,11 @@ import {
   rejectionMessage,
   questionTaskMatches,
 } from './blackpig-task-occupancy.mjs'
+import {
+  bindDispatchSelection,
+  effectiveNewDelegateSelection,
+  releaseDispatchSelection,
+} from './blackpig-subagent-model.mjs'
 
 /**
  * 工具优先派活的 grant 表：进程内、按会话 id 索引。
@@ -1374,6 +1379,523 @@ export function briefRefusal(missing) {
   }
 }
 
+// ── bp-schedule：report_mode 与 reasoning_effort 的共享判据（两个派活工具共用）──
+//
+// 判据只此一份：`blackpig_subagent_preset`（新派 / reuseId）与
+// `blackpig_send_to_subagent`（续派）都从这里取，避免两处各写一套漂移。
+// 校验一律发生在任何副作用之前（不改模型、不起会话、不发消息、不中断）。
+
+/** 允许的汇报模式（只这四个值）。 */
+export const REPORT_MODES = ['brief', 'evidence', 'full', 'delta']
+
+/**
+ * 归一一个 report_mode 入参。只接受四个字面值（去首尾空白、大小写不敏感）；
+ * 其它一律回空串，由调用方拒绝并列出可选值。
+ *
+ * @param raw - 原始参数。
+ * @returns `'brief' | 'evidence' | 'full' | 'delta' | ''`。
+ */
+export function normalizeReportMode(raw) {
+  if (typeof raw !== 'string') return ''
+  const value = raw.trim().toLowerCase()
+  return REPORT_MODES.includes(value) ? value : ''
+}
+
+/**
+ * 每个模式对应的英文汇报指令（追加到 brief / message 末尾）。
+ * 四条都保留 RESULT / EVIDENCE / FILES 与「必需证据 / 风险」，长度只是目标，
+ * 不是硬截断；full 不强制额外文件；delta 只要新增的修正与风险、不重复。
+ */
+const REPORT_MODE_INSTRUCTIONS = {
+  brief:
+    '[REPORT-MODE brief] Report back with the three sections RESULT / EVIDENCE / FILES. ' +
+    'Aim for about 500 characters or fewer in total - a target, not a hard truncation: conclusion first, ' +
+    'the decisive evidence (path:line or exact counts), and the risks or unknowns you could not resolve. ' +
+    'Never drop required evidence or risks just to fit the target.',
+  evidence:
+    '[REPORT-MODE evidence] Report back with the three sections RESULT / EVIDENCE / FILES. ' +
+    'Aim for up to about 2000 characters - a target, not a hard truncation: conclusion first, then the ' +
+    'supporting evidence (path:line, byte counts, or exact counts), the files involved, and remaining ' +
+    'risks or unknowns. Keep every piece of evidence the task requires; never drop evidence or risks ' +
+    'just to fit the target.',
+  full:
+    '[REPORT-MODE full] Report back with the three sections RESULT / EVIDENCE / FILES, as complete as ' +
+    'this task needs: the conclusion, the supporting evidence (path:line, byte counts, or exact counts), ' +
+    'the files involved, and remaining risks or unknowns. Do not create extra files merely to satisfy ' +
+    'the report; deliver what the task requires and nothing padded.',
+  delta:
+    '[REPORT-MODE delta] Report back with the three sections RESULT / EVIDENCE / FILES, limited to what ' +
+    'is new since your previous report: new findings or corrections, changed conclusions, and remaining ' +
+    'or newly found risks. Do not repeat points you already reported; give evidence only for the new or ' +
+    'changed points.',
+}
+
+/**
+ * @param mode - 归一后的 report_mode。
+ * @returns 英文指令正文（非法模式回空串）。
+ */
+export function reportModeInstruction(mode) {
+  return REPORT_MODE_INSTRUCTIONS[mode] ?? ''
+}
+
+/**
+ * 把对应模式的英文指令追加到正文末尾（不改原文、不截断）。
+ *
+ * @param text - 原始 brief / message。
+ * @param mode - 归一后的 report_mode（空串 = 不追加）。
+ * @returns 实际发给 worker 的正文。
+ */
+export function withReportMode(text, mode) {
+  const instruction = reportModeInstruction(mode)
+  if (instruction === '') return text
+  return `${text}\n\n${instruction}`
+}
+
+/**
+ * 宽松取可选服务：`ctx.get(name)` 对未 inject 的服务会抛错，compat 里同样的
+ * 做法是优先 `ctx.reflect.get(name, false)`。取不到一律回 undefined（调用方据此
+ * 给出可读拒绝，不静默放行）。
+ *
+ * @param ctx - 插件上下文。
+ * @param serviceName - 服务名。
+ * @returns 服务实例或 undefined。
+ */
+export function looseServiceOf(ctx, serviceName) {
+  try {
+    const reflect = ctx?.reflect
+    if (reflect !== undefined && reflect !== null && typeof reflect.get === 'function') {
+      const service = reflect.get(serviceName, false)
+      if (service !== undefined && service !== null) return service
+    }
+  } catch {
+    // 反射读失败 ⇒ 再试 ctx.get。
+  }
+  try {
+    const service = typeof ctx?.get === 'function' ? ctx.get(serviceName) : undefined
+    if (service !== undefined && service !== null) return service
+  } catch {
+    // 未 inject 的服务会抛错 ⇒ 当它不可用。
+  }
+  return undefined
+}
+
+/**
+ * 读「实际模型」可选的 reasoning 档位（宿主 rc4：`llm.resolveModelInfo`）。
+ *
+ * 三态必须分清：
+ *   · `ok:true, efforts:[]`  ⇒ 模型明确没有 reasoning 档位（省略 effort）；
+ *   · `ok:true, efforts:[..]` ⇒ 档位列表（多档必须显式选真实 id）；
+ *   · `ok:false`              ⇒ **目录读不到**（服务缺失 / 解析抛错 / 回读非对象），
+ *     绝不冒充「无档」。
+ *
+ * @param ctx - 插件上下文。
+ * @param provider - 实际 provider（opaque，不归一）。
+ * @param model - 实际 model（opaque，不归一）。
+ * @param signal - 取消信号。
+ * @returns `Promise<{ok:true, efforts:Array<{id:string,name?:string}>, defaultEffort?:string} | {ok:false, code:string, message:string}>`。
+ */
+export async function modelEffortCatalogOf(ctx, provider, model, signal) {
+  if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') {
+    return {
+      ok: false,
+      code: 'model-unknown',
+      message: 'the actual provider/model is unknown, so reasoning_effort cannot be validated. Nothing was dispatched or sent.',
+    }
+  }
+  const llm = looseServiceOf(ctx, 'llm')
+  if (llm === undefined || typeof llm.resolveModelInfo !== 'function') {
+    return {
+      ok: false,
+      code: 'effort-catalog-unavailable',
+      message:
+        `could not read model info for ${provider}/${model}: the llm.resolveModelInfo service is unavailable. ` +
+        'This is a lookup failure, NOT proof that the model has no reasoning efforts; retry when the model catalog is readable. ' +
+        'Nothing was dispatched or sent.',
+    }
+  }
+  let info
+  try {
+    info = await llm.resolveModelInfo(provider, model, signal)
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'effort-catalog-unavailable',
+      message:
+        `could not resolve model info for ${provider}/${model}: ` +
+        (error instanceof Error ? error.message : String(error)) +
+        '. This is a lookup failure, NOT proof that the model has no reasoning efforts; retry when the model catalog is readable. ' +
+        'Nothing was dispatched or sent.',
+    }
+  }
+  if (info === null || typeof info !== 'object') {
+    return {
+      ok: false,
+      code: 'effort-catalog-unavailable',
+      message:
+        `the model-info lookup for ${provider}/${model} returned no usable metadata (lookup failure, not proof of zero efforts). ` +
+        'Nothing was dispatched or sent.',
+    }
+  }
+  const reasoning = info.reasoning
+  if (reasoning === undefined || reasoning === null) return { ok: true, efforts: [], defaultEffort: undefined }
+  const rawEfforts = Array.isArray(reasoning.efforts) ? reasoning.efforts : []
+  const efforts = []
+  const seen = new Set()
+  for (const item of rawEfforts) {
+    if (item === null || typeof item !== 'object') continue
+    if (typeof item.id !== 'string' || item.id === '' || seen.has(item.id)) continue
+    seen.add(item.id)
+    efforts.push({ id: item.id, ...(typeof item.name === 'string' && item.name !== '' ? { name: item.name } : {}) })
+  }
+  const defaultEffort = typeof reasoning.defaultEffort === 'string' && reasoning.defaultEffort !== ''
+    ? reasoning.defaultEffort
+    : undefined
+  return { ok: true, efforts, defaultEffort }
+}
+
+/**
+ * 按档位数判一次 reasoning_effort 选择。
+ *
+ * 规则：多档 ⇒ 必须给真实 id（不自动、不静默降档）；单档 ⇒ 可省略（省略=该档）；
+ * 无档 ⇒ 必须省略；错误里列出可选值（真实 id，opaque 逐字比较）。
+ *
+ * @param catalog - `modelEffortCatalogOf()` 的成功结果。
+ * @param rawEffort - 原始参数（未给 = undefined / null）。
+ * @returns `{ok:true, effort:string|undefined} | {ok:false, code:string, message:string}`。
+ */
+export function judgeEffortChoice(catalog, rawEffort) {
+  const efforts = Array.isArray(catalog?.efforts) ? catalog.efforts : []
+  const ids = efforts.map((effort) => effort.id)
+  const listed = ids.length > 0 ? ids.join(', ') : '(none)'
+  const provided = rawEffort !== undefined && rawEffort !== null && rawEffort !== ''
+  if (provided && typeof rawEffort !== 'string') {
+    return {
+      ok: false,
+      code: 'reasoning-effort-invalid',
+      message: `reasoning_effort must be a string effort id; allowed values: ${listed}. Nothing was dispatched or sent.`,
+    }
+  }
+  const value = provided ? rawEffort : ''
+  if (ids.length === 0) {
+    if (value !== '') {
+      return {
+        ok: false,
+        code: 'reasoning-effort-not-supported',
+        message:
+          `this model exposes no reasoning efforts; omit reasoning_effort (received ${JSON.stringify(value)}). ` +
+          'Nothing was dispatched or sent.',
+      }
+    }
+    return { ok: true, effort: undefined }
+  }
+  if (ids.length === 1) {
+    if (value === '') return { ok: true, effort: undefined }
+    if (value !== ids[0]) {
+      return {
+        ok: false,
+        code: 'reasoning-effort-invalid',
+        message:
+          `reasoning_effort ${JSON.stringify(value)} is not a real effort id of this model; allowed values: ${listed}. ` +
+          'Nothing was dispatched or sent.',
+      }
+    }
+    return { ok: true, effort: ids[0] }
+  }
+  if (value === '') {
+    return {
+      ok: false,
+      code: 'reasoning-effort-required',
+      message:
+        `this model exposes several reasoning efforts: pass reasoning_effort explicitly with one real id ` +
+        `(no automatic default, no silent downgrade). Allowed values: ${listed}. Nothing was dispatched or sent.`,
+    }
+  }
+  if (!ids.includes(value)) {
+    return {
+      ok: false,
+      code: 'reasoning-effort-invalid',
+      message:
+        `reasoning_effort ${JSON.stringify(value)} is not a real effort id of this model; allowed values: ${listed}. ` +
+        'Nothing was dispatched or sent.',
+    }
+  }
+  return { ok: true, effort: value }
+}
+
+/**
+ * 请求的档位与当前是否同档（同档且空闲 ⇒ 免切换）。
+ *   · 未请求（undefined）⇒ true；
+ *   · 无档模型 ⇒ false（判据已挡）；
+ *   · 单档模型 ⇒ 请求值就是那一档 ⇒ true；
+ *   · 多档 ⇒ 与「当前显式档 ?? 模型默认档」比较。
+ */
+export function effortIsSame(catalog, currentEffort, requested) {
+  if (requested === undefined) return true
+  const efforts = Array.isArray(catalog?.efforts) ? catalog.efforts : []
+  if (efforts.length === 0) return false
+  if (efforts.length === 1) return requested === efforts[0].id
+  const effective = typeof currentEffort === 'string' && currentEffort !== ''
+    ? currentEffort
+    : (typeof catalog?.defaultEffort === 'string' ? catalog.defaultEffort : undefined)
+  return requested === effective
+}
+
+/**
+ * 一个选择当前实际生效的档位（显式档优先，否则模型默认档）。
+ * @returns 档位 id 或 undefined（无档 / 模型无默认档）。
+ */
+export function effectiveEffortOf(selection, catalog) {
+  if (typeof selection?.reasoningEffort === 'string' && selection.reasoningEffort !== '') return selection.reasoningEffort
+  if (typeof catalog?.defaultEffort === 'string' && catalog.defaultEffort !== '') return catalog.defaultEffort
+  return undefined
+}
+
+/** 一个选择对象的安全归一（只认 provider/model 非空字符串 + 可选非空 effort）。 */
+function effortSelectionOf(value) {
+  if (value === null || typeof value !== 'object') return null
+  const provider = typeof value.provider === 'string' ? value.provider : ''
+  const model = typeof value.model === 'string' ? value.model : ''
+  if (provider === '' || model === '') return null
+  return {
+    provider,
+    model,
+    ...(typeof value.reasoningEffort === 'string' && value.reasoningEffort !== ''
+      ? { reasoningEffort: value.reasoningEffort }
+      : {}),
+  }
+}
+
+/**
+ * 读一个既有 worker 本身的状态与模型（只读，不唤醒、不改任何东西）。
+ *   · 活 agent：`ctx.agents.get(childId)` 的 `model.current()`、`status`、`inbox.nextTurn` / `inbox.nextStep`；
+ *   · 冷会话：`sessionQuery.observeSession(childId)` 的 `projections.values.modelSelection.next ?? lastUsed`
+ *     与 `inbox['next-turn']` / `inbox['next-step']`。
+ * 两路都读不到 ⇒ `ok:false`（未知状态不猜）。
+ *
+ * @returns `{ok:true, source:'live-agent'|'cold-observation', selection:object|null, running:boolean, pending:boolean}`
+ *          或 `{ok:false, code:'model-state-unknown', message:string}`。
+ */
+export async function inspectChildModel(ctx, childId, signal) {
+  if (typeof childId !== 'string' || childId === '') {
+    return { ok: false, code: 'model-state-unknown', message: 'the target worker id is empty; nothing was sent.' }
+  }
+  const agents = looseServiceOf(ctx, 'agents')
+  let live
+  try {
+    live = typeof agents?.get === 'function' ? agents.get(childId) : undefined
+  } catch {
+    live = undefined
+  }
+  if (live !== undefined && live !== null) {
+    let status
+    try { status = live.status } catch { status = undefined }
+    if (status !== 'running' && status !== 'idle') {
+      return {
+        ok: false,
+        code: 'model-state-unknown',
+        message: `the live worker ${childId} did not report a readable status, so its busy/idle state is unknown. Nothing was sent.`,
+      }
+    }
+    let raw
+    try { raw = typeof live.model?.current === 'function' ? live.model.current() : undefined; } catch { raw = undefined; }
+    // bp-schedule 修（队列）：inbox 读不到 / 抛错 / 不完整 ⇒ 未知（不是「空队列」）。
+    // 旧实现把读取失败塌成 nextTurn=0/nextStep=0，会把「可能有排队输入」判成空闲，
+    // 进而允许调档或真实派活。现在 fail closed：未知 ⇒ 不调档、不真实派活、不发送。
+    let nextTurn
+    let nextStep
+    try {
+      const inbox = live.inbox
+      if (inbox === null || typeof inbox !== 'object'
+        || !Array.isArray(inbox.nextTurn) || !Array.isArray(inbox.nextStep)) {
+        return {
+          ok: false,
+          code: 'model-state-unknown',
+          message:
+            `the live worker ${childId} exposes no readable inbox queues (nextTurn/nextStep), so pending input is unknown. ` +
+            'Nothing was switched, sent or dispatched.',
+        }
+      }
+      nextTurn = inbox.nextTurn.length
+      nextStep = inbox.nextStep.length
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'model-state-unknown',
+        message:
+          `reading the inbox of live worker ${childId} failed (` +
+          (error instanceof Error ? error.message : String(error)) +
+          '), so pending input is unknown. Nothing was switched, sent or dispatched.',
+      }
+    }
+    return {
+      ok: true,
+      source: 'live-agent',
+      selection: effortSelectionOf(raw),
+      running: status === 'running',
+      pending: nextTurn + nextStep > 0,
+    }
+  }
+  const query = looseServiceOf(ctx, 'sessionQuery')
+  if (query === undefined || typeof query.observeSession !== 'function') {
+    return {
+      ok: false,
+      code: 'model-state-unknown',
+      message:
+        `worker ${childId} is not live and sessionQuery.observeSession is unavailable, so its model, status and ` +
+        'pending input are unknown. Nothing was sent.',
+    }
+  }
+  let lease
+  try {
+    lease = await query.observeSession(childId, {
+      projectionMode: 'all',
+      ...(signal === undefined ? {} : { signal }),
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'model-state-unknown',
+      message:
+        `worker ${childId} could not be observed: ` + (error instanceof Error ? error.message : String(error)) +
+        '; its model, status and pending input are unknown. Nothing was sent.',
+    }
+  }
+  try {
+    const values = lease?.projections?.values
+    const selectionState = values?.modelSelection
+    if (selectionState === null || typeof selectionState !== 'object') {
+      return {
+        ok: false,
+        code: 'model-state-unknown',
+        message:
+          `the cold observation of worker ${childId} carried no modelSelection projection, so its model and pending ` +
+          'state are unknown. Nothing was switched, sent or dispatched.',
+      }
+    }
+    const inbox = values?.inbox
+    if (inbox === null || typeof inbox !== 'object'
+      || !Array.isArray(inbox['next-turn']) || !Array.isArray(inbox['next-step'])) {
+      return {
+        ok: false,
+        code: 'model-state-unknown',
+        message:
+          `the cold observation of worker ${childId} carried no complete inbox projection (next-turn/next-step), so ` +
+          'pending input is unknown. Nothing was switched, sent or dispatched.',
+      }
+    }
+    const selection = effortSelectionOf(selectionState.next ?? selectionState.lastUsed)
+    const nextTurn = inbox['next-turn'].length
+    const nextStep = inbox['next-step'].length
+    return {
+      ok: true,
+      source: 'cold-observation',
+      selection,
+      running: false,
+      pending: nextTurn + nextStep > 0,
+    }
+  } finally {
+    try { lease?.[Symbol.dispose]?.() } catch { /* release only */ }
+  }
+}
+
+// ── bp-schedule 修（队列）：按完整 childId 的跨入口互斥（inspect → select → send）──
+//
+// 同一个 child 会被两条入口并存地操作：`blackpig_subagent_preset` 的 reuseId 分支
+// 与 `blackpig_send_to_subagent`。两入口都做「读最新状态 → 需要时 selectModel →
+// send」，并发时后到者可能按旧状态选档（对同一 worker 错档）。这里用一张进程内、
+// 以**完整 childId** 为键的占位表（Symbol.for 让两个模块实例共享同一张表），在
+// 任何选档/状态读取之前同步占用；非阻塞：已被占用 ⇒ 明确冲突、不排队不暗排；
+// 所有退出（return / throw / 取消）都由调用方 finally 释放。
+const CHILD_EFFORT_LOCKS_KEY = Symbol.for('dsh-blackpig-mode:child-effort-locks:v1')
+const CHILD_EFFORT_LOCK_STALE_MS = 15 * 60 * 1000
+
+function childEffortLocks() {
+  let locks = globalThis[CHILD_EFFORT_LOCKS_KEY]
+  if (!(locks instanceof Map)) {
+    locks = new Map()
+    globalThis[CHILD_EFFORT_LOCKS_KEY] = locks
+  }
+  return locks
+}
+
+/**
+ * 试占一个 child 的选档/发送临界区。同步、原子（单线程）；不等待。
+ *
+ * @param childId - 完整 childSessionId（不接受前缀）。
+ * @returns 释放函数；已被占用（或 id 不合法）返回 null。
+ */
+export function acquireChildEffortLock(childId) {
+  if (typeof childId !== 'string' || childId === '') return null
+  const locks = childEffortLocks()
+  const now = Date.now()
+  // 兜底：极少数情况下调用方没走到 finally（进程级中断等），陈旧占位不会永久堵死。
+  for (const [id, at] of locks) {
+    if (typeof at !== 'number' || now - at > CHILD_EFFORT_LOCK_STALE_MS) locks.delete(id)
+  }
+  if (locks.has(childId)) return null
+  locks.set(childId, now)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (locks.get(childId) === now) locks.delete(childId)
+  }
+}
+
+/**
+ * 一行给模型看的短描述：`model <provider>/<model>; efforts=...; current=...`。
+ * 不读、不输出任何消息正文。目录读不到 ⇒ 空串（调用方不印假信息）。
+ */
+export async function describeEffortBrief(ctx, selection, signal) {
+  const chosen = effortSelectionOf(selection)
+  if (chosen === null) return ''
+  const catalog = await modelEffortCatalogOf(ctx, chosen.provider, chosen.model, signal)
+  if (catalog.ok !== true) return ''
+  const ids = catalog.efforts.map((effort) => effort.id)
+  const head = `model ${chosen.provider}/${chosen.model}`
+  if (ids.length === 0) return `${head}; efforts=none (omit reasoning_effort)`
+  const current = typeof chosen.reasoningEffort === 'string' && chosen.reasoningEffort !== ''
+    ? chosen.reasoningEffort
+    : catalog.defaultEffort
+  return `${head}; efforts=${ids.join('|')}; current=${typeof current === 'string' && current !== '' ? current : 'default'}`
+}
+
+/**
+ * 调用方「下一次新派」实际会用到的模型与档位（根覆盖优先，否则正常继承）。
+ * 只用于 match / 候选回执里的简短提示；读不到 ⇒ 空串。
+ */
+export async function describeCallerEffortBrief(ctx, sender, signal) {
+  if (sender === null || sender === undefined) return ''
+  let callerSessionId = ''
+  try { callerSessionId = callerSessionIdsOf(sender)[0] ?? '' } catch { callerSessionId = '' }
+  let isRoot = true
+  try { isRoot = callerIsRoot(sender) } catch { isRoot = true }
+  const effective = await effectiveNewDelegateSelection(ctx, { parent: sender, callerSessionId, callerIsRoot: isRoot })
+  if (effective.ok !== true) return ''
+  return describeEffortBrief(ctx, effective.selection, signal)
+}
+
+/**
+ * 一个既有 worker 的模型与档位短描述（候选 / near 查询用）。
+ * 默认只读活 agent（零额外冷读）；`allowCold: true` 时冷会话才走一次观察。
+ */
+export async function describeWorkerEffortBrief(ctx, childId, signal, options = {}) {
+  const agents = looseServiceOf(ctx, 'agents')
+  let live
+  try { live = typeof agents?.get === 'function' ? agents.get(childId) : undefined; } catch { live = undefined; }
+  if (live !== undefined && live !== null) {
+    let raw
+    try { raw = typeof live.model?.current === 'function' ? live.model.current() : undefined; } catch { raw = undefined; }
+    const selection = effortSelectionOf(raw)
+    if (selection === null) return ''
+    return describeEffortBrief(ctx, selection, signal)
+  }
+  if (options.allowCold !== true) return ''
+  const state = await inspectChildModel(ctx, childId, signal)
+  if (state.ok !== true || state.selection === null) return ''
+  return describeEffortBrief(ctx, state.selection, signal)
+}
+
 // ── 批二②：`task` 标签 + 派发去重 ─────────────────────────────────────────────
 //
 // 「同一件事派两个工人」在黑猪里是最贵的一种重复：两份并行工作、两倍 token，
@@ -2274,7 +2796,10 @@ async function queryWorkerList(ctx, sender, near) {
     const pct = describeCtx(occupancy)
     // 过滤规则（改动 11 写死）：已知且 >= 65% 不列；未知照样列（读不到 ≠ 不合格）。
     if (typeof occupancy?.percent === 'number' && occupancy.percent >= QUERY_CTX_MAX_PCT) continue
-    kept.push({ row, status: queryStatusOf(row, ctx, childId), pct, expired, hitKinds })
+    // bp-schedule：带出该 worker 的模型与当前档位（活 agent 免费读；路径筛选的冷会话才观察一次）。
+    let effortBrief = ''
+    try { effortBrief = await describeWorkerEffortBrief(ctx, childId, undefined, { allowCold: !wildcard }) } catch { effortBrief = '' }
+    kept.push({ row, status: queryStatusOf(row, ctx, childId), pct, expired, hitKinds, effortBrief })
   }
   // 排序（改动 11 写死）：`status === 'running'` 在前，其余保持 `listDescendants()` 的稳定
   // pre-order（比较函数只区分 running / 非 running，同段内由 `Array#sort` 的稳定性保序）。
@@ -2305,6 +2830,7 @@ async function queryWorkerList(ctx, sender, near) {
     lines.push(
       `- ${name} id8=${id8Of(item.row.id)} label=${label} status=${item.status} ctx=${item.pct}` +
         (item.hitKinds !== '' ? ` hits: ${item.hitKinds}` : '') +
+        (item.effortBrief !== '' ? ` ${item.effortBrief}` : '') +
         (item.expired ? QUERY_EXPIRED_SUFFIX : ''),
     )
   }
@@ -3031,9 +3557,11 @@ export function apply(ctx, config) {
       // 不能把 matchModes 的 fingerprint/neededTools/neededSkills/minToolCount/matched/tied
       // 原样摊进返回值（宿主报 INVALID_TOOL_OUTPUT）。这些值全部已由 formatMatchReceipt
       // 写进 message 正文（大脑照抄即可），这里只回 schema 声明的 ok/message/reason/nextAction。
+      let matchEffortBrief = ''
+      try { matchEffortBrief = await describeCallerEffortBrief(ctx, sender, exec?.signal) } catch { matchEffortBrief = '' }
       return {
         ok: result.ok === true,
-        message: formatMatchReceipt(result, sessionId),
+        message: formatMatchReceipt(result, sessionId, matchEffortBrief),
         ...result.ok !== true && typeof result.reason === 'string' ? { reason: result.reason } : {},
         ...typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {},
       }
@@ -3074,7 +3602,7 @@ export function apply(ctx, config) {
   }
 
   /** 工具优先匹配回执文案（纯 ASCII 英文，机器可读码一字不改）。 */
-  function formatMatchReceipt(result, sessionId) {
+  function formatMatchReceipt(result, sessionId, effortBrief = '') {
     if (result.ok !== true) {
       const misses = (result.rejected || [])
         .filter((r) => Array.isArray(r.missingTools) && r.missingTools.length > 0)
@@ -3094,6 +3622,7 @@ export function apply(ctx, config) {
       result.tied ? 'Several modes tie - pick any; do not add your own preference.' : '',
       `To dispatch: use one mode-xxxxxxxx as preset, the SAME match (including task), and matchFingerprint: ${result.fingerprint}.`,
       'The grant is bound to this session + task + roster version; expires in 15 minutes or on restart; re-match if any changes.',
+      effortBrief === '' ? '' : `Dispatch model (actual for a new worker): ${effortBrief}. Set reasoning_effort from this list when it has several efforts.`,
     ].filter(Boolean).join('\n')
   }
 
@@ -3546,6 +4075,28 @@ export function apply(ctx, config) {
       }
     }
 
+    // ── bp-schedule：report_mode（真实派活必填；CLOSE 已在上面早退）────────────
+    // 位置：既有闸（TASK/INPUT/OUT、task、question）之后、任何副作用之前。
+    // 原始 brief 先过三段校验；这里只把英文汇报指令追加到实际发送的正文，绝不回填非法 brief。
+    const reportMode = normalizeReportMode(args?.report_mode)
+    if (args?.report_mode !== undefined && reportMode === '') {
+      return failure(
+        'report-mode-invalid',
+        `report_mode ${JSON.stringify(args?.report_mode)} is not supported; allowed values: ${REPORT_MODES.join(', ')}. ` +
+          'No worker was dispatched and nothing was sent.',
+        { stop: false, presetId, degraded: ['report-mode-invalid'] },
+      )
+    }
+    if (reportMode === '') {
+      return failure(
+        'report-mode-required',
+        `report_mode is required on every dispatch: pass one of ${REPORT_MODES.join(', ')}. ` +
+          'The matching English report instruction is appended to your brief automatically and keeps ' +
+          'RESULT / EVIDENCE / FILES plus required evidence and risks. No worker was dispatched and nothing was sent.',
+        { stop: false, presetId, degraded: ['report-mode-required'] },
+      )
+    }
+
     // ── 2026-11-24：可续 worker 复用硬判据（客观名册，二选一）──────────────────
     // 名册来自 durable catalog 投影，不进每轮上下文。只在检测到**存在可续 worker**时
     // 才要求显式选择；没有可续 worker 时保持原行为，零 friction。绝不判断 desc 相似
@@ -3595,29 +4146,40 @@ export function apply(ctx, config) {
       if (forceReuseChoice && !hasReuse && !hasFresh) {
         if (inputPaths.length === 0) {
           // 旧闸原文逐字保留：无 INPUT 路径 ⇒ 完全维持现有行为。
+          let callerEffortBrief = ''
+          try { callerEffortBrief = await describeCallerEffortBrief(ctx, parent, exec?.signal) } catch { callerEffortBrief = '' }
           return failure(
             'reusable-worker-exists',
             `${reusable.length} reusable worker(s) exist. Think about which one, if any, did related work. ` +
-              'If you do not remember, call blackpig_query with near:"<path>". Pass reuseId or fresh.',
+              'If you do not remember, call blackpig_query with near:"<path>". Pass reuseId or fresh.' +
+              (callerEffortBrief === '' ? '' : `\nDispatch model (actual for a new worker): ${callerEffortBrief}`),
             { stop: true, degraded: ['reuse-choice-required'] },
           )
         }
         // related.length > 0：写明分类并列出候选（id8 + 命中路径 + kind），指路 blackpig_query。
         const STRONG_KINDS = new Set(['read', 'shell-read', 'search'])
-        const lines = related.map((item) => {
+        const relatedWithEffort = await Promise.all(related.map(async (item) => {
+          const brief = await describeWorkerEffortBrief(ctx, item.id, exec?.signal, { allowCold: false })
+          return { item, brief }
+        }))
+        const lines = relatedWithEffort.map(({ item, brief }) => {
           const hitText = item.hits
             .map((hit) => `${hit.path} [${STRONG_KINDS.has(hit.kind) ? hit.kind : hit.kind + ' (produced this file, may not have read it)'}]`)
             .join(', ')
-          return `  - ${id8Of(item.id)}: ${hitText}${item.expired ? ' (path history expired)' : ''}`
+          return `  - ${id8Of(item.id)}: ${hitText}${item.expired ? ' (path history expired)' : ''}` +
+            (brief === '' ? '' : ` | ${brief}`)
         })
         const strongCount = related.filter((item) => item.hits.some((hit) => STRONG_KINDS.has(hit.kind))).length
         const weakOnlyCount = related.length - strongCount
+        let callerEffortBrief = ''
+        try { callerEffortBrief = await describeCallerEffortBrief(ctx, parent, exec?.signal) } catch { callerEffortBrief = '' }
         return failure(
           'reusable-worker-exists',
           `${reusable.length} reusable worker(s) exist, ${related.length} of which touched this brief's INPUT` +
             ` (${strongCount} read/searched it, ${weakOnlyCount} only wrote it).` +
             '\ncandidates that touched the INPUT path (id8 + hit path + kind):\n' + lines.join('\n') + '\n' +
-            'if none fit, pass `fresh: true`; to check which worker did this job use `blackpig_query({near:"<path>"})`.',
+            'if none fit, pass `fresh: true`; to check which worker did this job use `blackpig_query({near:"<path>"})`.' +
+            (callerEffortBrief === '' ? '' : `\nDispatch model (actual for a new worker): ${callerEffortBrief}`),
           { stop: true, degraded: ['reuse-choice-required'] },
         )
       }
@@ -3832,6 +4394,87 @@ export function apply(ctx, config) {
           )
         }
 
+        // ── bp-schedule：reasoning_effort（reuseId 也是真实派活：先校验，再切档，再发送）──
+        // 目标模型只取这个 worker 自己：活的 `model.current()` / 冷恢复投影
+        // `modelSelection.next ?? lastUsed`；忙碌/排队看它自己的 status 与 inbox。
+        // 状态读不到 ⇒ 不猜（model-state-unknown）；忙碌或排队 ⇒ 拒绝调档。
+        // 跨入口互斥（完整 childId）：先占位、再读最新状态；冲突 ⇒ 明确拒绝，不排队、
+        // 不改档、不发消息、不唤醒。任何 return / throw / 取消都在 finally 释放。
+        const releaseEffortLock = acquireChildEffortLock(resolved.id)
+        if (releaseEffortLock === null) {
+          return failure(
+            'effort-lock-conflict',
+            `another dispatch or send is already selecting the model or delivering a message for worker ${resolved.id}; ` +
+              'nothing was switched, sent or woken. Retry after that call returns.',
+            { stop: false, presetId, degraded: ['effort-lock-conflict'] },
+          )
+        }
+        try {
+        let reuseSwitched = false
+        const reuseTargetState = await inspectChildModel(ctx, resolved.id, exec?.signal)
+        if (reuseTargetState.ok !== true) {
+          return failure('model-state-unknown', `${reuseTargetState.message} No message was sent; the worker was not woken.`, {
+            stop: false, presetId, degraded: ['model-state-unknown'],
+          })
+        }
+        if (reuseTargetState.selection === null) {
+          return failure(
+            'model-unknown',
+            `the actual model of worker ${resolved.id} could not be read (no recorded or inherited provider/model), ` +
+              'so reasoning_effort cannot be validated. No message was sent; the worker was not woken.',
+            { stop: false, presetId, degraded: ['model-unknown'] },
+          )
+        }
+        const reuseCatalog = await modelEffortCatalogOf(ctx, reuseTargetState.selection.provider, reuseTargetState.selection.model, exec?.signal)
+        if (reuseCatalog.ok !== true) {
+          return failure(reuseCatalog.code, reuseCatalog.message, { stop: false, presetId, degraded: [reuseCatalog.code] })
+        }
+        const reuseChoice = judgeEffortChoice(reuseCatalog, args?.reasoning_effort)
+        if (reuseChoice.ok !== true) {
+          return failure(reuseChoice.code, reuseChoice.message, { stop: false, presetId, degraded: [reuseChoice.code] })
+        }
+        const reuseEffortBefore = effectiveEffortOf(reuseTargetState.selection, reuseCatalog)
+        if (!effortIsSame(reuseCatalog, reuseTargetState.selection.reasoningEffort, reuseChoice.effort)) {
+          if (reuseTargetState.running || reuseTargetState.pending) {
+            return failure(
+              'busy-cannot-switch-effort',
+              `worker ${resolved.id} is ${reuseTargetState.running ? 'running' : 'queued with pending input'}, so its ` +
+                `reasoning effort cannot be changed now (current: ${reuseEffortBefore ?? 'unspecified'}; requested: ${reuseChoice.effort}). ` +
+                'No message was sent and the worker was not woken; wait until it is idle, or use the current effort.',
+              { stop: false, presetId, degraded: ['busy-cannot-switch-effort'] },
+            )
+          }
+          if (typeof sub.selectModel !== 'function') {
+            return failure(
+              'model-switch-unavailable',
+              'the host subagents.selectModel API is unavailable, so the requested reasoning_effort cannot be applied. ' +
+                'No message was sent and the worker was not woken.',
+              { stop: false, presetId, degraded: ['model-switch-unavailable'] },
+            )
+          }
+          try {
+            await sub.selectModel(
+              resolved.id,
+              {
+                provider: reuseTargetState.selection.provider,
+                model: reuseTargetState.selection.model,
+                reasoningEffort: reuseChoice.effort,
+              },
+              { kind: 'ancestor', agent: parent },
+              exec?.signal,
+            )
+          } catch (error) {
+            return failure(
+              'model-switch-failed',
+              `selecting reasoning_effort=${JSON.stringify(reuseChoice.effort)} for worker ${resolved.id} failed: ` +
+                (error instanceof Error ? error.message : String(error)) +
+                '. No message was sent; the worker was not woken.',
+              { stop: false, presetId, degraded: ['model-switch-failed'] },
+            )
+          }
+          reuseSwitched = true
+        }
+
         // ── 闸②（2026-12-05）的基线：发送**之前**记下这个 worker 已结束到第几轮 ────
         // 只看「同一轮内」的 turn/end，所以必须拿发送前的基线；读不到就按 0 处理
         // （0 = 任何带轮次的 turn/end 都算本轮，宁可多抓也不漏抓迟到的失败）。
@@ -3848,16 +4491,27 @@ export function apply(ctx, config) {
             resolvedId: resolved.id,
             resolvedBy: resolved.how,
             resolutionNote: resolved.note,
-            message: prompt,
+            message: withReportMode(prompt, reportMode),
             sender: parent,
             signal: exec?.signal,
             sub,
             logger: ctx.logger,
           })
           if (sent?.ok === false || typeof sent?.messageId !== 'string' || sent.messageId === '') {
+            const unconfirmed = 'The worker was resolved but the resume message could not be confirmed: ' +
+              (sent?.message ?? 'no message id from host')
+            if (reuseSwitched) {
+              return failure(
+                'effort-applied-send-failed',
+                `reasoning_effort=${JSON.stringify(reuseChoice.effort)} WAS already recorded for worker ${resolved.id} ` +
+                  `by the host selectModel call, but the message was NOT delivered: ${sent?.message ?? 'no message id from host'}. ` +
+                  'Do not blind-resend: the worker is already at the requested effort; re-send only the message if you still need it delivered.',
+                { stop: false, presetId, degraded: ['effort-applied-send-unconfirmed'] },
+              )
+            }
             return failure(
               'reuse-send-failed',
-              'The worker was resolved but the resume message could not be confirmed: ' + (sent?.message ?? 'no message id from host'),
+              unconfirmed,
               { stop: false, presetId, degraded: ['reuse-send-unconfirmed'] },
             )
           }
@@ -3972,6 +4626,11 @@ export function apply(ctx, config) {
           }
           // item6：真实成功回执后才自动置 checking；reuse 台账已登记，不会撞 checking-needs-worker。
           autoCheckingOnDispatch(questionOwnerSessionId, questionId, resolved.id, warn)
+          const reuseEffortNow = reuseSwitched ? reuseChoice.effort : reuseEffortBefore
+          const reuseEffortLine =
+            `reasoning_effort=${reuseEffortNow ?? 'unspecified'} ` +
+            `(${reuseSwitched ? 'switched from ' + (reuseEffortBefore ?? 'model default') + ' via host selectModel before send' : 'unchanged'})` +
+            `; report_mode=${reportMode}`
           return {
             ok: true,
             presetId,
@@ -3984,16 +4643,29 @@ export function apply(ctx, config) {
               (reusePathUnrelated ? ' note: this worker\'s worklog has not touched this brief\'s INPUT (reuse-path-unrelated).' : '') +
               reuseCtxLine +
               // 问题维度的回执：立刻告诉大脑这件事还没齐（同一次派活的直接摘要）。
-              (reusePendingLine === '' ? '' : '\n' + reusePendingLine),
+              (reusePendingLine === '' ? '' : '\n' + reusePendingLine) +
+              '\n' + reuseEffortLine,
             evidence: { broken: null, presetId, childSessionId: resolved.id, level: 'resumed' },
             ...(reusePathUnrelated ? { degraded: ['reuse-path-unrelated'] } : {}),
           }
         } catch (error) {
+          if (reuseSwitched) {
+            return failure(
+              'effort-applied-send-failed',
+              `reasoning_effort=${JSON.stringify(reuseChoice.effort)} WAS already recorded for worker ${resolved.id} ` +
+                `by the host selectModel call, but resuming it failed: ${error instanceof Error ? error.message : String(error)}. ` +
+                'Do not blind-resend: the worker is already at the requested effort; re-send only the message if you still need it delivered.',
+              { stop: false, presetId, degraded: ['effort-applied-send-unconfirmed'] },
+            )
+          }
           return failure(
             'reuse-send-failed',
             `Resuming worker ${resolved.id} failed: ${error instanceof Error ? error.message : String(error)}`,
             { stop: false, presetId },
           )
+        }
+        } finally {
+          releaseEffortLock()
         }
       }
       // hasFresh → 落到下面的新建逻辑。
@@ -4086,33 +4758,98 @@ export function apply(ctx, config) {
       }
     }
 
+    // ── bp-schedule：reasoning_effort（新派；校验完才起会话）────────────────────
+    // 实际模型 = 根下拉覆盖（仅该根的直接子代理生效）否则父的当前选择（正常继承）。
+    // 多档模型必须显式选真实 id；单档可省略；无档必须省略；目录读不到 ≠ 无档。
+    const newDispatchEffective = await effectiveNewDelegateSelection(ctx, {
+      parent,
+      callerSessionId,
+      callerIsRoot: callerIsRoot(parent),
+      signal: exec?.signal,
+    })
+    if (newDispatchEffective.ok !== true) {
+      return failure(
+        'model-unknown',
+        `${newDispatchEffective.message}. No worker was dispatched.`,
+        { stop: false, presetId, degraded: ['model-unknown'] },
+      )
+    }
+    const newDispatchCatalog = await modelEffortCatalogOf(
+      ctx,
+      newDispatchEffective.selection.provider,
+      newDispatchEffective.selection.model,
+      exec?.signal,
+    )
+    if (newDispatchCatalog.ok !== true) {
+      return failure(newDispatchCatalog.code, newDispatchCatalog.message, {
+        stop: false, presetId, degraded: [newDispatchCatalog.code],
+      })
+    }
+    const newDispatchChoice = judgeEffortChoice(newDispatchCatalog, args?.reasoning_effort)
+    if (newDispatchChoice.ok !== true) {
+      return failure(newDispatchChoice.code, newDispatchChoice.message, {
+        stop: false, presetId, degraded: [newDispatchChoice.code],
+      })
+    }
+    // 本次派活显式选了档位 ⇒ 用官方 start `agentOptions` 设完整选择（首个 preStep 前生效），
+    // 并以「保留的 childId」做一次性绑定，让根下拉覆盖不能盖掉这次新档。
+    let reservedChildId = ''
+    let dispatchAgentOptions
+    if (newDispatchChoice.effort !== undefined) {
+      const boundSelection = {
+        provider: newDispatchEffective.selection.provider,
+        model: newDispatchEffective.selection.model,
+        reasoningEffort: newDispatchChoice.effort,
+      }
+      reservedChildId = randomUUID()
+      if (!bindDispatchSelection(reservedChildId, boundSelection)) {
+        return failure(
+          'model-switch-unavailable',
+          'the per-dispatch reasoning_effort could not be bound to a fresh child id; no worker was dispatched.',
+          { stop: false, presetId, degraded: ['model-switch-unavailable'] },
+        )
+      }
+      dispatchAgentOptions = boundSelection
+    }
+
     const subagents = serviceOf('subagents')
     if (subagents === undefined || typeof subagents.startActivation !== 'function') {
       return failure('subagents-unavailable', 'The subagent service is unavailable, so no mode can be dispatched to.', { stop: true, presetId })
     }
 
     // 与上游 `tool-subagent` 同形：可选字段只在有值时才写，避免显式 undefined 顶掉后端默认。
+    const deliveredPrompt = withReportMode(prompt, reportMode)
     const request = {
-      prompt: [{ type: 'text', text: prompt }],
+      prompt: [{ type: 'text', text: deliveredPrompt }],
       parent,
       agentPreset: presetId,
     }
     applyMaxDepth(request, subagents)
 
     try {
-      const activation = await subagents.startActivation({
-        provider: 'spawn',
-        // ⚠️ 2026-11-07 修（R16b，BUG-C）：原来只判空串、不 trim，`description: "   "` 会把
-        // 一串空白当成 label（名册/回执里出现一个看不见的标签）。同文件 :1375/:1394/:1800 与
-        // file-info 的 parsePaths 都是 trim 后判空的口径，这里对齐：空白走默认 label。
-        // 非空 description 仍**原样**返回（不 trim —— 标签里的空格是调用方内容）。
-        label:
-          typeof args?.description === 'string' && args.description.trim() !== '' ? args.description : `delegate to ${presetId}`,
-        request,
-        ...request,
-        signal: exec?.signal,
-        delivery: 'parent',
-      })
+      let activation
+      try {
+        activation = await subagents.startActivation({
+          provider: 'spawn',
+          // ⚠️ 2026-11-07 修（R16b，BUG-C）：原来只判空串、不 trim，`description: "   "` 会把
+          // 一串空白当成 label（名册/回执里出现一个看不见的标签）。同文件 :1375/:1394/:1800 与
+          // file-info 的 parsePaths 都是 trim 后判空的口径，这里对齐：空白走默认 label。
+          // 非空 description 仍**原样**返回（不 trim —— 标签里的空格是调用方内容）。
+          label:
+            typeof args?.description === 'string' && args.description.trim() !== '' ? args.description : `delegate to ${presetId}`,
+          request,
+          ...request,
+          // bp-schedule：显式档位经官方 start `agentOptions` 设完整选择（首个 preStep 前生效），
+          // 预留 childId 让一次性绑定能精确对上这个子会话（防并发串档）。
+          ...(reservedChildId === ''
+            ? {}
+            : { childId: reservedChildId, agentOptions: dispatchAgentOptions }),
+          signal: exec?.signal,
+          delivery: 'parent',
+        })
+      } finally {
+        if (reservedChildId !== '') releaseDispatchSelection(reservedChildId)
+      }
       // 2026-11-07 修（R9，#3）：空串不是 child id。只采信非空字符串，
       // 否则走已有的 no-child-id 失败分支，不能回 ok:true 带一个空 id。
       const childSessionId = typeof activation?.childId === 'string' && activation.childId !== '' ? activation.childId : null
@@ -4244,7 +4981,13 @@ export function apply(ctx, config) {
           (args?.detail === true && dirSearchHint !== null ? '\n' + dirSearchHint : '') +
           // 问题维度：`[PENDING]` 是待办，始终保留。
           (questionPendingLine === '' ? '' : '\n' + questionPendingLine) +
-          (args?.detail === true && unclosed !== '' ? '\n' + unclosed : ''),
+          (args?.detail === true && unclosed !== '' ? '\n' + unclosed : '') +
+          '\nreport_mode=' + reportMode + '; reasoning_effort=' +
+          (newDispatchChoice.effort !== undefined
+            ? newDispatchChoice.effort + ' (set via start agentOptions before the first step)'
+            : (newDispatchCatalog.efforts.length === 0
+              ? 'n/a (this model exposes no reasoning efforts)'
+              : 'auto (single effort)')),
         evidence: {
           broken: null,
           presetId,
@@ -4521,6 +5264,30 @@ export function apply(ctx, config) {
               'one short line on why a new worker is required instead of cold-resuming that one (max 40 chars; ' +
               'longer values are truncated to 40 and the receipt says so). Omitting it still dispatches, and the ' +
               'receipt carries `degraded: ["fresh-needs-reason"]` so the bypass stays visible.',
+          },
+          report_mode: {
+            type: 'string',
+            enum: ['brief', 'evidence', 'full', 'delta'],
+            description:
+              'REQUIRED on every real dispatch (new worker or reuseId): how the worker must report back. ' +
+              'One of `brief` (aim ~500 characters), `evidence` (aim up to ~2000 characters), ' +
+              '`full` (as long as the task needs; never create extra files for the report), ' +
+              '`delta` (only new findings, corrections and risks since its previous report). ' +
+              'The matching English report instruction is appended to your brief automatically; it always keeps ' +
+              'RESULT / EVIDENCE / FILES plus required evidence and risks. Omitted/invalid is refused with ' +
+              '`report-mode-required` / `report-mode-invalid` and dispatches nothing. Not needed for a `task: <slug> CLOSE` control call.',
+          },
+          reasoning_effort: {
+            type: 'string',
+            description:
+              'Reasoning effort for the actual model this dispatch will run with, as one real effort id ' +
+              '(copy it verbatim from the `efforts=` list in the match / candidate / query line). ' +
+              'REQUIRED when that model exposes several efforts: no automatic default, no silent downgrade; ' +
+              'the error lists the allowed ids. Omit for a single-effort model (it is the only effort) or a ' +
+              'no-effort model. A real id on a model with no efforts is refused. For a newly started worker the ' +
+              'selection goes through the start options and wins over the root dropdown selection; for a reused ' +
+              'worker the host selectModel is called first, only when the worker is idle and has no pending input. ' +
+              'A busy or queued worker is never re-tuned (`busy-cannot-switch-effort`). Not needed for a `task: <slug> CLOSE` control call.',
           },
           // 工具优先派活：首次派活也必须先 blackpig_query({match}) 拿 grant。
           match: {

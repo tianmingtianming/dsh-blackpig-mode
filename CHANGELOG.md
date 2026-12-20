@@ -1,6 +1,17 @@
 # Changelog — dsh-blackpig-mode
 
-本卡最近全文复核：2026-12-19
+本卡最近全文复核：2026-12-20
+## 2026-12-20（1.2.1：调度升级 — report_mode / reasoning_effort / CLOSE 控制调用 / 跨入口互斥）
+
+- **`report_mode`（破坏性必填）**：`blackpig_subagent_preset`（新派与 `reuseId`）与 `blackpig_send_to_subagent`（唤醒空闲/已结束 worker 或新任务）每次真实派活必须显式传 `brief` | `evidence` | `full` | `delta`；工具在正文末尾追加对应英文汇报指令（保留 `RESULT` / `EVIDENCE` / `FILES` 与必需证据/风险；brief 目标约 500 字符、evidence 约 2000 字符，非硬截断；full 不强制额外文件；delta 只要新增修正与风险）。省略或非法值拒绝（`report-mode-required` / `report-mode-invalid`），零副作用。
+- **`reasoning_effort`（按实际模型动态校验）**：用宿主 `llm.resolveModelInfo` 读实际模型档位——多档必须显式真实 id（不自动、不静默降档，报错列可选 id）、单档可省、无档必须省；目录不可得与明确无档分开报（`effort-catalog-unavailable` 对 `reasoning-effort-not-supported`）。`blackpig_query` 的 match / 候选 / near 回执带 `efforts=...; current=...` 短提示。
+- **新派 / 复用 / 续派**：新派经宿主官方 start `agentOptions` 设完整选择（首个 preStep 前生效），并保留 childId 一次性绑定防并发串档；根下拉选择优先，但覆盖不了每次派活的档位。复用/续派按目标自身状态（活 `agents.get()` 的 `model.current()`/`status`/`inbox`，冷 `sessionQuery.observeSession` 的 `modelSelection.next ?? lastUsed` 与 inbox 投影）判断；空闲无 pending 且同档免切换，否则 `await subagents.selectModel(..., {kind:'ancestor', agent: 调用方}, signal)` 确认后才发送；忙碌/排队拒绝调档（`busy-cannot-switch-effort`）；选档后发送失败明确回 `effort-applied-send-failed`（ok:false），不谎报成功。
+- **跨入口互斥**：`blackpig_subagent_preset`(reuseId) 与 `blackpig_send_to_subagent` 共用按完整 childId 的进程内占位表（非阻塞；冲突回 `effort-lock-conflict`，不排队），所有退出 finally 释放；不改授权、任务闸与配额。
+- **inbox 未知 fail-closed**：活 inbox 读不到/抛错/不完整、冷投影缺 modelSelection 或 inbox 一律 `model-state-unknown`（不再当空队列），不调档、不真实派活；可读时忙碌同任务补充语义不变。
+- **CLOSE 控制调用**：`blackpig_send_to_subagent` 正文含行首 `task: <slug> CLOSE`（或 `task` 参数 `<slug> CLOSE`）时按控制调用早退：同一 `parseCloseDirective` / `closeMission` 关调用方台账、不中断、不发送、不调档、不要求两参数；输出 schema 增 `control`（render 显示 `control call (no message sent)`）。正常消息不误吞，原控制语法与台账不变。
+- **pwsh 两短提示与人格**：`SHELL_DESC_PREFIX` / `SHELL_OPENING_HINT` 明确「省略 uses 本轮不限次数；新轮或 uses 用完重新声明」；`non-exempt` / `readOnly` / `paths` / `dirs` / `drop` 语义与判定未改。大脑人格并入 per-dispatch 档位、思考深度与汇报长度无绑定、信息不足先最小摸底并够拆即停、合并重叠上下文、STOP 条件、忙碌同任务补充与 CLOSE 例外；保留原 10 段与全部 23 条 needle。
+- **验证**：模块 `node --check` 全过；聚焦单元/模拟边界 47/47、模块装载 9/9、队列/CLOSE 边界 26/26；隔离真宿主 + 假 provider 端到端回归 **100/100 PASS / exit 0**（同一 worker 档位 `low`→`high`→`low`、CLOSE 零消息、`brief` / `evidence` / `full` / `delta` 四种报告各送达一次、`effort-lock-conflict` 零副作用），未测真实模型效果。`verify.ps1 -Profile verify -StrictSizes` **exit 0 / FAIL 0 / WARN 0**（两处内存探针免临时文件：守卫状态与 `tools/pre-execute` 瀑布改走 `node --input-type=module -` 标准输入，不落盘不删文件）；官方 `dsh-verify` 278 项 **PASS / exit 0**，基线未改；未改生产。　〔2026-12-20 改·事实〕
+
 ## 2026-12-19（同版本 1.2.0；仅离线 livetest：dispatch-only 任务清单 + 紧凑会话面板 + 原始请求绑定）
 
 **仅改 `_bp-vhome` livetest 工作副本；生产/发布/重启/外网未触碰；`dsh-verify` 官方 baseline 未改。** 离线验收证据：`_bp-vhome\evidence\_panel-acceptance-20261219-r6\`（真实离线宿主 + 假 provider `bp-probe` + 三 HOME 隔离 + 无头 Chrome，**11/11 PASS**；r5 保留为历史 7/7 及 r2–r4 历史失败）；回归：`_bp-vhome\evidence\_panel-20261219\r5\`（13/13 PASS）。

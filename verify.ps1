@@ -125,11 +125,11 @@ $expected = [ordered]@{
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    =  51827  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
-    'blackpig-subagent-model.mjs' = 28126  # 2026-12-17 实测（provider/model opaque value ids allow slashes; effort cleared on model switch）
+    'cordis.patch.yml'    =  53487  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
+    'blackpig-subagent-model.mjs' = 34008  # 2026-12-17 实测（provider/model opaque value ids allow slashes; effort cleared on model switch）
     'client.js'           = 82210  # 2026-12-19 实测（仅离线候选：会话面板不再渲染原始请求/来源正文；D8满载仅compact圆点迁移；分组+Picker边界）
     'guard-v10.mjs'       =  231725  # 2026-12-18 实测（RC4 setRoot 退出清理本 agent 根选择记录 + 切回黑猪补装过滤 root；字节以本表为准）
-    'blackpig-roster.mjs' =   239221  # 2026-12-18 实测（LF 入库口径；q15 去重 + q16 无参引导两句 + q19 question/prompt/query 去重 + near 空值等价无参修正 + nextAction 嵌套例）；字节以本表为准
+    'blackpig-roster.mjs' =   276340  # 2026-12-18 实测（LF 入库口径；q15 去重 + q16 无参引导两句 + q19 question/prompt/query 去重 + near 空值等价无参修正 + nextAction 嵌套例）；字节以本表为准
     'tool-first-match.mjs' =    8156  # 2026-12-18 实测（LF 入库口径；match-required nextAction 改用 {tools:{indices:[...]},task:"<slug>"}）；字节以本表为准
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 42618  # 2026-12-17 实测（markReported/markCtxAtStart 按真实轮次；无 roundId 多候选拒写）
@@ -140,14 +140,14 @@ $expected = [ordered]@{
     'blackpig-coverage-gate.mjs' = 16280  # 2026-12-15 实测（rc.2 无 tools.resolve ⇒ visible/names/getAll 三路探测；字节以本表为准）
     'blackpig-msg-ack.mjs' =  34303  # 2026-12-16 实测（timeout 后可被真实 claimed/discarded 确认）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
-    'blackpig-file-guard.mjs' =   215747  # 2026-12-18 q20 实测（只读 shell 命令先豁免/影子记录 + 受控工人 pwsh 描述/开场提示 + 缩短 scope-required + readOnly 冻结结果提示回落 + 下游异常 await 释放；查看器白名单接线已撤销；SCOPE_EXEMPT 39→45，写锁/审批/既有声明不变；字节以本表为准）
+    'blackpig-file-guard.mjs' =   215969  # 2026-12-18 q20 实测（只读 shell 命令先豁免/影子记录 + 受控工人 pwsh 描述/开场提示 + 缩短 scope-required + readOnly 冻结结果提示回落 + 下游异常 await 释放；查看器白名单接线已撤销；SCOPE_EXEMPT 39→45，写锁/审批/既有声明不变；字节以本表为准）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   =   144485  # 2026-12-17 实测（R1 read-error + subagent/end.runId 传轮次）；字节以本表为准
-    'subtalk.mjs'         = 73185  # 2026-12-18 q19 实测（send 说明删 brief 契约重复句，OUT 证据形式保留；字节以本表为准）
+    'subtalk.mjs'         = 89129  # 2026-12-18 q19 实测（send 说明删 brief 契约重复句，OUT 证据形式保留；字节以本表为准）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
     'compat.mjs'          = 75482   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
-    'package.json'        = 1616  # 2026-12-20 实测（LF 入库口径）：version 1.2.0，新增 repository 元数据；无 BOM
+    'package.json'        = 1616  # 2026-12-20 实测（LF 入库口径）：version 1.2.1，新增 repository 元数据；无 BOM
     'README.md'           =  126830  # 2026-12-18 实测（只读 shell 免票与保守边界节；skipSizeCheck）
     'CHANGELOG.md'        = 142269  # 2026-12-18 实测（只读 shell 免票条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
@@ -663,8 +663,8 @@ if (-not (Test-Path -LiteralPath $guardModPath -PathType Leaf)) {
         # 用 node 直接 import 模块并打印状态表。不启动任何插件、不触碰 profile。
         $probe = @'
 import { pathToFileURL } from 'node:url'
-// ⚠️ process.argv[1] 是**本探针脚本自己**（self-import → 顶层 await 永不 settle，exit 13）。
-// 模块路径必须从 argv[2] 取（node <probe.mjs> <guard-v10.mjs>）。
+// 探针经 stdin 执行（node --input-type=module - <guard-v10.mjs>）：argv[1] = '-'，argv[2] = 模块路径。
+// 模块路径必须从 argv[2] 取（不要改成 argv[1]，那是 '-'，导入必失败）。
 const mod = await import(pathToFileURL(process.argv[2]).href)
 const snapshot = mod.guardInstallStatus()
 const keys = Object.keys(snapshot)
@@ -675,17 +675,19 @@ if (keys.length === 0) {
   for (const key of keys) console.log('BLACKPIG_GUARD_STATUS_ROW=' + key + ' ' + JSON.stringify(snapshot[key]))
 }
 '@
-        $probeFile = Join-Path $env:TEMP ('bp-guard-probe-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.mjs')
-        $enc = New-Object System.Text.UTF8Encoding($false)
-        [System.IO.File]::WriteAllText($probeFile, $probe, $enc)
+        # 2026-12-20 修：探针改为经内存标准输入送进 `node --input-type=module -`，不落盘、不删文件
+        # （用户规则：不得直接删文件）。PS 5.1 / 7 均可用；显式 UTF-8（无 BOM）保证特殊字符与
+        # 中文路径不损坏；参数序号不变：argv[1] = '-'，argv[2] = guard-v10.mjs 路径。
         # 2026-11-07 修（R18G）：同 Invoke-DumpConfig —— 不能把原生命令 2>&1 收进单次赋值，
         # $ErrorActionPreference='Stop' 下 stderr 被兜成终止错误时整条赋值作废。改成边收边落定：
         # 输出逐行进 $probeOut，异常只追加一条，已经收到的行不丢。
         $old = $ErrorActionPreference
+        $oldEnc = $OutputEncoding
         $probeOut = New-Object System.Collections.ArrayList
         try {
+            $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
             $ErrorActionPreference = 'Continue'
-            & node $probeFile $guardModPath 2>&1 | ForEach-Object {
+            $probe | & node --input-type=module - $guardModPath 2>&1 | ForEach-Object {
                 if ($null -eq $_) { return }
                 if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$probeOut.Add([string]$_.Exception.Message) }
                 else { [void]$probeOut.Add([string]$_) }
@@ -695,7 +697,7 @@ if (keys.length === 0) {
             [void]$probeOut.Add('调用异常: ' + $_.Exception.Message)
         } finally {
             $ErrorActionPreference = $old
-            if (Test-Path -LiteralPath $probeFile) { Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue }
+            $OutputEncoding = $oldEnc
         }
         $probeLines = @($probeOut | ForEach-Object { [string]$_ })
         $statusRows = @($probeLines | Where-Object { $_ -like 'BLACKPIG_GUARD_STATUS_ROW=*' })
@@ -1217,8 +1219,8 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
 
     # (d7) 批次 11：tools/pre-execute 是 waterfall。纯字符串检查抓不到「漏 return next()」，
     # 所以这里真的加载 guard、抓出全部 pre-execute 监听器、逐个调用并检查返回值可读。
-    # 探针随 verify.ps1 内联生成到 %TEMP%，发行时不依赖工作区里的任何辅助文件。
-    $waterfallProbeFile = Join-Path $env:TEMP ('bp-preexecute-probe-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.mjs')
+    # 探针随 verify.ps1 内联生成，经内存标准输入送进 node（2026-12-20：不落盘、不删文件），
+    # 发行时不依赖工作区里的任何辅助文件。
     $waterfallProbe = @'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -1296,12 +1298,12 @@ process.exit(failures === 0 ? 0 : 1)
         [void]$worklogProblems.Add('瀑布契约无法执行：找不到 node')
     } else {
         try {
-            $encProbe = New-Object System.Text.UTF8Encoding($false)
-            [System.IO.File]::WriteAllText($waterfallProbeFile, $waterfallProbe, $encProbe)
             $oldEap = $ErrorActionPreference
+            $oldEnc = $OutputEncoding
             try {
+                $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
                 $ErrorActionPreference = 'Continue'
-                & $nodeCmd.Source $waterfallProbeFile $guardV10Path 2>&1 | ForEach-Object {
+                $waterfallProbe | & $nodeCmd.Source --input-type=module - $guardV10Path 2>&1 | ForEach-Object {
                     if ($null -eq $_) { return }
                     if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$waterfallOut.Add([string]$_.Exception.Message) }
                     else { [void]$waterfallOut.Add([string]$_) }
@@ -1309,11 +1311,10 @@ process.exit(failures === 0 ? 0 : 1)
                 $waterfallExit = $LASTEXITCODE
             } finally {
                 $ErrorActionPreference = $oldEap
+                $OutputEncoding = $oldEnc
             }
         } catch {
             [void]$worklogProblems.Add('瀑布契约探针执行异常: ' + $_.Exception.Message)
-        } finally {
-            if (Test-Path -LiteralPath $waterfallProbeFile) { Remove-Item -LiteralPath $waterfallProbeFile -Force -ErrorAction SilentlyContinue }
         }
         $waterfallLines = @($waterfallOut | ForEach-Object { [string]$_ })
         $waterfallPass = @($waterfallLines | Where-Object { $_ -match '^RESULT: PASS' })
@@ -1372,6 +1373,73 @@ process.exit(failures === 0 ? 0 : 1)
         if ($subtalkText.Contains($inputNeedle)) { [void]$worklogProblems.Add('blackpig_send_to_subagent 的 message 参数仍写着路径口径（应改写为 brief 正文口径）') }
     }
 
+    # (e2) bp-schedule 1.2.1：report_mode / reasoning_effort / 跨入口互斥 / inbox 未知 fail-closed / CLOSE 控制调用
+    if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
+        $bpRosterText = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            'export const REPORT_MODES = [''brief'', ''evidence'', ''full'', ''delta'']',
+            'export function normalizeReportMode(raw)',
+            'export function withReportMode(text, mode)',
+            'export async function modelEffortCatalogOf(ctx, provider, model, signal)',
+            'export function judgeEffortChoice(catalog, rawEffort)',
+            'export function effortIsSame(catalog, currentEffort, requested)',
+            'export async function inspectChildModel(ctx, childId, signal)',
+            'export async function describeCallerEffortBrief(ctx, sender, signal)',
+            'export function acquireChildEffortLock(childId)',
+            'const releaseEffortLock = acquireChildEffortLock(resolved.id)',
+            'bindDispatchSelection(reservedChildId, boundSelection)',
+            'effort-lock-conflict',
+            'llm.resolveModelInfo',
+            'report-mode-required',
+            'report-mode-invalid',
+            'reasoning-effort-required',
+            'reasoning-effort-not-supported',
+            'no readable inbox queues (nextTurn/nextStep)',
+            'carried no complete inbox projection (next-turn/next-step)',
+            'the cold observation of worker ${childId} carried no modelSelection projection'
+        )) {
+            if (-not $bpRosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
+        }
+        foreach ($legacy in @(
+            'nextTurn = Array.isArray(inbox?.nextTurn) ? inbox.nextTurn.length : 0',
+            'nextTurn = Array.isArray(inbox?.[''next-turn'']) ? inbox[''next-turn''].length : 0'
+        )) {
+            if ($bpRosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍把 inbox 读取失败当空队列: $legacy") }
+        }
+    }
+    if (Test-Path -LiteralPath $subtalkPath -PathType Leaf) {
+        $bpSubtalkText = Get-Content -LiteralPath $subtalkPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            'const closeSlug = parseCloseDirective(args?.task, args?.message)',
+            'task-close control call',
+            'control: true',
+            'control: { type: ''boolean'' },',
+            'if (value?.control === true)',
+            'const releaseEffortLock = acquireChildEffortLock(targetId)',
+            'effort-lock-conflict',
+            'report-mode-required',
+            'judgeEffortChoice(effortCatalog, effortRaw)',
+            'report_mode: {',
+            'reasoning_effort: {',
+            'closeMission, parseCloseDirective'
+        )) {
+            if (-not $bpSubtalkText.Contains($needle)) { [void]$worklogProblems.Add("subtalk.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
+        }
+    }
+    $bpModelPath = Join-Path $scriptDir 'blackpig-subagent-model.mjs'
+    if (Test-Path -LiteralPath $bpModelPath -PathType Leaf) {
+        $bpModelText = Get-Content -LiteralPath $bpModelPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            'export function bindDispatchSelection(childId, selection)',
+            'export function releaseDispatchSelection(childId)',
+            'export function takeDispatchSelection(childId)',
+            'export async function effectiveNewDelegateSelection(ctx, options = {})',
+            'const dispatchSelection = takeDispatchSelection(header.id);',
+            'DISPATCH_BINDINGS_KEY = Symbol.for(''dsh-blackpig-mode:dispatch-model-bindings:v1'')'
+        )) {
+            if (-not $bpModelText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-subagent-model.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
+        }
+    }
     # (f) 统一清理策略（批次二）：共享常量 + 三处启动清理 + 剔除 gave-up + [SETTLE-STUCK]
     #     判据都是**存在式 / 否定式**，不随注释编辑漂移。
     if (-not (Test-Path -LiteralPath $retentionPath -PathType Leaf)) {
@@ -1464,8 +1532,8 @@ process.exit(failures === 0 ? 0 : 1)
             "readCommandShadowReasons: []",
             # 2026-12-18 q20 追加（用户批准）：受控工人提示只在黑猪树且工具面含 blackpig_scope 时生效；
             # 缩短后的 scope-required 报错必须保留命令占位、参数事实、只读/写入例与“不要原样重试”。
-            'const SHELL_DESC_PREFIX = ''Before the first non-exempt shell command in this turn, call blackpig_scope first: readOnly:true for reads, paths or dirs for writes; re-declare on a new turn. ''',
-            'const SHELL_OPENING_HINT = ''Shell check: before using pwsh, call blackpig_scope first - see the pwsh tool description.''',
+            'const SHELL_DESC_PREFIX = ''Before the first non-exempt shell command in this turn, call blackpig_scope first: readOnly:true for reads, paths or dirs for writes; omitting uses means unlimited calls this turn; re-declare on a new turn or when its uses are exhausted (a dropped ticket is void). ''',
+            'const SHELL_OPENING_HINT = ''Shell check: before a non-exempt pwsh call, call blackpig_scope first - omitting uses means unlimited calls this turn; re-declare on a new turn or when its uses are exhausted - see the pwsh tool description.''',
             'if (isBlackpigTree(ctx, { agent }) !== true) return false',
             'const shadow = { ...original, description: SHELL_DESC_PREFIX + original.description }',
             'agentTools.register(shadow)',
@@ -1476,6 +1544,9 @@ process.exit(failures === 0 ? 0 : 1)
             'return await next()'
         )) {
             if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 q20 读命令接线 $needle") }
+        }
+        if ($guardText.Contains('re-declare on a new turn. ')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍含旧的 pwsh 短提示（未写 uses 用完/新轮重声明与省略 uses 不限次数）')
         }
         if ($guardText.Contains('this call has no scope declaration')) {
             [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍含 q20 已缩短的旧 scope-required 长句')
