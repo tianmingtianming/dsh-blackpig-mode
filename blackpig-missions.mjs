@@ -12,8 +12,10 @@
  *
  * ── 谁能关（两条，且只有两条）───────────────────────────────────────────────
  *   · **重派同一 `task` 标签** —— 隐式关掉旧的那条（同一件事有人接手了）；
- *   · **`task: <slug> CLOSE`** —— 显式放弃（写在 brief 里，或直接写进 `task` 参数）。
- * 不新增关闭工具：工具面已经够长，brief 内的约定式零成本。
+ *   · **结构化控制调用 `close: true`** —— 显式放弃（`close: true` + `task: "<slug>"`，
+ *     两个派活工具都收）。**不从任何正文里猜 CLOSE**：brief / message 里写什么都
+ *     不算关账（2026-12-20 改，见下方「结构化 CLOSE 控制」）。
+ * 不新增关闭工具：工具面已经够长，参数上的一个布尔位零工具面成本。
  * **不按时间自动删**：卡住的记录正是最该看的，按时间清理等于把最该看的先扔掉。
  *
  * ── 落盘 ──────────────────────────────────────────────────────────────────
@@ -28,7 +30,10 @@
  *     {"task":"t-fix-parser","childId":"…","brief":"<前 80 字>",
  *      "dispatchedAt":1793263653900,"state":"open","note":"<可选>"}]}
  *
- *   · 上限 **每会话 50 条**：超出按 `dispatchedAt` 最旧淘汰，并 warn 一行；
+ *   · 上限 **每会话 50 条**：超出时**先淘汰已回报 / 已关闭的记录**（`reportAt` 已写的；CLOSE
+ *     掉的记录本来就不在表里），还超才按 `dispatchedAt` 最旧淘汰仍 open 的记录；两段都 warn
+ *     一行并**逐个列出被淘汰的 slug**（`evictedSlugs`），`recordDispatch()` 把同一个清单交回
+ *     调用方显示 —— 还 open 的记录**绝不静默丢弃**；
  *   · **不自动过期**：没有 TTL 字段、没有定时器（这是与 worklog / settle-ledger 的关键差别）。
  *   · 文件数不设上限：一个协调者一个文件，文件数 = 会话数，天然有限；这里**不引入**
  *     第四个清理策略（用户裁定：卡住的记录只在重派 / 显式 CLOSE 时消失）。
@@ -200,27 +205,62 @@ export function readMissions(callerSessionId, warn) {
 }
 
 /**
+ * 一条记录是不是「已回报 / 已关闭」的：唯一落盘标记是 `reportAt`（报告已到）。
+ *
+ * 显式 CLOSE 掉的记录由 `closeMission()` 整条删掉、隐式关由重派同 slug 就地替换，
+ * 两者都不会留在表里；所以**还在表里的**非 open 标记只有 `reportAt`。淘汰时它先走。
+ */
+function isReportedItem(item) {
+  return item !== null && typeof item === 'object' && Number.isFinite(item.reportAt) && item.reportAt > 0
+}
+
+/**
  * 写一个协调者的台账（原子替换：同目录临时文件 + rename，避免读到半截 JSON）。
  *
- * 上限在这里强制：超出 {@link MISSIONS_ITEMS_MAX} 时按 `dispatchedAt` **最旧**淘汰，
- * 并且只 warn 一行（这是「记录多到爆」的信号，不是每次派活都该出现的噪声）。
+ * 上限在这里强制，且**不静默丢还 open 的记录**：
+ *   ① 超出 {@link MISSIONS_ITEMS_MAX} 时**先淘汰已回报的**（`reportAt` 已写）——
+ *      它们已经交付过，最不该占着「还欠着」的 50 条额度；
+ *   ② 还不够才淘汰仍 open 的最旧记录（按 `dispatchedAt` 升序，同刻按原次序稳定）；
+ *   ③ 两段都把被淘汰的 slug 逐个放进返回值 `evictedSlugs`，并 warn 一行**点名**它们
+ *      （`evictedReported` / `evictedOpen` 分开计数）；调用方把这份清单显示在回执里。
  * 空 items ⇒ 删掉文件（没有欠账就不该留空壳；否则下一次读到的是个空台账）。
  *
  * @param callerSessionId - 协调者会话 id。
  * @param items - 记录数组（本函数会原样写，调用方已归好序）。
  * @param warn - 只记日志的 warn。
- * @returns {{ evicted: number, written: number }}
+ * @returns {{ evicted: number, evictedSlugs: string[], evictedReported: number, evictedOpen: number, written: number }}
  */
 export function writeMissions(callerSessionId, items, warn) {
   const file = missionFile(callerSessionId)
-  if (file === '') return { evicted: 0, written: 0 }
+  const nothing = { evicted: 0, evictedSlugs: [], evictedReported: 0, evictedOpen: 0, written: 0 }
+  if (file === '') return nothing
   const list = items.filter((item) => item !== null && typeof item === 'object')
   let evicted = 0
+  let evictedReported = 0
+  let evictedOpen = 0
+  const evictedSlugs = []
   if (list.length > MISSIONS_ITEMS_MAX) {
-    // 按 dispatchedAt 升序淘汰最旧的；同刻记录按原次序（稳定排序，不抖）。
-    const order = list.map((item, index) => ({ item, index }))
-    order.sort((a, b) => a.item.dispatchedAt - b.item.dispatchedAt || a.index - b.index)
-    const drop = new Set(order.slice(0, list.length - MISSIONS_ITEMS_MAX).map((row) => row.index))
+    const over = list.length - MISSIONS_ITEMS_MAX
+    // 同刻记录按原次序（稳定排序，不抖）；已回报的排前、仍 open 的排后。
+    const order = list.map((item, index) => ({ item, index, reported: isReportedItem(item) }))
+    const oldest = (a, b) => a.item.dispatchedAt - b.item.dispatchedAt || a.index - b.index
+    const reportedRows = order.filter((row) => row.reported).sort(oldest)
+    const openRows = order.filter((row) => !row.reported).sort(oldest)
+    const drop = new Map()
+    for (const row of reportedRows) {
+      if (drop.size >= over) break
+      drop.set(row.index, row)
+    }
+    for (const row of openRows) {
+      if (drop.size >= over) break
+      drop.set(row.index, row)
+    }
+    // 淘汰明细按原表次序回列（稳定），并分开数已回报 / 仍 open。
+    for (const [index, row] of [...drop].sort((a, b) => a[0] - b[0])) {
+      if (row.reported) evictedReported += 1
+      else evictedOpen += 1
+      evictedSlugs.push(typeof row.item.task === 'string' ? row.item.task : '')
+    }
     const kept = list.filter((_item, index) => !drop.has(index))
     evicted = drop.size
     list.length = 0
@@ -228,14 +268,17 @@ export function writeMissions(callerSessionId, items, warn) {
   }
   if (evicted > 0 && typeof warn === 'function') {
     warn(
-      `the task ledger exceeded ${MISSIONS_ITEMS_MAX} entries; evicted the ${evicted} oldest` +
-        ` (caller=${String(callerSessionId).slice(0, 8)}; many unclosed entries usually mean dispatched jobs were never closed)`,
+      `the task ledger exceeded ${MISSIONS_ITEMS_MAX} entries; evicted ${evicted} ` +
+        `(${evictedReported} reported, ${evictedOpen} still open/unreported): ${evictedSlugs.join(', ')} ` +
+        `(caller=${String(callerSessionId).slice(0, 8)}; reported/closed entries are evicted first - ` +
+        'open entries only when nothing reported was left, and their slugs are listed here instead of being dropped silently; ' +
+        're-dispatch or `close: true` anything still owed)',
     )
   }
   try {
     if (list.length === 0) {
       fs.rmSync(file, { force: true })
-      return { evicted, written: 0 }
+      return { ...nothing, evicted, evictedSlugs, evictedReported, evictedOpen }
     }
     fs.mkdirSync(path.dirname(file), { recursive: true })
     const tmp = `${file}.${process.pid}.tmp`
@@ -257,9 +300,9 @@ export function writeMissions(callerSessionId, items, warn) {
           (error instanceof Error ? error.message : String(error)),
       )
     }
-    return { evicted, written: 0 }
+    return { ...nothing, evicted, evictedSlugs, evictedReported, evictedOpen }
   }
-  return { evicted, written: list.length }
+  return { ...nothing, evicted, evictedSlugs, evictedReported, evictedOpen, written: list.length }
 }
 
 /**
@@ -480,11 +523,14 @@ export function briefSnippet(text) {
  * @param {string} [input.note] - 可选备注（2026-12-11：`freshReason` 理由留痕，写进同一条记录，不另建台账）。
  * @param {number} [input.now] - 派发时刻。
  * @param {Function} [input.warn] - warn。
- * @returns {{ replaced: boolean, evicted: number, persisted?: boolean }} `persisted: false` = 台账读不到，这次放弃写盘。
+ * @returns {{ replaced: boolean, evicted: number, evictedSlugs: string[], evictedReported: number, evictedOpen: number, persisted?: boolean }}
+ *   `persisted: false` = 台账读不到，这次放弃写盘；`evictedSlugs` = 这次因上限被淘汰的 slug
+ *   （已回报 / 已关闭的排前；还 open 的也在里面，绝不静默丢弃）。
  */
 export function recordDispatch({ callerSessionId, task, childId, brief, note, roundId, now, warn }) {
   const slug = typeof task === 'string' ? task.trim() : ''
-  if (callerSessionId === '' || slug === '') return { replaced: false, evicted: 0 }
+  const noEvict = { replaced: false, evicted: 0, evictedSlugs: [], evictedReported: 0, evictedOpen: 0 }
+  if (callerSessionId === '' || slug === '') return noEvict
   const current = readMissions(callerSessionId, warn)
   // 批次 1（改动 23 / A-1）：读不到旧台账时**绝不写盘**——否则用一份只含本条的新表覆盖掉看不到的历史，
   // 那些欠账会永远消失（比少记一条更坏：它们本来就是“该让人看见”的东西）。
@@ -495,7 +541,7 @@ export function recordDispatch({ callerSessionId, task, childId, brief, note, ro
           '(not overwriting past entries; readable=false)',
       )
     }
-    return { replaced: false, evicted: 0, persisted: false }
+    return { ...noEvict, persisted: false }
   }
   const kept = current.items.filter((item) => item.task !== slug)
   const replaced = kept.length !== current.items.length
@@ -513,11 +559,18 @@ export function recordDispatch({ callerSessionId, task, childId, brief, note, ro
     ...typeof note === 'string' && note.trim() !== '' ? { note: note.trim() } : {},
   })
   const result = writeMissions(callerSessionId, kept, warn)
-  return { replaced, evicted: result.evicted, persisted: result.written > 0 || kept.length === 0 }
+  return {
+    replaced,
+    evicted: result.evicted,
+    evictedSlugs: result.evictedSlugs,
+    evictedReported: result.evictedReported,
+    evictedOpen: result.evictedOpen,
+    persisted: result.written > 0 || kept.length === 0,
+  }
 }
 
 /**
- * 删掉某个 slug 的 open 记录（显式 `task: <slug> CLOSE`）。
+ * 删掉某个 slug 的 open 记录（结构化显式 CLOSE：`close: true` + `task: "<slug>"`）。
  *
  * @param callerSessionId - 协调者会话 id。
  * @param task - slug。
@@ -580,42 +633,46 @@ export function reactivateMissionRounds({ callerSessionId, childId, roundId, war
   }
 }
 
-// ── CLOSE 指令解析 ──────────────────────────────────────────────────────────
-
-/** `task` 参数直接写成 `<slug> CLOSE`（例：`task: "t-a CLOSE"`）。 */
-const CLOSE_IN_ARG_RE = /^\s*([A-Za-z0-9._-]+)\s+close\s*$/i
+// ── 结构化 CLOSE 控制（2026-12-20 改：**不再**从自由文本猜 CLOSE）──────────────
 
 /**
- * brief 里的独立指令行：`task: <slug> CLOSE`。
+ * 显式 CLOSE 控制的**唯一**触发：工具入参里那个布尔字段 `close: true`。
  *
- * 三条约束，缺一不可（否则正常 brief 里的 `TASK: … close the gap` 会被误判成关账）：
- *   · 必须从**行首**开始（`TASK:` 段落在行首，但后面得跟 slug + 独立词 CLOSE）；
- *   · slug 只许 `[a-z0-9._-]`（与 `normalizeTaskSlug` 同一字符集）；
- *   · `CLOSE` 必须是行内最后一个词（允许尾随 `.` / `,` / `;`）。
+ * 为什么改（判据，不是偏好）：旧实现用两条正则从 `task` 参数与 brief / message **正文**里
+ * 「认」`<slug> CLOSE`。正文是自由文本 —— 一份 brief 里引用一行旧指令、一份复盘里写一句
+ * `task: s1 CLOSE`、一句 `task: x close the gap`，都会**悄悄关掉台账或悄悄不派活**；
+ * 而「这一次调用就是关账」是**结构化事实**，该由结构化参数说，不该由一句话猜。
+ * 现在的口径：
+ *   · 正文（`prompt` / `message`）**一眼都不看**，任何措辞都不构成 CLOSE；
+ *   · 要关的 slug 仍取自 `task` 参数（调用方用 `normalizeTaskSlug()` 归一）；
+ *   · `close: true` 时把 `<slug> CLOSE` 这种旧写法当 `<slug>`（已经显式声明是关账调用，
+ *     这里只是把 slug 归一，不是猜意图）；
+ *   · 没有 `close: true` 而 `task` 写成 `<slug> CLOSE` ⇒ 调用方用
+ *     `looksLikeCloseTaskArg()` 拒成 `close-requires-flag`（不静默把它当成另一个 slug
+ *     `t-a-close` 去派活）。
+ *
+ * @param args - 工具入参对象（`blackpig_subagent_preset` / `blackpig_send_to_subagent` 的 args）。
+ * @returns {string} 要关的 slug（**未归一**；调用方归一）；不是 CLOSE 控制调用时返回空串。
  */
-const CLOSE_IN_BRIEF_RE = /(?:^|[\r\n])[ \t]*task[ \t]*:[ \t]*([a-z0-9._-]{1,64})[ \t]+close\b[ \t]*[.,;]?[ \t]*(?=$|[\r\n])/i
+export function parseCloseDirective(args) {
+  if (args === null || typeof args !== 'object' || args.close !== true) return ''
+  const raw = typeof args.task === 'string' ? args.task.trim() : ''
+  if (raw === '') return ''
+  const legacy = /^([A-Za-z0-9._-]{1,64})\s+close$/i.exec(raw)
+  return legacy === null ? raw : legacy[1]
+}
 
 /**
- * 解析「这一调用是不是一次 CLOSE」。
+ * `task` 参数是否写成旧的口头 CLOSE 写法 `<slug> CLOSE`。
  *
- * `task` 参数优先（更不可能误判），其次看 brief。CLOSE 是**不派活**的调用，
- * 所以它在 `delegate()` 里排在 preset / brief 结构校验之前 —— 一条 CLOSE 指令
- * 既不需要 preset 也不需要 TASK/INPUT/OUT 三段。
+ * 只用于「没带 `close: true` 时给一条明确的改法」（`close-requires-flag`），**不**用来
+ * 推断 CLOSE。合法 slug 里不可能有空格，所以不会误伤真 slug。
  *
  * @param rawTask - 工具入参 `task`。
- * @param prompt - 工具入参 `prompt`（brief 原文）。
- * @returns {string} 要关的 slug；不是 CLOSE 调用时返回空串。
+ * @returns {boolean}
  */
-export function parseCloseDirective(rawTask, prompt) {
-  if (typeof rawTask === 'string') {
-    const hit = CLOSE_IN_ARG_RE.exec(rawTask)
-    if (hit !== null) return hit[1].toLowerCase()
-  }
-  if (typeof prompt === 'string' && prompt !== '') {
-    const hit = CLOSE_IN_BRIEF_RE.exec(prompt)
-    if (hit !== null) return hit[1].toLowerCase()
-  }
-  return ''
+export function looksLikeCloseTaskArg(rawTask) {
+  return typeof rawTask === 'string' && /^\s*[A-Za-z0-9._-]{1,64}\s+close\s*$/i.test(rawTask)
 }
 
 // ── 未闭合项的状态（只写拿得准的，拿不准就只写时间）────────────────────────
@@ -778,7 +835,7 @@ export function missionStatusOf(item, ctx, settled, now) {
  *
  * 每行的形状（用户裁定的口径）：
  *
- *   UNCLOSED: t-fix-parser (worker died, 3h ago) — 重派或 `task: t-fix-parser CLOSE`
+ *   UNCLOSED: t-fix-parser (worker died, 3h ago) - re-dispatch or `close: true, task: "t-fix-parser"`
  *
  * 最多 {@link UNCLOSED_LINES_MAX} 行，多的写 `+N more`。「刚刚派出去的这一件」不列
  * （回执上半句已经在确认它了，再列一遍只是噪声）。
@@ -814,7 +871,7 @@ export function unclosedBlock(callerSessionId, options = {}) {
       : formatAgo(Number.isFinite(item.dispatchedAt) && item.dispatchedAt > 0 ? at - item.dispatchedAt : NaN)
     // 括号里只有「确定知道的那几样」，逗号拼接；两样都没有就写 `?`（不好看，但诚实）。
     const detail = [status, ago].filter((part) => part !== '').join(', ')
-    lines.push(`UNCLOSED: ${item.task} (${detail === '' ? '?' : detail}) - re-dispatch or \`task: ${item.task} CLOSE\``)
+    lines.push(`UNCLOSED: ${item.task} (${detail === '' ? '?' : detail}) - re-dispatch or \`close: true, task: "${item.task}"\``)
     // 2026-12-11（C3）：用量行紧跟在它自己那条 UNCLOSED 下面（数字与括号注解同一行）。
     for (const metricLine of missionMetricsLines(item, settled, at)) lines.push('  ' + metricLine)
   }

@@ -8,11 +8,17 @@
  * the root receives the override, before its first model request; deeper
  * delegates keep native inheritance from their direct parent. With no override
  * nothing is written to any agent.
+ *
+ * The same saved effort also caps coordinator-controlled dispatches: the preset
+ * layer reads it through `readCallerEffortCeiling()` (read-only) and enforces
+ * it with the pure policy in `blackpig-effort-ceiling.mjs`. That module is a
+ * leaf on purpose — this profile-layer module never imports the preset layer.
  */
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { taskListOf, legacyRequestForTurn } from './blackpig-task-list.mjs';
+import { ceilingOfOverride } from './blackpig-effort-ceiling.mjs';
 
 export const name = 'blackpig-subagent-model';
 export const inject = [];
@@ -286,6 +292,121 @@ export async function effectiveNewDelegateSelection(ctx, options = {}) {
   return { ok: true, selection: inherited, source: 'inherited' };
 }
 
+// ── Delegation-chain root + the user's reasoning-effort ceiling ──────────────
+
+/** Read one persisted session header through a read-only observation lease. */
+function observeHeader(ctx, sessionId, signal) {
+  const query = ctx.get('sessionQuery') ?? ctx.sessionQuery;
+  if (typeof query?.observeSession !== 'function') throw new Error('sessionQuery.observeSession is unavailable');
+  const pending = query.observeSession(sessionId, {
+    projectionMode: 'none', ...(signal === undefined ? {} : { signal }),
+  });
+  return Promise.resolve(pending).then(lease => {
+    try {
+      if (!isRecord(lease) || typeof lease[Symbol.dispose] !== 'function') throw new Error('observeSession did not return a disposable lease');
+      const header = lease.header;
+      if (!isRecord(header)) throw new Error('session observation has no header');
+      return header;
+    } finally {
+      try { lease?.[Symbol.dispose]?.(); } catch { /* Release only; the header was already read. */ }
+    }
+  });
+}
+
+/**
+ * Walk parentSession links from a delegate back to its non-subagent root.
+ * Same rule the `agent/created` injection uses (see onCreated): only
+ * origin:'subagent' links are followed; ordinary forks/side conversations end
+ * the walk. Throws when the chain is missing, cyclic, mismatched or too deep.
+ */
+async function rootSessionIdOf(ctx, agent, signal) {
+  const ownHeader = agent.session?.header;
+  if (!isRecord(ownHeader) || ownHeader.id !== agent.id) throw new Error('agent session header is invalid');
+  // A direct child (depth 1) whose parent is an ordinary root can be answered
+  // from its own header without reading anything else. Deeper chains, or a
+  // depth-1 child whose parent is itself a subagent (resumed with fresh
+  // options), need the persisted parent headers.
+  let parentId = ownHeader.parentSession;
+  if (!isId(parentId)) throw new Error('subagent header has no parentSession');
+  if (delegationDepthOf(agent) === 1) {
+    // Peek only when a header is already in memory; never wake for the peek.
+    try {
+      const peek = ctx.get('sessions')?.get?.(parentId)?.header;
+      if (isRecord(peek) && peek.id === parentId && peek.origin !== 'subagent') return { id: parentId };
+    } catch { /* Fall through to the read-only observation walk. */ }
+  }
+  const visited = new Set([ownHeader.id]);
+  let hops = 0;
+  let currentId = parentId;
+  while (hops < MAX_PARENT_WALK) {
+    if (visited.has(currentId)) throw new Error('parentSession chain contains a cycle');
+    visited.add(currentId);
+    const header = await observeHeader(ctx, currentId, signal);
+    if (header.id !== currentId) throw new Error('parentSession chain identity mismatch');
+    hops++;
+    if (header.origin !== 'subagent') return { id: currentId };
+    if (!isId(header.parentSession)) throw new Error('subagent parent has no parentSession');
+    currentId = header.parentSession;
+  }
+  throw new Error('parentSession chain is too deep');
+}
+
+/**
+ * Read the user-selected child reasoning strength that caps this caller.
+ *
+ * The cap is the same store the subagent panel writes (`overrides.json`), keyed
+ * by the delegation-chain ROOT of the caller: the caller itself when it is the
+ * root, else the first non-subagent ancestor (the walk the depth-1 override
+ * injection already uses). Read-only; never writes, resumes or wakes anything.
+ *
+ * FAIL-OPEN on purpose: a missing store, an override without `reasoningEffort`
+ * (the user picked a model but left the effort to the model default), or a
+ * chain that cannot be resolved all yield `ceiling: null`, which means "no cap
+ * selected" and leaves behaviour byte-for-byte unchanged. `state` tells those
+ * cases apart so a later wave can tighten the policy without changing this API.
+ *
+ * @param ctx - plugin context.
+ * @param {object} [options]
+ * @param [options.agent] - calling agent (used to tell a delegate from a root and to walk the chain).
+ * @param [options.sessionId] - calling session id.
+ * @param [options.signal] - abort signal.
+ * @returns {Promise<{ceiling: {provider:string,model:string,effort:string}|null, state:'ceiling'|'no-caller'|'no-override'|'no-effort'|'root-unknown', rootSessionId:string}>}
+ */
+export async function readCallerEffortCeiling(ctx, options = {}) {
+  const none = (state, rootSessionId = '') => ({ ceiling: null, state, rootSessionId });
+  try {
+    const sessionId = options?.sessionId;
+    if (!isId(sessionId)) return none('no-caller');
+    const agent = options?.agent;
+    let rootSessionId = sessionId;
+    let isDelegate = false;
+    try {
+      // The agent's own header decides "am I a delegate"; it does not depend on
+      // which of the caller's ids (session.id / header.id / agent.id) was passed.
+      const header = agent?.session?.header;
+      const ownId = isRecord(header) && typeof agent?.id === 'string' && header.id === agent.id ? agent.id : '';
+      isDelegate = ownId !== '' && (header.origin === 'subagent' || delegationDepthOf(agent) >= 1);
+    } catch { isDelegate = false; }
+    if (isDelegate) {
+      try {
+        const resolved = await rootSessionIdOf(ctx, agent, options?.signal);
+        if (!isId(resolved?.id)) return none('root-unknown');
+        rootSessionId = resolved.id;
+      } catch (error) {
+        warn(ctx, `could not resolve the delegation-chain root of ${sessionId}; the reasoning-effort ceiling is treated as unset`, error);
+        return none('root-unknown');
+      }
+    }
+    const override = await readRootModelOverride(ctx, rootSessionId);
+    if (override === null) return none('no-override', rootSessionId);
+    const ceiling = ceilingOfOverride(override);
+    if (ceiling === null) return none('no-effort', rootSessionId);
+    return { ceiling, state: 'ceiling', rootSessionId };
+  } catch {
+    return none('root-unknown');
+  }
+}
+
 export function apply(ctx) {
   let path;
   let state;
@@ -481,61 +602,10 @@ export function apply(ctx) {
 
   // agent/created is announced from inside agents.create, before the subagent
   // runtime registers its ownership tree. Asking the subagent service for the
-  // root there throws UNAUTHORIZED and must not be used. Resolve the root from the
-  // child's own persisted header and walk only parentSession links of
-  // origin:'subagent' sessions. Ordinary forks/side conversations end the walk.
-  // Parents are read through sessionQuery.observeSession: a cold observation
-  // only reads persisted history and never resumes, registers or wakes an agent.
-  function observeHeader(sessionId, signal) {
-    const query = ctx.get('sessionQuery') ?? ctx.sessionQuery;
-    if (typeof query?.observeSession !== 'function') throw new Error('sessionQuery.observeSession is unavailable');
-    const pending = query.observeSession(sessionId, {
-      projectionMode: 'none', ...(signal === undefined ? {} : { signal }),
-    });
-    return Promise.resolve(pending).then(lease => {
-      try {
-        if (!isRecord(lease) || typeof lease[Symbol.dispose] !== 'function') throw new Error('observeSession did not return a disposable lease');
-        const header = lease.header;
-        if (!isRecord(header)) throw new Error('session observation has no header');
-        return header;
-      } finally {
-        try { lease?.[Symbol.dispose]?.(); } catch { /* Release only; the header was already read. */ }
-      }
-    });
-  }
-
-  async function rootId(agent, signal) {
-    const ownHeader = agent.session?.header;
-    if (!isRecord(ownHeader) || ownHeader.id !== agent.id) throw new Error('agent session header is invalid');
-    // A direct child (depth 1) whose parent is an ordinary root can be answered
-    // from its own header without reading anything else. Deeper chains, or a
-    // depth-1 child whose parent is itself a subagent (resumed with fresh
-    // options), need the persisted parent headers.
-    let parentId = ownHeader.parentSession;
-    if (!isId(parentId)) throw new Error('subagent header has no parentSession');
-    if (delegationDepthOf(agent) === 1) {
-      // Peek only when a header is already in memory; never wake for the peek.
-      try {
-        const peek = ctx.get('sessions')?.get?.(parentId)?.header;
-        if (isRecord(peek) && peek.id === parentId && peek.origin !== 'subagent') return { id: parentId };
-      } catch { /* Fall through to the read-only observation walk. */ }
-    }
-    const visited = new Set([ownHeader.id]);
-    let hops = 0;
-    let currentId = parentId;
-    while (hops < MAX_PARENT_WALK) {
-      if (visited.has(currentId)) throw new Error('parentSession chain contains a cycle');
-      visited.add(currentId);
-      const header = await observeHeader(currentId, signal);
-      if (header.id !== currentId) throw new Error('parentSession chain identity mismatch');
-      hops++;
-      if (header.origin !== 'subagent') return { id: currentId };
-      if (!isId(header.parentSession)) throw new Error('subagent parent has no parentSession');
-      currentId = header.parentSession;
-    }
-    throw new Error('parentSession chain is too deep');
-  }
-
+  // root there throws UNAUTHORIZED and must not be used. The root is resolved
+  // from the child's own persisted header, walking only parentSession links of
+  // origin:'subagent' sessions (`rootSessionIdOf` at module scope: the
+  // reasoning-effort ceiling reader walks the same chain).
   async function onCreated(payload) {
     const { agent, source, signal } = payload ?? {};
     if (!agent || !isId(agent.id)) {
@@ -570,7 +640,7 @@ export function apply(ctx) {
     // preset is blackpigmodel; unreadable/other roots are skipped.
     let rootKey;
     try {
-      rootKey = (await rootId(agent, signal)).id;
+      rootKey = (await rootSessionIdOf(ctx, agent, signal)).id;
     } catch (error) {
       rootKey = header.parentSession;
       warn(ctx, `root lookup failed for ${agent.id}; using direct parent ${String(rootKey)}`, error);

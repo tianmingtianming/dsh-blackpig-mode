@@ -5,6 +5,12 @@
  * work and cannot be bound to a new task by reuseId or direct send. Work already
  * bound to a task may finish, including supplements/corrections/close on that
  * same task. Occupancy is advisory when unreadable, never treated as 0.
+ *
+ * CLOSE is structured only (2026-12-20): the sole trigger is the boolean tool
+ * argument `close: true` (see `parseCloseDirective(args)` in
+ * blackpig-missions.mjs). Nothing in this module reads prose to decide that a
+ * call is a close: a `task: <slug> CLOSE` line inside a brief or message is
+ * prose like any other, and no longer parses as a durable task id either.
  */
 import { readMissions } from './blackpig-missions.mjs'
 import { questionItemOf } from './blackpig-task-list.mjs'
@@ -24,24 +30,20 @@ export function normalizeTaskSlug(raw) {
 
 export function taskSlugFromText(text) {
   if (typeof text !== 'string' || text.trim() === '') return ''
-  const direct = text.match(/(?:^|\n)[ \t]*task[ \t]*:[ \t]*([a-z][a-z0-9._-]{0,63})(?:[ \t]+[Cc][Ll][Oo][Ss][Ee])?[ \t]*(?:\r?\n|$)/)
+  // No `<slug> CLOSE` alternative here: CLOSE is never read out of prose, and a
+  // line that carries it is not a durable task id either.
+  const direct = text.match(/(?:^|\n)[ \t]*task[ \t]*:[ \t]*([a-z][a-z0-9._-]{0,63})[ \t]*(?:\r?\n|$)/)
   if (direct) return normalizeTaskSlug(direct[1])
   const taskLine = text.match(/(?:^|\n)[ \t]*TASK[ \t]*:[ \t]*([^\n]+)/)
   if (!taskLine) return ''
   return normalizeTaskSlug(taskLine[1])
 }
 
-export function hasCloseDirective(rawTask, message) {
-  const inTask = typeof rawTask === 'string' && /^\s*[a-z0-9._-]{1,64}\s+close\s*$/i.test(rawTask)
-  const inMessage = typeof message === 'string' && /(?:^|\n)[ \t]*task[ \t]*:[ \t]*[a-z0-9._-]{1,64}[ \t]+close\b/i.test(message)
-  return inTask || inMessage
-}
-
 /** Stable explicit task is the `task` argument / lowercase `task:` line, not a natural-language TASK brief. */
 export function explicitTaskSlug(rawTask, message) {
   if (typeof rawTask === 'string' && rawTask.trim() !== '') return normalizeTaskSlug(rawTask)
   if (typeof message === 'string') {
-    const direct = message.match(/(?:^|\n)[ \t]*task[ \t]*:[ \t]*([a-z0-9._-]{1,64})(?:[ \t]+[Cc][Ll][Oo][Ss][Ee])?[ \t]*(?:\r?\n|$)/)
+    const direct = message.match(/(?:^|\n)[ \t]*task[ \t]*:[ \t]*([a-z0-9._-]{1,64})[ \t]*(?:\r?\n|$)/)
     if (direct) return normalizeTaskSlug(direct[1])
   }
   return ''

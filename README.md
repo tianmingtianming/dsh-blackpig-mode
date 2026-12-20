@@ -36,13 +36,21 @@
 - **证据与验收**：每条结论要有依据（`basis`，哪个 worker/文件行/命令输出）和理由（`reason`，为何满足要求）。两者分开填写、去空白非空、互不相同、各不超过 300 字符；`answered` 不填或只写 `note` 会被拒。没有派过 worker 的任务不能直接标完成。
 - **选合适的部门**：黑猪按可用工具和技能挑选最小覆盖模式（`blackpig_query({match})` 返回最小模式和 `matchFingerprint`），不是按模型名字猜。协调者可以并派多个子代理；默认新开（`fresh:true`），复用已有可续 worker 需显式 `reuseId`，可续候选会让选择变明确。
 - **上下文复用与 65% 例外**：已知上下文占用达到 65% 的 worker 不再承接新任务，避免把快装满的脑子继续灌满。例外是**同一个 durable task 的补充、纠错与收尾**：同一任务继续办不受新任务复用硬线阻断。任务、问题编号与 worker 自动登记，失败发送不会产生假的 running 行。
-- **任务数与 worker 数分开算**：任务清单只记录真正派出去的工作（dispatch-only）；纯聊天、普通问候不会凭空建清单。一个任务可关联多个 worker，运行中任务数按任务计数，运行中子代理数按不同 worker ID 去重计数。
-- **面板把状态说人话**：根会话右上标题栏有「会话」入口，点开显示已派活任务、依据/理由和 worker 真实状态；原始请求只在任务台账内部用于关联，面板不显示该字段或请求正文。进行中、待派活、待用户、已暂缓、已回报·待验收、失败、已完成、已放弃各有独立标签；空报告、回报异常、超时不会伪装成成功。任务按显示分组排列：未决任务恒在已关闭（已完成/已放弃）之前，组内新建的在前；这只是一份显示副本，不改源顺序、ID、计数或存储。
+- **任务数与 worker 数分开算**：任务清单只记录真正派出去的工作（dispatch-only）；纯聊天、普通问候不会凭空建清单。一个任务可关联多个 worker，运行中任务数按未结束任务计数，运行中 worker 数按不同 worker ID 去重计数，超时标记 worker 数与运行中相同 ID 时只算运行中。
+- **面板把状态说人话**：根会话右上标题栏有「会话」入口，点开显示已派活任务、依据/理由和 worker 真实状态；原始请求只在任务台账内部用于关联，面板不显示该字段或请求正文。进行中、待派活、待用户、已暂缓、已回报·待验收、失败、超时、已完成、已放弃各有独立标签；空报告、回报异常、超时不会伪装成成功；超时只是「未回报」标记，worker 可能仍在运行，不会显示成已停止。每个 worker 行有「打开会话」按钮（走宿主界面导航打开该子会话，不发送消息、不中断、不调档）。摘要统一给未结、进行中任务、运行中 worker、超时标记 worker、已完成、已放弃六项计数。任务按显示分组排列：未决任务恒在已关闭（已完成/已放弃）之前，组内新建的在前；这只是一份显示副本，不改源顺序、ID、计数或存储。
 - **窄屏与拥挤时让位**：标题栏空间不足时，黑猪只缩小自己的入口（先变状态圆点，再在会挡住原生按钮时把自己的入口移到底部「子代理」菜单里的「会话面板」动作）；空间恢复自动回到标题栏，不隐藏或挪动其他按钮。展开面板后尺寸变化会重算位置，不重复挂载。
 
 ### 已发布的能力
 
-1.2.1 在 1.2.0 之上加入**调度升级**：`report_mode`（`brief` / `evidence` / `full` / `delta`）与按实际模型动态校验的 `reasoning_effort` 成为真实派活的必填口径（多档必选真实 id、单档可省、无档省略），CLOSE 变成真正的零发信控制调用，跨入口同 worker 的选档/发送加互斥保护，inbox/模型状态读不到时按未知 fail-closed。1.2.0 的只记已派任务清单、`answered` 独立 `basis`/`reason`、原始人类请求绑定、上下文复用闸、报告结算与唤醒、子代理模型选择、任务面板**未决优先显示分组**与 header 工具槽「会话」入口全部保留。安装以 npm 为主源（`dsh-blackpig-mode@1.2.1`），GitHub Release 资产为备用；两者内容同源。
+1.2.2 在 1.2.1 之上加入**显式关闭、思考强度上限与面板 / 超时 / 恢复**：关闭任务台账只认结构化 `close: true` + `task: "<slug>"`（正文里写 `task: <slug> CLOSE` 不再被猜成关闭，旧写法直接拒 `close-requires-flag`）；用户在子代理面板选定的推理等级成为子代理思考强度的硬上限（越顶拒 `effort-ceiling-exceeded`，不同模型或档位表排不上时拒 `effort-ceiling-unverifiable`，不静默降档）；面板计数重做为未结 / 进行中任务 / 运行中 worker / 超时标记 worker / 已完成 / 已放弃，超时不再伪装成失败或已停止，每个 worker 行可直接打开子会话；任务清单在重启后按派活台账最小恢复在飞的 worker，超时扫描定时器归任务清单自己所有（看门狗不在也不会丢）；台账到 50 条上限时先淘汰已回报记录、仍 open 的最旧记录会逐个具名提示，绝不静默丢弃。1.2.1 的 `report_mode` 与按实际模型动态校验的 `reasoning_effort` 必填口径、跨入口同 worker 互斥保护、inbox/模型状态未知 fail-closed，以及 1.2.0 的只记已派任务清单、`answered` 独立 `basis`/`reason`、原始人类请求绑定、上下文复用闸、报告结算与唤醒、子代理模型选择、任务面板**未决优先显示分组**与 header 工具槽「会话」入口全部保留。安装以 npm 为主源（`dsh-blackpig-mode@1.2.2`），GitHub Release 资产为备用；两者内容同源。
+
+### 1.2.2 显式关闭、思考强度上限、面板与恢复
+
+- **显式关闭只认 `close: true`**：`blackpig_subagent_preset` 与 `blackpig_send_to_subagent` 都新增布尔参数 `close`；`close: true` + `task: "<slug>"` 是零发信、零中断、零调档的控制调用，只关调用方任务台账（`closedBy=explicit`），不需要 `report_mode` / `reasoning_effort` / 结构化 brief / 匹配 grant。brief 或 message 正文里写 `task: <slug> CLOSE` 是普通正文，既不算关闭也不再被抽成任务 id；不带 `close: true` 却把 `task` 写成 `<slug> CLOSE` 会被直接拒 `close-requires-flag`（不静默派活）。`close: true` 缺 `task` 或 slug 归一后为空拒 `close-task-required`。
+- **思考强度硬上限**：用户在子代理面板给根会话选定模型 + 推理等级后，该等级通过 `overrides.json` 对根会话的所有派活生效：新派、`reuseId` 复用、`blackpig_send_to_subagent` 续派 / 调档都不许超过它。同模型按宿主档位表下标比较（正好等于上限放行）；不同模型、档位表缺任一端 id 或目录读不到一律保守拒绝 `effort-ceiling-unverifiable`（消息里说明哪一端、怎么绕开：省略 `reasoning_effort` 保持现档或改用用户选定模型）；越顶拒 `effort-ceiling-exceeded` 并列出上限以内可选 id。没有选上限（只选模型或选 Default 档）行为与改前完全一致。协调者无法抬上限。
+- **面板计数与动作**：摘要六项计数由同一份统计得出（未结 = 非 `answered` / `dropped`；进行中任务只数未结且确有运行中 worker 的任务；运行中 worker 按 childSessionId 去重；超时标记 worker 只数当前不在运行的）；超时标签与 worker 状态用独立颜色与文案，明确「超时仅为未回报标记，worker 可能仍在运行」。每个 worker 行新增「打开会话」按钮，仅调用宿主 `uiWorkspace.openSession(<childSessionId>)`，失败时在面板内显示原因。
+- **超时扫描与重启恢复**：问题 worker 的超时扫描定时器归 `blackpig-task-list.mjs` 所有（进程内单槽、幂等 ensure，看门狗只交间隔与日志器）；`answered` 闸门在判定前同步扫一遍，过期 worker 按「只降级」处理，不会永久堵住结项。重启后任务清单没有内存桶时，从派活台账恢复仍在截止内、未回报的 worker 为 `checking` + `running`（不复活已过期项、不带旧 `roundId`），恢复不了就保持原样。派活台账到 50 条上限时先淘汰已回报 / 已关闭的记录；仍 open 的最旧记录被淘汰时，warn 与派活回执都会逐个点名被淘汰的 slug（`evictedSlugs` / `evictedReported` / `evictedOpen`），不静默丢弃。
+- **迁移提示**：原来用 `task: "<slug> CLOSE"` 关闭台账的协调者改成 `close: true, task: "<slug>"`；原来靠正文行首 `task: <slug> CLOSE` 让发送变成控制调用的，现在要显式带 `close: true`（正文里的那行不会再生效）。派活、复用、续派的既有参数与回执格式不变。
 
 ### 1.2.1 调度升级与迁移（破坏性变化）
 
@@ -62,13 +70,13 @@
 
 ## 开始使用
 
-环境：DeepSeek Harness（DSH）桌面版，0.3 系列；版本号 `1.2.1`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
+环境：DeepSeek Harness（DSH）桌面版，0.3 系列；版本号 `1.2.2`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
 
 ```powershell
 # 主源（npm）
-dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.1
-# 备用（GitHub Release v1.2.1）
-dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.1/dsh-blackpig-mode-1.2.1.tgz
+dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.2
+# 备用（GitHub Release v1.2.2）
+dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.2/dsh-blackpig-mode-1.2.2.tgz
 ```
 
 安装后从 DSH 窗口选择「黑猪模式」根会话。第一次使用建议先问一个普通问题确认对话正常，再让它派一个只读核对任务，观察面板中的任务状态、worker 状态和报告。更新包后通常需要关闭并重开 DSH 窗口；重启由用户自行决定，升级前先备份 profile 与旧包。
@@ -78,6 +86,8 @@ dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-bla
 - 黑猪只约束 `blackpigmodel` 根会话；standard、子代理页及其他模式不挂载面板或黑猪工具面。
 - 面板显示「读取失败」：先确认已重开窗口加载新包；旧进程没有新 RPC 时会失败。面板暂无派活而对话正常，多半是没有真正派活，普通聊天不入清单。
 - 上下文满额或复用被拒：给同一个 durable task 续办可走例外；新任务换用占用更低的 worker 或新开。`fresh` 是明确的重新选择，不应拿来绕过任务绑定。
+- 想关掉一条未结台账：发 `close: true` + `task: "<slug>"`（两个派活工具都收）；在 brief / message 正文里写 `task: <slug> CLOSE` 不会关账，`task` 写成 `<slug> CLOSE` 且没带 `close: true` 会被拒 `close-requires-flag`。
+- 派活被拒 `effort-ceiling-exceeded` / `effort-ceiling-unverifiable`：说明用户在子代理面板选了子代理思考强度上限；把 `reasoning_effort` 改成上限以内的 id、省略它保持现档，或用用户选定的模型，不要去改上限。
 - `verify.ps1 -Profile desktop -StrictSizes` 可核对安装文件字节；官方 `dsh-verify` 的 277→278 预期差异只来自既有的 `preset-sculta-worker`，不应改官方基线来掩盖。历史变更、验收细节与排障台账见 [CHANGELOG.md](CHANGELOG.md)，完整技术说明保留在源码注释与维护文档中。
 
 ## 灵感、归属与许可

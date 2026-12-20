@@ -198,16 +198,23 @@ import path from 'node:path'
 import { markReported } from './blackpig-missions.mjs'
 import { bootSweep, RETAIN } from './blackpig-retention.mjs'
 import {
-  pendingReminderText,
+  DEFAULT_QUESTION_SWEEP_MS,
+  ensureQuestionTimeoutSweep,
+  QUESTION_SWEEP_ENV,
+  refreshPendingReminder,
   roundIdOfChild,
   settleQuestionWorker,
-  sweepQuestionTimeouts,
+  stopQuestionTimeoutSweep,
   QUESTION_WORKER_EMPTY_REPORT,
   QUESTION_WORKER_FAILED,
   QUESTION_WORKER_READ_ERROR,
   QUESTION_WORKER_REPORTED,
 } from './blackpig-task-list.mjs'
-import { setPendingReminder } from './blackpig-ctx-reminder.mjs'
+// 问题 worker 超时扫描的间隔常量与定时器**归 `blackpig-task-list.mjs` 所有**
+// （`ensureQuestionTimeoutSweep` 是唯一 owner：扫的是它自己的状态）。本行按原名
+// re-export，外部按名字读它们（排障脚本 / 文档）不受影响；`ctx-reminder` 的
+// `setPendingReminder` 也只在 task-list 侧调（`refreshPendingReminder`）。
+export { DEFAULT_QUESTION_SWEEP_MS, QUESTION_SWEEP_ENV }
 
 /** 全局状态键。`Symbol.for` 让同进程多份副本/多次 apply 共享同一份事实。 */
 const STATE_KEY = Symbol.for('dsh-blackpig-mode:watchdog:v1')
@@ -234,11 +241,9 @@ export const DEFAULT_TICK_MS = 30000
 /** 环境变量名（覆盖 tick）。 */
 export const TICK_ENV = 'DSH_BLACKPIG_WATCHDOG_TICK_MS'
 
-/** 问题 worker 超时扫描的默认间隔：30 秒（与 msg-ack 的 sweep 同量级，独立于巡检 tick）。 */
-export const DEFAULT_QUESTION_SWEEP_MS = 30000
-
-/** 环境变量名（覆盖问题超时扫描间隔；验证时调短，不必改包）。 */
-export const QUESTION_SWEEP_ENV = 'DSH_BLACKPIG_QUESTION_SWEEP_MS'
+// 上面 import 段 re-export 的 `DEFAULT_QUESTION_SWEEP_MS`（30 秒，与 msg-ack 的 sweep
+// 同量级、独立于巡检 tick）与 `QUESTION_SWEEP_ENV`（`DSH_BLACKPIG_QUESTION_SWEEP_MS`，
+// 验证时调短、不必改包）现在的**权威出处**在 `blackpig-task-list.mjs`。
 
 /** 第 1 条 notice 的日志标记。 */
 export const SILENT_MARKER = '[BLACKPIG-WATCHDOG-SILENT]'
@@ -1579,18 +1584,9 @@ async function captureLastReport(ctx, warn, parentId, childId, stopReason, at, r
  * @param warn - warn 记录器。
  */
 function pushPendingQuestionReminder(sessionId, at, warn) {
-  if (typeof sessionId !== 'string' || sessionId === '') return
-  try {
-    const text = pendingReminderText(sessionId, at)
-    const result = setPendingReminder(sessionId, text, at)
-    if (result?.changed === true) {
-      warn(text === ''
-        ? `question pending reminder cleared for ${sessionId}`
-        : `question pending reminder updated for ${sessionId}: ${text}`)
-    }
-  } catch (error) {
-    warn(`updating the question pending reminder failed: ${messageOf(error)}`)
-  }
+  // 实现已收进 task-list（`refreshPendingReminder`）：超时扫描的定时器与结算路径共用
+  // 同一个重算入口 —— 同一状态 5 分钟的文案去重、失败只 warn 的口径不变。
+  refreshPendingReminder(sessionId, at, warn)
 }
 
 /**
@@ -2908,32 +2904,19 @@ export function apply(ctx, config) {
     timer = undefined
   }
 
-  // ── 问题 worker 超时扫描（轻量定时器，与 msg-ack 的 sweep 同款）──
-  // 只做一件事：`now > deadlineAt` 且仍 running 的 worker 标 `timeout`、从 pending 移除。
-  // 然后刷新待齐提醒（同一状态 5 分钟内不重复写）。失败安全：整个回调兜错，只 warn。
-  let questionTimer
+  // ── 问题 worker 超时扫描：定时器**属于 task-list**，本行只交间隔与日志器 ──
+  // 扫的是 task-list 自己的状态（`now > deadlineAt` 且仍 running ⇒ 标 `timeout`）。
+  // 定时器现在活在 task-list 的进程内单槽里（`ensureQuestionTimeoutSweep` 幂等）：
+  //   · 本行没装上 / `apply()` 中途抛错 / `ctx.effect` 清理没注册 ⇒ 扫描照旧存在
+  //     （task-list 自己的 `apply()`、`registerQuestionWorker`、恢复路径都会 ensure，
+  //     `answered` 闸门还会同步扫一遍）；
+  //   · 本行装配成功 ⇒ 把 config/env 解析出的间隔与 ctx 日志器交给那个唯一 owner；
+  //     间隔比现有的更短（验证时调小）会重建定时器。
+  // 失败安全：建不起来只 warn，绝不抛（worker 登记与闸门仍会兜住超时降级）。
   try {
-    questionTimer = setInterval(() => {
-      try {
-        const at = clock()
-        const hits = sweepQuestionTimeouts(at)
-        if (hits.length === 0) return
-        const sessions = new Set(hits.map((hit) => hit.sessionId))
-        for (const sessionId of sessions) pushPendingQuestionReminder(sessionId, at, warn)
-        for (const hit of hits) {
-          warn(
-            `question worker timeout: ${hit.questionId} child=${String(hit.childSessionId).slice(0, 8)} `
-              + `after ${Math.round(hit.elapsedMs / 1000)}s — marked timeout, removed from pending (does not block answering)`,
-          )
-        }
-      } catch (error) {
-        warn(`the question timeout sweep threw and was contained: ${messageOf(error)}`)
-      }
-    }, questionSweepMs)
-    questionTimer?.unref?.()
+    ensureQuestionTimeoutSweep(questionSweepMs, { warn, owner: 'watchdog' })
   } catch (error) {
-    warn(`starting the question timeout timer failed: ${messageOf(error)}`)
-    questionTimer = undefined
+    warn(`starting the question timeout sweep timer failed: ${messageOf(error)}`)
   }
 
   // ── 启动时清理（补惰性清理的低频漏洞）──
@@ -2955,7 +2938,8 @@ export function apply(ctx, config) {
     stopped = true
     try {
       if (timer !== undefined) clearInterval(timer)
-      if (questionTimer !== undefined) clearInterval(questionTimer)
+      // 只回收本行建的扫描定时器；task-list 那个 owner 的 timer 不归这里清。
+      stopQuestionTimeoutSweep('watchdog')
     } catch {
       // 停不掉定时器不该让 dispose 抛错。
     }

@@ -121,37 +121,39 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-18 对齐）：package.json 的 files[] 共 27 项，**全部**在这张表里；表内共 28 项（files[] 27 + package.json）。
+    # 覆盖口径（2026-12-21 对齐 1.2.2 候选）：package.json 的 files[] 共 28 项（新增 blackpig-effort-ceiling.mjs），
+    # **全部**在这张表里；表内共 29 项（files[] 28 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    =  53487  # 2026-12-13 实测（skipSizeCheck：人格随编辑变，以 5/5 段数+needle 为准）
-    'blackpig-subagent-model.mjs' = 34008  # 2026-12-17 实测（provider/model opaque value ids allow slashes; effort cleared on model switch）
-    'client.js'           = 82210  # 2026-12-19 实测（仅离线候选：会话面板不再渲染原始请求/来源正文；D8满载仅compact圆点迁移；分组+Picker边界）
+    'cordis.patch.yml'    =  54221  # 2026-12-21 实测（1.2.2：人格加 close:true 与 ceiling 口径；skipSizeCheck：以 5/5 段数+needle 为准）
+    'blackpig-subagent-model.mjs' = 37591  # 2026-12-21 实测（1.2.2：readCallerEffortCeiling + rootSessionIdOf 提取；provider/model opaque 值不变）
+    'client.js'           = 86834  # 2026-12-21 实测（1.2.2：panelSummaryOf 六项计数/超时独立标签/打开会话按钮/panelOpenChildSession；不渲染原始请求不变）
     'guard-v10.mjs'       =  231725  # 2026-12-18 实测（RC4 setRoot 退出清理本 agent 根选择记录 + 切回黑猪补装过滤 root；字节以本表为准）
-    'blackpig-roster.mjs' =   276340  # 2026-12-18 实测（LF 入库口径；q15 去重 + q16 无参引导两句 + q19 question/prompt/query 去重 + near 空值等价无参修正 + nextAction 嵌套例）；字节以本表为准
+    'blackpig-roster.mjs' =   285490  # 2026-12-21 实测（1.2.2：结构化 close:true + judgeEffortCeiling 三入口 + ledgerEvictedLine；字节以本表为准）
     'tool-first-match.mjs' =    8156  # 2026-12-18 实测（LF 入库口径；match-required nextAction 改用 {tools:{indices:[...]},task:"<slug>"}）；字节以本表为准
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
-    'blackpig-missions.mjs' = 42618  # 2026-12-17 实测（markReported/markCtxAtStart 按真实轮次；无 roundId 多候选拒写）
+    'blackpig-missions.mjs' = 46358  # 2026-12-21 实测（1.2.2：结构化 close:true 解析；writeMissions 先淘汰已回报记录并返回 evictedSlugs/evictedReported/evictedOpen）
+    'blackpig-effort-ceiling.mjs' = 11712  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
-    'blackpig-ctx-reminder.mjs' =  26590  # 2026-12-16 实测（待齐提醒去重忽略 running 易变耗时）
-    'blackpig-task-occupancy.mjs' = 4350  # 2026-12-19 实测（共享任务占用策略 helper；与 task-list/roster/subtalk 同批）
-    'blackpig-task-list.mjs' = 104423  # 2026-12-18 q19 实测（咨询说明只在参数；question-workers-pending 拒绝句去重保留强提醒；字节以本表为准）
+    'blackpig-ctx-reminder.mjs' =  29441  # 2026-12-21 实测（1.2.2：工具面兜底探测节流重试 TOOL_SURFACE_RETRY_MS；skipSizeCheck）
+    'blackpig-task-occupancy.mjs' = 4488  # 2026-12-21 实测（1.2.2：CLOSE 只认结构化；正文 task:<slug> CLOSE 不再抽成任务 id；hasCloseDirective 删除）
+    'blackpig-task-list.mjs' = 123591  # 2026-12-21 实测（1.2.2：超时扫描单槽 owner + recoverTaskListFromLedger + timeout 文案；字节以本表为准）
     'blackpig-coverage-gate.mjs' = 16280  # 2026-12-15 实测（rc.2 无 tools.resolve ⇒ visible/names/getAll 三路探测；字节以本表为准）
     'blackpig-msg-ack.mjs' =  34303  # 2026-12-16 实测（timeout 后可被真实 claimed/discarded 确认）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
     'blackpig-file-guard.mjs' =   215969  # 2026-12-18 q20 实测（只读 shell 命令先豁免/影子记录 + 受控工人 pwsh 描述/开场提示 + 缩短 scope-required + readOnly 冻结结果提示回落 + 下游异常 await 释放；查看器白名单接线已撤销；SCOPE_EXEMPT 39→45，写锁/审批/既有声明不变；字节以本表为准）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
-    'blackpig-watchdog.mjs'   =   144485  # 2026-12-17 实测（R1 read-error + subagent/end.runId 传轮次）；字节以本表为准
-    'subtalk.mjs'         = 89129  # 2026-12-18 q19 实测（send 说明删 brief 契约重复句，OUT 证据形式保留；字节以本表为准）
+    'blackpig-watchdog.mjs'   =   144529  # 2026-12-21 实测（1.2.2：超时定时器交给 task-list 单槽，按原名 re-export 常量；字节以本表为准）
+    'subtalk.mjs'         = 94667  # 2026-12-21 实测（1.2.2：close:true 结构化控制 + judgeEffortCeiling 续派闸；字节以本表为准）
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
     'compat.mjs'          = 75482   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
-    'package.json'        = 1616  # 2026-12-20 实测（LF 入库口径）：version 1.2.1，新增 repository 元数据；无 BOM
-    'README.md'           =  126830  # 2026-12-18 实测（只读 shell 免票与保守边界节；skipSizeCheck）
-    'CHANGELOG.md'        = 142269  # 2026-12-18 实测（只读 shell 免票条；skipSizeCheck）
+    'package.json'        = 1651  # 2026-12-21 实测（LF 入库口径）：version 1.2.2，files[] 28 项；无 BOM
+    'README.md'           =  15727  # 2026-12-21 实测（1.2.2 现状；skipSizeCheck）
+    'CHANGELOG.md'        = 164033  # 2026-12-21 实测（含 1.2.2 候选整合条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
-    'check.ps1'           = 28528  # 记录值（2026-12-09 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
+    'check.ps1'           = 28022  # 记录值（2026-12-21 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
 }
 
@@ -1396,13 +1398,31 @@ process.exit(failures === 0 ? 0 : 1)
             'reasoning-effort-not-supported',
             'no readable inbox queues (nextTurn/nextStep)',
             'carried no complete inbox projection (next-turn/next-step)',
-            'the cold observation of worker ${childId} carried no modelSelection projection'
+            'the cold observation of worker ${childId} carried no modelSelection projection',
+            # 2026-12-21 1.2.2 候选：结构化 close:true（正文 CLOSE 不再被猜）+ 子代理思考强度硬上限三个入口。
+            'To close an unclosed entry pass `close: true` with this same `task` slug',
+            'CLOSE is never inferred from brief text',
+            'const closeRaw = parseCloseDirective(args)',
+            'const closeSlug = normalizeTaskSlug(closeRaw)',
+            "'close-requires-flag'",
+            "'close-task-required'",
+            'looksLikeCloseTaskArg(args?.task)',
+            'judgeEffortCeiling({',
+            'readCallerEffortCeiling(ctx',
+            'newDispatchCeilingState',
+            'reuseCeilingState',
+            'ceiling=${ceiling.ceiling.effort}',
+            'ledgerEvictedLine',
+            'evictedSlugs'
         )) {
             if (-not $bpRosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
         }
         foreach ($legacy in @(
             'nextTurn = Array.isArray(inbox?.nextTurn) ? inbox.nextTurn.length : 0',
-            'nextTurn = Array.isArray(inbox?.[''next-turn'']) ? inbox[''next-turn''].length : 0'
+            'nextTurn = Array.isArray(inbox?.[''next-turn'']) ? inbox[''next-turn''].length : 0',
+            # 1.2.2：正文 CLOSE 猜测（旧三参数签名）不得回潮。
+            'parseCloseDirective(args?.task',
+            'parseCloseDirective(args?.prompt'
         )) {
             if ($bpRosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍把 inbox 读取失败当空队列: $legacy") }
         }
@@ -1410,7 +1430,17 @@ process.exit(failures === 0 ? 0 : 1)
     if (Test-Path -LiteralPath $subtalkPath -PathType Leaf) {
         $bpSubtalkText = Get-Content -LiteralPath $subtalkPath -Raw -Encoding UTF8
         foreach ($needle in @(
-            'const closeSlug = parseCloseDirective(args?.task, args?.message)',
+            'const closeRaw = parseCloseDirective(args)',
+            '`close: true` with this slug is a control call and sends nothing',
+            'const controlCall = args?.close === true',
+            "close-requires-flag",
+            "close-task-required",
+            'judgeEffortCeiling({',
+            'readCallerEffortCeiling(ctx',
+            'const ceilingVerdict = judgeEffortCeiling({',
+            'if (ceilingVerdict.ok !== true)',
+            'close: {',
+            "from './blackpig-effort-ceiling.mjs'",
             'task-close control call',
             'control: true',
             'control: { type: ''boolean'' },',
@@ -1425,6 +1455,9 @@ process.exit(failures === 0 ? 0 : 1)
         )) {
             if (-not $bpSubtalkText.Contains($needle)) { [void]$worklogProblems.Add("subtalk.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
         }
+        foreach ($legacy in @('hasCloseDirective', 'parseCloseDirective(args?.task', 'parseCloseDirective(args?.message')) {
+            if ($bpSubtalkText.Contains($legacy)) { [void]$worklogProblems.Add("subtalk.mjs 仍含 1.2.1 正文 CLOSE 猜测: $legacy") }
+        }
     }
     $bpModelPath = Join-Path $scriptDir 'blackpig-subagent-model.mjs'
     if (Test-Path -LiteralPath $bpModelPath -PathType Leaf) {
@@ -1435,9 +1468,40 @@ process.exit(failures === 0 ? 0 : 1)
             'export function takeDispatchSelection(childId)',
             'export async function effectiveNewDelegateSelection(ctx, options = {})',
             'const dispatchSelection = takeDispatchSelection(header.id);',
-            'DISPATCH_BINDINGS_KEY = Symbol.for(''dsh-blackpig-mode:dispatch-model-bindings:v1'')'
+            'DISPATCH_BINDINGS_KEY = Symbol.for(''dsh-blackpig-mode:dispatch-model-bindings:v1'')',
+            # 2026-12-21 1.2.2 候选：上限读取与父链根解析（同一份 rootSessionIdOf 供 onCreated 与 ceiling 共用）。
+            'export async function readCallerEffortCeiling(ctx, options = {})',
+            'async function rootSessionIdOf(ctx, agent, signal)',
+            'function observeHeader(ctx, sessionId, signal)',
+            "from './blackpig-effort-ceiling.mjs'",
+            'ceilingOfOverride(override)'
         )) {
             if (-not $bpModelText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-subagent-model.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
+        }
+    }
+    # (e3) 2026-12-21 1.2.2 候选：子代理思考强度硬上限（用户面板选择的推理等级）的唯一判据模块。
+    #      纯叶子：profile 层与 preset 层都 import 它，它不 import 任何人、不读盘、无 apply。
+    $ceilingPath = Join-Path $pkgDir 'blackpig-effort-ceiling.mjs'
+    if (-not (Test-Path -LiteralPath $ceilingPath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 blackpig-effort-ceiling.mjs（子代理思考强度上限判据）')
+    } else {
+        $ceilingText = Get-Content -LiteralPath $ceilingPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            'export function judgeEffortCeiling(',
+            'export function ceilingOf(value)',
+            'export function ceilingOfOverride(override)',
+            "EFFORT_CEILING_EXCEEDED = 'effort-ceiling-exceeded'",
+            "EFFORT_CEILING_UNVERIFIABLE = 'effort-ceiling-unverifiable'",
+            "EFFORT_CEILING_NONE = 'none'",
+            "EFFORT_CEILING_NO_REQUEST = 'no-request'",
+            'export function effortTierIdsOf(catalog)',
+            'Allowed at or below the cap: ',
+            'this is a refusal, not a downgrade'
+        )) {
+            if (-not $ceilingText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-effort-ceiling.mjs 缺 $needle") }
+        }
+        if ($ceilingText -match 'export function apply' -or $ceilingText.Contains('ctx.on(') -or $ceilingText.Contains("from 'node:fs'") -or $ceilingText.Contains('process.env')) {
+            [void]$worklogProblems.Add('blackpig-effort-ceiling.mjs 不是纯叶子（出现 apply/事件/读盘/环境变量）')
         }
     }
     # (f) 统一清理策略（批次二）：共享常量 + 三处启动清理 + 剔除 gave-up + [SETTLE-STUCK]
@@ -1685,7 +1749,21 @@ process.exit(failures === 0 ? 0 : 1)
             'export function latestHumanRequestOf(',
             'export function legacyRequestForTurn(',
             'request: originRequest',
-            'This investigation has NOT come back. Do not answer, do not conclude, do not guess, and do not present a partial conclusion; if you are not certain, do not answer.'
+            'This investigation has NOT come back. Do not answer, do not conclude, do not guess, and do not present a partial conclusion; if you are not certain, do not answer.',
+            # 2026-12-21 1.2.2 候选：超时扫描定时器归 task-list 单槽（owner 唯一）+ 重启最小恢复 + timeout 只是未回报标记。
+            'export const DEFAULT_QUESTION_SWEEP_MS = 30000',
+            "export const QUESTION_SWEEP_ENV = 'DSH_BLACKPIG_QUESTION_SWEEP_MS'",
+            'export function ensureQuestionTimeoutSweep(intervalMs, options = {})',
+            'export function stopQuestionTimeoutSweep(owner)',
+            'export function resolveQuestionSweepIntervalMs(configured)',
+            'export function refreshPendingReminder(sessionId, at, warn = defaultQuestionSweepWarn)',
+            'export function recoverTaskListFromLedger(sessionId, options = {})',
+            'the deadline passed; the worker is not stopped and may still be running',
+            "QUESTION_SWEEP_KEY = Symbol.for('dsh-blackpig-mode:question-timeout-sweep:v1')",
+            'if (slot.sweeping === true) return []',
+            'evicted at the ${MISSIONS_ITEMS_MAX}-entry ledger cap, or CLOSEd',
+            'checking stays refused fail-closed (checking-needs-worker)',
+            'armQuestionTimeoutSweep()'
         )) {
             if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺 $needle") }
         }
@@ -1775,6 +1853,18 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($needle in @('has finished ', ' minutes without a settlement notice', 'stopReason=', 'retried ', ' time(s)). Optional: ignore / check whether the parent can be woken.')) {
             if (-not $wdText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-watchdog.mjs 的 [SETTLE-STUCK] 文案缺 $needle") }
         }
+        # 2026-12-21 1.2.2 候选：超时扫描定时器的唯一 owner 归 task-list；看门狗只交间隔与日志器、按原名 re-export 常量。
+        foreach ($needle in @(
+            'ensureQuestionTimeoutSweep(questionSweepMs, { warn, owner: ''watchdog'' })',
+            'stopQuestionTimeoutSweep(''watchdog'')',
+            'refreshPendingReminder(sessionId, at, warn)',
+            'export { DEFAULT_QUESTION_SWEEP_MS, QUESTION_SWEEP_ENV }'
+        )) {
+            if (-not $wdText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-watchdog.mjs 缺 1.2.2 超时扫描归 task-list 契约 $needle") }
+        }
+        if ($wdText.Contains('questionTimer') -or $wdText.Contains('export const DEFAULT_QUESTION_SWEEP_MS')) {
+            [void]$worklogProblems.Add('blackpig-watchdog.mjs 又自己建问题超时定时器/常量（1.2.2 起归 blackpig-task-list.mjs 单槽所有）')
+        }
     }
 
     # (f3) 2026-12-17：子代理模型选择。provider/model 是宿主 catalog 的 opaque
@@ -1806,7 +1896,7 @@ process.exit(failures === 0 ? 0 : 1)
             if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍渲染原始请求字段 $legacy") }
         }
         # 2026-12-19 display-only grouping（取代全局 newest-first）：未决先于已关闭，组内按创建索引倒序；源顺序/索引/计数/存储不改。
-        foreach ($needle in @('const panelDisplayGroup = item => {', "return status === 'answered' || status === 'dropped' ? 'closed' : 'unresolved';", '.map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))', "a.group === 'unresolved' ? -1 : 1", "'data-display-group': group", 'orderedItems.map(({ it, index, group }) => {')) {
+        foreach ($needle in @('const panelDisplayGroup = item => {', "return status === 'answered' || status === 'dropped' ? 'closed' : 'unresolved';", '.map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))', "a.group === 'unresolved' ? -1 : 1", "'data-display-group': group", 'orderedItems.map(({ it, index, group }) => panelTaskRowNode(it, index, group, onOpenWorker))')) {
             if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 panel grouping needle $needle") }
         }
         if ($smClient.Contains('.sort((a, b) => b.index - a.index)')) { [void]$worklogProblems.Add('client.js 仍是全局 newest-first 排序（新口径要求 unresolved 先于 closed）') }
@@ -1818,6 +1908,35 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($legacy in @('compactGlyph', 'gap:5px;padding:0 7px;flex:none')) { if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含旧 D8 42px compact 占位 $legacy") } }
         # 2026-12-19 responsive relocation: only our header entry is unregistered when saturated; action lives in our Picker menu; timer returns compact header when fit; native/peer CSS untouched.
         foreach ($needle in @('const panelPlacement = {', 'function registerHeaderPanel()', 'function unregisterHeaderPanel()', 'registerHeaderPanel();', 'requestRelocation(trailing, known)', 'data-dsh-blackpig-panel-action', "'data-dsh-blackpig-panel-dialog': 'picker'", '会话面板入口已移入本菜单', "maxWidth: 'clamp(48px, 16vw, 100px)'", 'useMovedPanel(sessionId, panelRelocated, trigger)')) { if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 relocation needle $needle") } }
+        # 2026-12-21 1.2.2 candidate panel: one summary for every surface with six counts,
+        # timeout tracked separately (never "stopped"), and a per-worker open-session action.
+        foreach ($needle in @(
+            'const panelSummaryOf = items => {',
+            'const panelSummaryText = counts => counts.total === 0',
+            'const panelDotClass = counts => counts.runningWorkers > 0',
+            'const panelWorkerVisual = state => state === ''running'' ? ''running'' : (state === ''reported'' ? ''reported'' : (state === ''timeout'' ? ''timeout'' : ''bad''))',
+            'const panelOrderedItems = items => items',
+            'const panelOpenChildSession = childSessionId => {',
+            'navigation.openSession(id)',
+            'const panelWorkerNodes = (item, onOpenWorker) => {',
+            'const panelTaskRowNode = (it, index, group, onOpenWorker) => {',
+            'const panelDialogHead = sessionId =>',
+            'const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker }) =>',
+            "'data-unresolved-count': counts.unresolved",
+            "'data-answered-count': counts.answered",
+            "'data-dropped-count': counts.dropped",
+            "'data-timeout-workers': counts.timeoutWorkers",
+            'data-dsh-blackpig-worker-open',
+            '打开会话',
+            '超时仅为未回报标记，worker 可能仍在运行。',
+            'timeout is a "not back yet" marker, never a failure or a liveness claim.',
+            '未结 ${counts.unresolved} · 进行中任务 ${counts.runningTasks} · 运行中 worker ${counts.runningWorkers} · 超时标记 worker ${counts.timeoutWorkers} · 已完成 ${counts.answered} · 已放弃 ${counts.dropped}'
+        )) {
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 1.2.2 面板 needle $needle") }
+        }
+        foreach ($legacy in @('panelRunningCounts', '运行中子代理', '${doneCount}/${items.length} 已完成', 'const runningCounts = ')) {
+            if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含旧面板计数口径 $legacy") }
+        }
     }
 
     # (g) 任务台账（批次三）：落盘 / 上限 / 两条关闭路径 / 不自动过期 / 纯叶子模块
@@ -1846,7 +1965,18 @@ process.exit(failures === 0 ? 0 : 1)
             'markReported',
             'item.roundId === round',
             'markCtxAtStart',
-            'targets.length === 0'
+            'targets.length === 0',
+            # 2026-12-21 1.2.2 候选：结构化 close:true 只认布尔入参；正文一眼不看。
+            'export function parseCloseDirective(args)',
+            'export function looksLikeCloseTaskArg(rawTask)',
+            'args.close !== true) return',
+            'close: true'
+            # 台账上限的安全淘汰：先淘汰已回报/已关闭；仍 open 的 slug 逐个具名返回并 warn，不静默丢弃。
+            'function isReportedItem(item)',
+            'evictedSlugs',
+            'evictedReported',
+            'evictedOpen',
+            'reported/closed entries are evicted first'
         )) {
             if (-not $missionsText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-missions.mjs 缺 $needle") }
         }
@@ -1861,6 +1991,10 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($banned in @('ttlMs', 'TTL_MS', 'setInterval(', 'setTimeout(', 'queueMicrotask(', 'expiresAt', 'expiredAt', 'purgeStale')) {
             if ($missionsText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-missions.mjs 出现 $banned（台账不自动过期）") }
         }
+        # 1.2.2：从正文猜 CLOSE 的两条旧正则与旧三参数签名都不得回潮（CLOSE 只认 close:true）。
+        foreach ($banned in @('CLOSE_IN_ARG_RE', 'CLOSE_IN_BRIEF_RE', 'parseCloseDirective(rawTask', 'parseCloseDirective(args?.task', 'CLOSE_IN_BRIEF')) {
+            if ($missionsText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-missions.mjs 仍含正文 CLOSE 猜测 $banned（1.2.2 起只认 close:true）") }
+        }
         # 不许硬编码用户名；不许跟 DSH_HOME 走（与 worklog 同一取舍）
         if ($missionsText -match 'env\.DSH_HOME') { [void]$worklogProblems.Add('blackpig-missions.mjs 读取了 DSH_HOME 环境变量（应只走 os.homedir()）') }
         if ($missionsText.Contains('C:\Users\')) { [void]$worklogProblems.Add('blackpig-missions.mjs 硬编码了 C:\Users\ 路径') }
@@ -1872,7 +2006,7 @@ process.exit(failures === 0 ? 0 : 1)
     # roster 必须接上台账的四个入口，且 CLOSE 判定排在 duplicate-task 之前
     if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
         $rosterMissions = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
-        foreach ($needle in @("from './blackpig-missions.mjs'", 'parseCloseDirective(', 'recordDispatch(', 'unclosedBlock(', 'closeMission(')) {
+        foreach ($needle in @("from './blackpig-missions.mjs'", 'parseCloseDirective(', 'recordDispatch(', 'unclosedBlock(', 'closeMission(', 'ledgerEvictedLine(', 'MISSIONS_ITEMS_MAX')) {
             if (-not $rosterMissions.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺任务台账接入 $needle") }
         }
         $closeAt = $rosterMissions.IndexOf('parseCloseDirective(')
@@ -1906,11 +2040,14 @@ process.exit(failures === 0 ? 0 : 1)
             if ($filesList -notcontains 'blackpig-task-occupancy.mjs') {
                 [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-task-occupancy.mjs')
             }
-            if ($filesList.Count -ne 27) {
-                [void]$worklogProblems.Add("包 package.json 的 files[] 应为 27 项，实际 $($filesList.Count) 项")
+            if ($filesList -notcontains 'blackpig-effort-ceiling.mjs') {
+                [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-effort-ceiling.mjs')
             }
-            if ($expected.Count -ne 28) {
-                [void]$worklogProblems.Add("verify.ps1 字节表应为 28 项（files[] 27 + package.json），实际 $($expected.Count) 项")
+            if ($filesList.Count -ne 28) {
+                [void]$worklogProblems.Add("包 package.json 的 files[] 应为 28 项，实际 $($filesList.Count) 项")
+            }
+            if ($expected.Count -ne 29) {
+                [void]$worklogProblems.Add("verify.ps1 字节表应为 29 项（files[] 28 + package.json），实际 $($expected.Count) 项")
             }
             $occPath = Join-Path $pkgDir 'blackpig-task-occupancy.mjs'
             if (-not (Test-Path -LiteralPath $occPath -PathType Leaf)) {
@@ -1959,7 +2096,7 @@ process.exit(failures === 0 ? 0 : 1)
         Report 'FAIL' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' ($worklogProblems -join '; ')
         [void]$script:verdicts.Add('记账员/契约/瀑布/统一清理/任务台账断言未过')
     } else {
-        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ CLOSE 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树级 shell 锁整段已删除（断言随代码一并删除）+ [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加；q20 只读 shell 命令免票/影子（SCOPE_EXEMPT 六工具入表、pwsh/cmd 仍不豁免、判定在取票前、写锁/审批不变、分类器不执行命令）断言已加'
+        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ 结构化 close:true 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树级 shell 锁整段已删除（断言随代码一并删除）+ [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加；q20 只读 shell 命令免票/影子（SCOPE_EXEMPT 六工具入表、pwsh/cmd 仍不豁免、判定在取票前、写锁/审批不变、分类器不执行命令）断言已加；1.2.2 候选：close:true 结构化关闭 + 正文 CLOSE 猜测反断言 + 子代理思考强度硬上限（blackpig-effort-ceiling.mjs 纯叶子 + 新派/reuseId/send 三入口）+ 面板六项计数/超时未停止文案/打开会话按钮 + 超时扫描归 task-list 单槽与重启最小恢复 + 台账上限先淘汰已回报并具名回执（evictedSlugs）+ files[] 28 项 / 字节表 29 项'
     }
 }
 

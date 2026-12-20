@@ -50,7 +50,7 @@ import {
   TURN_END_WATCH_MS,
   turnEndAfterSend,
 } from './compat.mjs'
-import { closeMission, formatAgo, markCtxAtStart, missionMetricsLines, parseCloseDirective, readMissions, recordDispatch, unclosedBlock } from './blackpig-missions.mjs'
+import { closeMission, formatAgo, looksLikeCloseTaskArg, markCtxAtStart, missionMetricsLines, MISSIONS_ITEMS_MAX, parseCloseDirective, readMissions, recordDispatch, unclosedBlock } from './blackpig-missions.mjs'
 // 批次 2（改动 11）：`blackpig_query` 的 `near` 模式直接读记账员的记录。
 // 这里 import 的是**叶子式**函数（`readWorklogOf` / `WORKLOG_TTL_MS` / `WORKLOG_ITEMS_MAX`，
 // 以及改动 14 的 `recordCtxPct` 写入口），不调用它的 `apply()` —— 本模块自己仍从
@@ -80,8 +80,39 @@ import {
 import {
   bindDispatchSelection,
   effectiveNewDelegateSelection,
+  readCallerEffortCeiling,
   releaseDispatchSelection,
 } from './blackpig-subagent-model.mjs'
+// 用户选定的「子代理思考强度上限」判据（纯叶子模块，见该文件头）。preset 层 import
+// profile 层的 pure function 是既有方向（subagent-model / worklog / task-list 都这样），
+// 反方向（profile import 本模块）不许。
+import { judgeEffortCeiling } from './blackpig-effort-ceiling.mjs'
+
+/**
+ * 台账到上限时被淘汰的 slug 的**回执行**（`recordDispatch()` 的 `evictedSlugs`）。
+ *
+ * 口径（2026-12-21）：到 `MISSIONS_ITEMS_MAX` 条时先淘汰已回报 / 已关闭的记录，还超才动
+ * 仍 open 的最旧记录；**还 open 的记录绝不静默丢弃** —— 被淘汰的 slug 逐个点名在回执里
+ * （`evictedReported` / `evictedOpen` 分开计数），让协调者能重派或 `close: true` 还欠的活。
+ * 没有淘汰（正常派活）时返回空串，回执逐字不变。
+ *
+ * @param recorded - `recordDispatch()` 的返回值。
+ * @returns {string} 空串，或一行以 `\nLEDGER:` 开头（含被淘汰 slug 与计数）。
+ */
+function ledgerEvictedLine(recorded) {
+  const slugs = Array.isArray(recorded?.evictedSlugs)
+    ? recorded.evictedSlugs.filter((slug) => typeof slug === 'string' && slug !== '')
+    : []
+  if (slugs.length === 0) return ''
+  const reported = Number.isFinite(recorded?.evictedReported) ? recorded.evictedReported : 0
+  const open = Number.isFinite(recorded?.evictedOpen) ? recorded.evictedOpen : 0
+  return (
+    `\nLEDGER: evicted ${slugs.length} task-ledger entr${slugs.length === 1 ? 'y' : 'ies'} at the ${MISSIONS_ITEMS_MAX}-entry cap: ` +
+    `${slugs.join(', ')} (${reported} reported, ${open} still open/unreported; reported/closed entries are evicted first, ` +
+    'open ones only when nothing reported was left and they are listed here - nothing was dropped silently). ' +
+    'Re-dispatch or `close: true` anything still owed.'
+  )
+}
 
 /**
  * 工具优先派活的 grant 表：进程内、按会话 id 索引。
@@ -176,6 +207,8 @@ const OUTPUT_SCHEMA = {
   additionalProperties: false,
   properties: {
     ok: { type: 'boolean', description: 'False when the call was refused; `reason` says why.' },
+    // 2026-12-20：结构化 `close: true` 控制调用（零派活、零起会话、零调档）的显式标记。
+    control: { type: 'boolean', description: 'True only on a `close: true` control call: one task-ledger entry was closed and NOTHING was dispatched.' },
     presetId: { type: 'string', description: 'The preset actually requested, present when known.' },
     childSessionId: { type: 'string', description: 'Durable child session id, present only on a successful delegation.' },
     message: { type: 'string', description: 'The roster, the declaration, the confirmation, or the exact refusal.' },
@@ -1872,7 +1905,19 @@ export async function describeCallerEffortBrief(ctx, sender, signal) {
   try { isRoot = callerIsRoot(sender) } catch { isRoot = true }
   const effective = await effectiveNewDelegateSelection(ctx, { parent: sender, callerSessionId, callerIsRoot: isRoot })
   if (effective.ok !== true) return ''
-  return describeEffortBrief(ctx, effective.selection, signal)
+  const brief = await describeEffortBrief(ctx, effective.selection, signal)
+  if (brief === '') return ''
+  // 用户选定的「子代理思考强度上限」（没有就不印）：一行提醒，省得模型先撞
+  // `effort-ceiling-exceeded`。上限的来源与判据只在 `blackpig-effort-ceiling.mjs`。
+  try {
+    const ceiling = await readCallerEffortCeiling(ctx, { agent: sender, sessionId: callerSessionId, signal })
+    if (ceiling.ceiling !== null) {
+      return `${brief}; ceiling=${ceiling.ceiling.effort} (the user's cap for child reasoning strength - do not pass an effort above it)`
+    }
+  } catch {
+    // 读不到上限 ⇒ 只印原来的提示（上限判定自己会在派活那一刻再读一次）。
+  }
+  return brief
 }
 
 /**
@@ -3849,7 +3894,7 @@ export function apply(ctx, config) {
     const presetIdRaw = typeof args?.preset === 'string' ? args.preset.trim() : ''
     let presetId = presetIdRaw
 
-    // ── 批次三①：`task: <slug> CLOSE` —— 显式关账，**不派活** ─────────────────
+    // ── 批次三① / 2026-12-20 改：**结构化** CLOSE —— `close: true`（不派活）─────
     // 位置：`delegate()` 里**最早**的一步，在 preset / brief 三段 / duplicate-task 之前。
     // 三条理由都是判据，不是偏好：
     //   · CLOSE 不是一次派活 —— 它不需要 `preset`，也不需要 TASK/INPUT/OUT 三段
@@ -3858,11 +3903,29 @@ export function apply(ctx, config) {
     //     让闸拦住关账，欠账就只能等 TTL 自然消失（而台账没有 TTL）；
     //   · 它必须排在 `normalizeTaskSlug()` 之前 —— `t-a CLOSE` 归一化后是 `t-a-close`，
     //     那是另一个 slug，会关错东西并顺手多记一条假欠账。
-    // 两条关闭路径之一（另一条是重派同一 slug 的隐式关），这里**不新增工具**：
-    // brief 内约定式，零工具面成本。
+    // **触发只看布尔入参 `close: true`**（`parseCloseDirective(args)` 一眼都不看正文）：
+    // 旧实现从 `task` 参数与 brief 正文里用正则「认」`<slug> CLOSE`，那是拿自由文本猜控制
+    // 意图（brief 里引一行旧指令就能悄悄关账）。两条关闭路径之一（另一条是重派同一 slug
+    // 的隐式关），这里**不新增工具**。
     {
-      const closeSlug = parseCloseDirective(args?.task, args?.prompt)
-      if (closeSlug !== '') {
+      const closeRaw = parseCloseDirective(args)
+      if (args?.close === true && closeRaw === '') {
+        return failure(
+          'close-task-required',
+          '`close: true` needs `task: "<slug>"`: the task-ledger entry to close. `dispatched: false` - no worker was dispatched.',
+          { stop: false, nextAction: 'resend with close: true and task: "<slug>"' },
+        )
+      }
+      if (closeRaw !== '') {
+        const closeSlug = normalizeTaskSlug(closeRaw)
+        if (closeSlug === '') {
+          return failure(
+            'close-task-required',
+            `\`close: true\` needs a usable \`task\` slug (received ${JSON.stringify(args?.task ?? null)}, empty after normalization). ` +
+              '`dispatched: false` - no worker was dispatched.',
+            { stop: false, nextAction: 'resend with close: true and task: "<slug>"' },
+          )
+        }
         const closeCaller = callerSessionIdsOf(exec?.agent ?? null)[0] ?? ''
         if (closeCaller === '') {
           return failure('no-caller', NO_CALLER_MESSAGE, { stop: true })
@@ -3872,6 +3935,7 @@ export function apply(ctx, config) {
           // 没有这条记录 ≠ 关账失败：很可能它早就被重派接手或被关过了。
           return {
             ok: true,
+            control: true,
             message:
               `the task ledger has no unclosed entry \`${closeSlug}\` (it may have been re-dispatched or already closed).` +
               ' `dispatched: false` - no worker was dispatched.',
@@ -3880,12 +3944,23 @@ export function apply(ctx, config) {
         }
         return {
           ok: true,
+          control: true,
           message:
             `closed ${closeSlug} (closedBy=explicit).` +
             ` it no longer appears in the unclosed list. \`dispatched: false\` - no worker was dispatched.` +
             (removed.childId === '' ? '' : ` the original worker ${removed.childId} is unaffected: if it is still running you can follow up with \`blackpig_send_to_subagent\`.`),
           evidence: { broken: null, presetId: null, childSessionId: null, level: null },
         }
+      }
+      // 旧的 `<slug> CLOSE` 写法（没带 close: true）：不猜意图、不派活，直接说怎么改。
+      // 没有这条闸，`t-a CLOSE` 会归一成 `t-a-close` 派出去并多记一条假欠账。
+      if (looksLikeCloseTaskArg(args?.task)) {
+        return failure(
+          'close-requires-flag',
+          `task ${JSON.stringify(args.task)} looks like the old CLOSE shorthand, but CLOSE is only honoured as the ` +
+            'structured `close: true` parameter now (never inferred from text). `dispatched: false` - no worker was dispatched.',
+          { stop: false, nextAction: 'resend with close: true and task: "<slug>" (a plain slug, no "CLOSE" suffix)' },
+        )
       }
     }
 
@@ -4433,6 +4508,29 @@ export function apply(ctx, config) {
         if (reuseChoice.ok !== true) {
           return failure(reuseChoice.code, reuseChoice.message, { stop: false, presetId, degraded: [reuseChoice.code] })
         }
+        // ── 用户选定的子代理思考强度上限（硬顶）：复用也是一次调档，同样不许越 ──
+        // 位置：judgeEffortChoice 之后、`effortIsSame` / `selectModel` **之前** ——
+        // 越顶的请求必须在任何选档副作用（宿主 selectModel）之前被拒。
+        // 没选上限（`ceiling: null`）⇒ 判定回 `none`，行为与改前逐字一致。
+        const reuseCeilingState = await readCallerEffortCeiling(ctx, {
+          agent: parent,
+          sessionId: callerSessionId,
+          signal: exec?.signal,
+        })
+        const reuseCeiling = judgeEffortCeiling({
+          ceiling: reuseCeilingState.ceiling,
+          target: reuseTargetState.selection,
+          targetCatalog: reuseCatalog,
+          requested: reuseChoice.effort,
+        })
+        if (reuseCeiling.ok !== true) {
+          return failure(reuseCeiling.code, reuseCeiling.message, {
+            stop: false,
+            presetId,
+            nextAction: reuseCeiling.nextAction,
+            degraded: [reuseCeiling.code],
+          })
+        }
         const reuseEffortBefore = effectiveEffortOf(reuseTargetState.selection, reuseCatalog)
         if (!effortIsSame(reuseCatalog, reuseTargetState.selection.reasoningEffort, reuseChoice.effort)) {
           if (reuseTargetState.running || reuseTargetState.pending) {
@@ -4612,13 +4710,16 @@ export function apply(ctx, config) {
             }
           }
           // item3：reuse 也是真实派活 —— 写 missions 台账（checking-needs-worker 的判据）。
+          // 台账到上限时的淘汰明细（`evictedSlugs`）绝不静默丢：接住后写进回执。
+          let reuseEvictedLine = ''
           if (callerSessionId !== '') {
             try {
-              recordDispatch({
+              const reuseRecorded = recordDispatch({
                 callerSessionId, task: taskSlug, childId: resolved.id, brief: prompt, now: Date.now(),
                 roundId: roundIdOfChild(resolved.id), warn,
                 note: reuseCtxLine === '' ? undefined : 'cold resume',
               })
+              reuseEvictedLine = ledgerEvictedLine(reuseRecorded)
             } catch (error) {
               warn('recording reuse dispatch in task ledger failed; resume itself succeeded. Underlying error: ' +
                 (error instanceof Error ? error.message : String(error)))
@@ -4644,6 +4745,8 @@ export function apply(ctx, config) {
               reuseCtxLine +
               // 问题维度的回执：立刻告诉大脑这件事还没齐（同一次派活的直接摘要）。
               (reusePendingLine === '' ? '' : '\n' + reusePendingLine) +
+              // 台账到上限的淘汰明细（异常才出现；正常派活为空串）。
+              reuseEvictedLine +
               '\n' + reuseEffortLine,
             evidence: { broken: null, presetId, childSessionId: resolved.id, level: 'resumed' },
             ...(reusePathUnrelated ? { degraded: ['reuse-path-unrelated'] } : {}),
@@ -4789,6 +4892,30 @@ export function apply(ctx, config) {
     if (newDispatchChoice.ok !== true) {
       return failure(newDispatchChoice.code, newDispatchChoice.message, {
         stop: false, presetId, degraded: [newDispatchChoice.code],
+      })
+    }
+    // ── 用户选定的子代理思考强度上限（硬顶）：新派同样不许越 ────────────────────
+    // 位置：judgeEffortChoice 之后、`randomUUID()` / `bindDispatchSelection()` **之前** ——
+    // 越顶的请求必须在任何副作用（进程内绑定表、起子会话）之前被拒。
+    // 上限来自用户面板的选择（`overrides.json` 里根会话那条覆盖的 reasoningEffort）；
+    // 没选上限 ⇒ `judgeEffortCeiling` 回 `none`，行为与改前逐字一致。
+    const newDispatchCeilingState = await readCallerEffortCeiling(ctx, {
+      agent: parent,
+      sessionId: callerSessionId,
+      signal: exec?.signal,
+    })
+    const newDispatchCeiling = judgeEffortCeiling({
+      ceiling: newDispatchCeilingState.ceiling,
+      target: newDispatchEffective.selection,
+      targetCatalog: newDispatchCatalog,
+      requested: newDispatchChoice.effort,
+    })
+    if (newDispatchCeiling.ok !== true) {
+      return failure(newDispatchCeiling.code, newDispatchCeiling.message, {
+        stop: false,
+        presetId,
+        nextAction: newDispatchCeiling.nextAction,
+        degraded: [newDispatchCeiling.code],
       })
     }
     // 本次派活显式选了档位 ⇒ 用官方 start `agentOptions` 设完整选择（首个 preStep 前生效），
@@ -4937,14 +5064,17 @@ export function apply(ctx, config) {
       // 落账放在台账写入之后：台账可能抛错，而记账必须无论如何都执行到；
       // 两段各自 try，互不影响，也都不影响这次派发成功这件事。
       let unclosed = ''
+      // 台账到上限时被淘汰的 slug（已回报/已关闭先淘汰；还 open 的绝不静默丢弃）。
+      let ledgerEvicted = ''
       if (callerSessionId !== '') {
         try {
-          recordDispatch({
+          const recorded = recordDispatch({
             callerSessionId, task: taskSlug, childId: childSessionId, brief: prompt, now: Date.now(),
             roundId: roundIdOfChild(childSessionId), warn,
             // 2026-12-11：把「为什么必须新开」写进**现有**派活台账（missions）的 note 字段，不新建第二份。
             ...(freshReasonEcho === '' ? {} : { note: 'freshReason: ' + freshReasonEcho }),
           })
+          ledgerEvicted = ledgerEvictedLine(recorded)
         } catch (error) {
           warn(
             'recording the task ledger entry failed; the dispatch itself succeeded. ' +
@@ -4981,6 +5111,8 @@ export function apply(ctx, config) {
           (args?.detail === true && dirSearchHint !== null ? '\n' + dirSearchHint : '') +
           // 问题维度：`[PENDING]` 是待办，始终保留。
           (questionPendingLine === '' ? '' : '\n' + questionPendingLine) +
+          // 台账到上限的淘汰明细（异常才出现；正常派活为空串）。
+          ledgerEvicted +
           (args?.detail === true && unclosed !== '' ? '\n' + unclosed : '') +
           '\nreport_mode=' + reportMode + '; reasoning_effort=' +
           (newDispatchChoice.effort !== undefined
@@ -5224,9 +5356,18 @@ export function apply(ctx, config) {
             description:
               'the job\'s unique label: one label per job (do not rename after dispatching); a different job needs a different label.' +
               'lowercase letters/digits/dot/underscore/hyphen, at most 64 chars, e.g. `fix-parser`. One live worker per label per caller.' +
-              'close an unclosed entry: write `<slug> CLOSE` (e.g. `t-fix-parser CLOSE`) - this call dispatches nothing,' +
-              'and needs no `preset` / structured brief; or put one line `task: <slug> CLOSE` in the brief.' +
-              'Every dispatch is recorded in a task ledger: the receipt ends with `UNCLOSED:` lines (at most 3; zero output when nothing is owed) for jobs nobody has confirmed done - a worker settling is NOT completion, and entries never expire, so close one explicitly by dispatching the same label again or with `<slug> CLOSE`.',
+              // 2026-12-20 改：CLOSE 只认结构化 `close: true`（见 close 参数）。正文里写 `task: <slug> CLOSE`
+              // 不算控制调用，`task: "<slug> CLOSE"` 不带 close 也不派活、直接拒 `close-requires-flag`。
+              'To close an unclosed entry pass `close: true` with this same `task` slug (plus `close: true` - the call then dispatches nothing and needs no `preset` / structured brief). CLOSE is never inferred from brief text: a `task: <slug> CLOSE` line inside a brief is ordinary prose.' +
+              'Every dispatch is recorded in a task ledger: the receipt ends with `UNCLOSED:` lines (at most 3; zero output when nothing is owed) for jobs nobody has confirmed done - a worker settling is NOT completion, and entries never expire, so close one explicitly by dispatching the same label again or with `close: true`.',
+          },
+          close: {
+            type: 'boolean',
+            description:
+              'Control call: `close: true` with `task: "<slug>"` closes that task-ledger entry (closedBy=explicit) and ' +
+              'dispatches NOTHING - it starts no worker, needs no `preset`, no TASK/INPUT/OUT brief, no `match`/`matchFingerprint`, ' +
+              'no `question`, no `report_mode`, no `reasoning_effort`, and it never touches a running worker. ' +
+              'This boolean is the ONLY way to close a ledger entry: text in the brief never does. Omit it (or false) for every real dispatch.',
           },
           // 2026-12-01：删除 blackpig_subagent_preset 的 list 兼容参数；模式名册唯一入口是 blackpig_query({})。
           question: {
@@ -5237,7 +5378,7 @@ export function apply(ctx, config) {
               'ancestor question that already has workers, and if none exists the dispatch still succeeds without being ' +
               'registered. The dispatch is registered against that entry, the receipt ends with `[PENDING] <id>: N running`. ' +
               'An id not in the caller\'s list is refused with `question-unknown`. ' +
-              'A `task: <slug> CLOSE` call dispatches nothing and does not need it.',
+              'A `close: true` control call dispatches nothing and does not need it.',
           },
           deadlineMs: {
             type: 'number',
@@ -5275,7 +5416,7 @@ export function apply(ctx, config) {
               '`delta` (only new findings, corrections and risks since its previous report). ' +
               'The matching English report instruction is appended to your brief automatically; it always keeps ' +
               'RESULT / EVIDENCE / FILES plus required evidence and risks. Omitted/invalid is refused with ' +
-              '`report-mode-required` / `report-mode-invalid` and dispatches nothing. Not needed for a `task: <slug> CLOSE` control call.',
+              '`report-mode-required` / `report-mode-invalid` and dispatches nothing. Not needed for a `close: true` control call.',
           },
           reasoning_effort: {
             type: 'string',
@@ -5285,9 +5426,14 @@ export function apply(ctx, config) {
               'REQUIRED when that model exposes several efforts: no automatic default, no silent downgrade; ' +
               'the error lists the allowed ids. Omit for a single-effort model (it is the only effort) or a ' +
               'no-effort model. A real id on a model with no efforts is refused. For a newly started worker the ' +
-              'selection goes through the start options and wins over the root dropdown selection; for a reused ' +
+              'selection goes through the start options and wins over the root dropdown effort; for a reused ' +
               'worker the host selectModel is called first, only when the worker is idle and has no pending input. ' +
-              'A busy or queued worker is never re-tuned (`busy-cannot-switch-effort`). Not needed for a `task: <slug> CLOSE` control call.',
+              'A busy or queued worker is never re-tuned (`busy-cannot-switch-effort`). ' +
+              'HARD CAP: the user may set a child reasoning strength in the subagent panel (shown as `ceiling=` in the ' +
+              'query / match line). Never pass an effort above it - that is refused with `effort-ceiling-exceeded` ' +
+              '(the error lists the allowed ids); an effort that cannot be ordered against the cap (a different model, ' +
+              'or a tier list that does not contain both ids) is refused with `effort-ceiling-unverifiable` - omit it to ' +
+              'keep the current effort. With no cap selected nothing changes. Not needed for a `close: true` control call.',
           },
           // 工具优先派活：首次派活也必须先 blackpig_query({match}) 拿 grant。
           match: {

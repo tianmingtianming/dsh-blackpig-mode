@@ -23,7 +23,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readMissions, missionMetricsLines, settledChildRecords } from './blackpig-missions.mjs'
+import { MISSIONS_ITEMS_MAX, readMissions, missionMetricsLines, settledChildRecords } from './blackpig-missions.mjs'
 // 待齐提醒的写入口（与 watchdog 同一个纯函数 / 同一份 globalThis 状态）：
 // `answered` / `dropped` 之后必须立刻重算，否则「0 running, 1 timeout」会留在快照里。
 import { setPendingReminder } from './blackpig-ctx-reminder.mjs'
@@ -63,6 +63,18 @@ export const QUESTION_WORKER_EMPTY_REPORT = 'empty-report'
 export const QUESTION_WORKER_TIMEOUT = 'timeout'
 /** 报告读取本身失败（R1）：既不是 worker 失败，也不是空报告；不得冒充二者。 */
 export const QUESTION_WORKER_READ_ERROR = 'read-error'
+
+/**
+ * 问题 worker 超时扫描的默认间隔（30 秒）与环境变量名。
+ *
+ * **权威出处在这里**（`blackpig-watchdog.mjs` 按原名 re-export，外部排障脚本 / 文档
+ * 仍按这两个名字读）。定时器归 task-list 所有，因为扫的是 task-list 自己的状态：
+ * 看门狗没装上、它的 `apply()` 中途失败、`ctx.effect` 清理没注册，都不能让「过期 worker
+ * 只降级」这件事消失（此前只有看门狗一个 timer，它不在就没任何扫描）。
+ * 环境变量优先于 config（与看门狗 `resolveMs` 同一口径：验证时要调短、不改包）。
+ */
+export const DEFAULT_QUESTION_SWEEP_MS = 30000
+export const QUESTION_SWEEP_ENV = 'DSH_BLACKPIG_QUESTION_SWEEP_MS'
 
 /** 提醒行前缀（英文；机器可读，逐字不改）。 */
 export const PENDING_MARKER = '[PENDING]'
@@ -378,6 +390,96 @@ function evictTaskSessions(keepSessionId) {
 }
 
 /**
+ * 重启后的**最小**清单恢复：只从本会话已有的派活台账（`~/.dsh/blackpig-missions/`，
+ * 磁盘上那份、不新建任何文件）重建「还在飞的 worker」这一条联系，别的什么都不持久化。
+ *
+ * 为什么不是把整张清单落盘：清单是本回合的产物（模块头：不进磁盘、不跨进程；闸门
+ * `taskListUpdatedThisTurn` 也按「本回合整理过没有」判）。`answered`/`dropped`、
+ * `basis`/`reason`、`note`、`request`、`firstSeenTurn` 这些字段没有耐久来源，重建不出来，
+ * 也不该猜。唯一会静默丢掉的危险事实是「这个问题名下还有一个没回来的 worker」——
+ * 它决定 `answered` 硬闸（未齐不许标完成），而那份事实在台账里有。
+ *
+ * 恢复判据（全部满足才建条，宁可不恢复也不复活死账）：
+ *   · 本会话**还没有**内存桶（已有桶绝不覆盖：恢复只发生一次，之后完全按内存态走）；
+ *   · 台账可读（`readable === true`；读不到 / 不存在 ⇒ 什么都不做，保持 `no-list`）；
+ *   · 台账条目有非空 `childId` 与正 `dispatchedAt`，且**没有 `reportAt`**（报告已到的不必恢复）；
+ *   · `dispatchedAt + 默认截止` 还没到（已过期的不复活成 `running`：那就是超时降级，不是恢复）。
+ *
+ * 重建出的条目：`{ id: <task slug>, text: <brief 摘录或 slug>, status: 'checking', task,
+ * updatedAt: dispatchedAt, workers: [{ childSessionId, status: 'running', startedAt, deadlineAt }] }`。
+ * **刻意不带 `roundId`**：旧宿主的 runId 属于上一次驻留，重启后宿主会发新的 runId；带上旧
+ * 轮次会让带 `roundId` 的 `settleQuestionWorker` 把这条真人报告当成旧轮迟到而拒掉。
+ * 条目状态取 `checking`（派活成功时本来就是自动 checking；台账记不了后来的人工状态）。
+ *
+ * 有界：只处理这一个会话的一份台账文件，最多保留最新的 {@link TASK_LIST_MAX_ITEMS} 条。
+ * 只读、不写盘、不改回合号（`turn: 0` ⇒ 闸门仍要求本回合自己调一次清单工具）。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @param [options] - `{ now?, warn? }`。
+ * @returns 新建的桶；没有可恢复项（或已有桶 / 台账不可读）时返回 `undefined`。
+ */
+export function recoverTaskListFromLedger(sessionId, options = {}) {
+  if (typeof sessionId !== 'string' || sessionId === '') return undefined
+  if (taskListOf(sessionId) !== undefined) return undefined
+  const now = typeof options?.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  let ledger
+  try {
+    ledger = readMissions(sessionId)
+  } catch {
+    return undefined
+  }
+  if (ledger?.readable !== true || !Array.isArray(ledger.items)) return undefined
+  const rows = []
+  for (const row of ledger.items) {
+    if (row === null || typeof row !== 'object') continue
+    const slug = typeof row.task === 'string' ? row.task.trim() : ''
+    const childId = typeof row.childId === 'string' ? row.childId.trim() : ''
+    if (slug === '' || childId === '') continue
+    if (Number.isFinite(row.reportAt) && row.reportAt > 0) continue
+    const dispatchedAt = Number.isFinite(row.dispatchedAt) && row.dispatchedAt > 0 ? row.dispatchedAt : 0
+    if (dispatchedAt <= 0) continue
+    const deadlineAt = dispatchedAt + QUESTION_WORKER_DEFAULT_DEADLINE_MS
+    if (now > deadlineAt) continue
+    rows.push({ slug, childId, dispatchedAt, deadlineAt, brief: typeof row.brief === 'string' ? row.brief.trim() : '' })
+  }
+  if (rows.length === 0) return undefined
+  const kept = rows.length > TASK_LIST_MAX_ITEMS ? rows.slice(rows.length - TASK_LIST_MAX_ITEMS) : rows
+  const seenSlugs = new Set()
+  const items = []
+  for (const row of kept) {
+    if (seenSlugs.has(row.slug)) continue
+    seenSlugs.add(row.slug)
+    items.push({
+      id: row.slug,
+      text: row.brief === '' ? row.slug : row.brief,
+      status: 'checking',
+      task: row.slug,
+      updatedAt: row.dispatchedAt,
+      workers: [{ childSessionId: row.childId, status: QUESTION_WORKER_RUNNING, startedAt: row.dispatchedAt, deadlineAt: row.deadlineAt }],
+    })
+  }
+  const bucket = { items, turn: 0 }
+  try {
+    taskListState().sessions.set(sessionId, bucket)
+    evictTaskSessions(sessionId)
+  } catch {
+    return undefined
+  }
+  armQuestionTimeoutSweep()
+  if (typeof options?.warn === 'function') {
+    try {
+      options.warn(
+        `recovered ${items.length} in-flight item(s) from the dispatch ledger after a restart: ` +
+          items.map((item) => String(item.id)).join(', '),
+      )
+    } catch {
+      // 日志失败不影响恢复本身。
+    }
+  }
+  return bucket
+}
+
+/**
  * 记一个会话「见过的最大回合号」。
  *
  * 唯一入口是 `session/event` 的 `turn/start`（也在两个工具写入时顺手记一次）：
@@ -628,6 +730,8 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
   }
   item.updatedAt = now
   const running = workers.filter((worker) => worker?.status === QUESTION_WORKER_RUNNING).length
+  // 新 worker 有新 deadline ⇒ 没有定时器就建一个（不依赖看门狗是否装上）。
+  armQuestionTimeoutSweep()
   return {
     ok: true,
     questionId: String(item.id),
@@ -691,6 +795,8 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
     }
   }
   if (matched === 0) return { ok: true, matched: 0, questionIds: [], text: '' }
+  // accepted 续跑刷新了 deadline ⇒ 同样顺手 ensure 定时器。
+  armQuestionTimeoutSweep()
   let text = ''
   try {
     text = pendingReminderText(sessionId, now)
@@ -961,7 +1067,9 @@ export function questionWorkerLine(item, now) {
     const durations = settled
       .filter((worker) => worker.status === QUESTION_WORKER_TIMEOUT)
       .map((worker) => formatTimeoutElapsed((worker.settledAt ?? at) - worker.startedAt))
-    parts.push(`${timeouts} timeout (${durations.join(', ')})`)
+    // 2026-12-21：timeout 只是清单侧的降级标记，**不是**「worker 已停下」——
+    // 旧文案只写 `1 timeout (12m)`（配合 `0 running`）会被读成「工人没了、可以按失败作答」。
+    parts.push(`${timeouts} timeout (${durations.join(', ')}) (the deadline passed; the worker is not stopped and may still be running)`)
   }
   return `${PENDING_MARKER} ${String(item.id)}: ${parts.join(', ')}`
 }
@@ -1061,35 +1169,250 @@ export function pendingReminderText(sessionId, now, turn) {
  * （{@link QUESTION_WORKERS_PENDING}）不会再被它拦住；协调者可以带着
  * 「1 timeout (12m)」的回答继续走。扫描本身只改内存状态，推送提醒由调用方做。
  *
+ * 失败与重入：整轮扫描有**重入闸**（同一时刻只跑一轮，重入直接返回 `[]`）；每个会话桶、
+ * 每个条目各自兜错（一条坏记录 / 一个坏桶不能挡住后面那些还等着的 worker）。判定逻辑
+ * 与改前逐字一致，只是外面多了一层隔离。
+ *
  * @param now - 当前时刻（ms）。
  * @returns 命中数组 `{ sessionId, questionId, childSessionId, elapsedMs }`。
  */
 export function sweepQuestionTimeouts(now) {
   const at = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
+  const slot = questionSweepState()
+  if (slot.sweeping === true) return []
+  slot.sweeping = true
   const hits = []
-  for (const [sessionId, bucket] of taskListState().sessions) {
-    if (bucket === null || typeof bucket !== 'object' || !Array.isArray(bucket.items)) continue
-    for (const item of bucket.items) {
-      const workers = ensureWorkersOf(item, at)
-      let changed = false
-      for (const worker of workers) {
-        if (worker?.status !== QUESTION_WORKER_RUNNING) continue
-        if (typeof worker.deadlineAt !== 'number' || !Number.isFinite(worker.deadlineAt)) continue
-        if (at <= worker.deadlineAt) continue
-        worker.status = QUESTION_WORKER_TIMEOUT
-        worker.settledAt = at
-        changed = true
-        hits.push({
-          sessionId,
-          questionId: String(item.id),
-          childSessionId: String(worker.childSessionId ?? ''),
-          elapsedMs: Math.max(0, at - (Number.isFinite(worker.startedAt) ? worker.startedAt : at)),
-        })
+  try {
+    for (const [sessionId, bucket] of taskListState().sessions) {
+      try {
+        if (bucket === null || typeof bucket !== 'object' || !Array.isArray(bucket.items)) continue
+        for (const item of bucket.items) {
+          try {
+            if (item === null || typeof item !== 'object') continue
+            const workers = ensureWorkersOf(item, at)
+            let changed = false
+            for (const worker of workers) {
+              if (worker?.status !== QUESTION_WORKER_RUNNING) continue
+              if (typeof worker.deadlineAt !== 'number' || !Number.isFinite(worker.deadlineAt)) continue
+              if (at <= worker.deadlineAt) continue
+              worker.status = QUESTION_WORKER_TIMEOUT
+              worker.settledAt = at
+              changed = true
+              hits.push({
+                sessionId,
+                questionId: String(item.id),
+                childSessionId: String(worker.childSessionId ?? ''),
+                elapsedMs: Math.max(0, at - (Number.isFinite(worker.startedAt) ? worker.startedAt : at)),
+              })
+            }
+            if (changed) item.updatedAt = at
+          } catch {
+            // 一条坏条目不能挡住同一桶里剩下的 worker。
+          }
+        }
+      } catch {
+        // 一个坏桶不能挡住后面的会话。
       }
-      if (changed) item.updatedAt = at
     }
+  } finally {
+    slot.sweeping = false
   }
   return hits
+}
+
+// ── 问题 worker 超时扫描的定时器：**唯一所有者是 task-list** ─────────────────
+//
+// 以前这个 timer 只建在 `blackpig-watchdog.mjs` 的 `apply()` 里，三条失效路径都会让
+// 「超时只降级」静默消失：看门狗那一行没装 / `setInterval` 抛错 / `ctx.effect` 清理没
+// 注册上（HMR 重载会叠出第二个 timer，旧 timer 却还活着）。扫的是 task-list 自己的
+// 状态，所以 timer 也归 task-list：存在**进程内单槽**里（`Symbol.for`，与清单状态同进程
+// 共享、HMR 重装不丢）；谁先 `ensure` 谁建，之后所有调用都只是「交间隔 / 交日志器」。
+// 看门狗装配成功与否都不影响：worker 登记、闸门、恢复路径都会各自 `ensure` 一次，
+// 闸门还会**同步**扫一遍（不依赖任何 timer）。
+//
+// 槽的形状固定 `{ timer, intervalMs, owner, warn, sweeping }`，坏形状直接重建。
+
+/** 定时器单槽的进程内键（与清单状态分开存：`taskListState()` 的形状保持 `{ sessions }` 不变）。 */
+const QUESTION_SWEEP_KEY = Symbol.for('dsh-blackpig-mode:question-timeout-sweep:v1')
+
+/** 取（或建）定时器单槽。 */
+function questionSweepState() {
+  const bag = globalThis
+  let slot = bag[QUESTION_SWEEP_KEY]
+  if (slot === undefined || slot === null || typeof slot !== 'object') {
+    slot = { timer: undefined, intervalMs: 0, owner: '', warn: undefined, sweeping: false }
+    bag[QUESTION_SWEEP_KEY] = slot
+  }
+  if (slot.sweeping !== true) slot.sweeping = false
+  return slot
+}
+
+/** 没有注入日志器时的兜底（只写 console，绝不抛）。 */
+function defaultQuestionSweepWarn(message) {
+  try {
+    console.warn(`blackpig-task-list: ${message}`)
+  } catch {
+    // 日志通道不可用不能反过来炸掉会话。
+  }
+}
+
+/**
+ * 解析扫描间隔：**环境变量 > 传入的 config 值 > 默认 30 s**（与看门狗 `resolveMs` 同口径）。
+ *
+ * 解析失败 / `0` / 负数一律回落（不允许「0 间隔」这种手滑变成忙等）。
+ *
+ * @param configured - 已解析的 config 值（可选）。
+ * @returns 毫秒。
+ */
+export function resolveQuestionSweepIntervalMs(configured) {
+  try {
+    const raw = process.env?.[QUESTION_SWEEP_ENV]
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      const parsed = Number(raw)
+      if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed)
+    }
+  } catch {
+    // 环境变量读不到就退配置 / 默认。
+  }
+  if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) return Math.floor(configured)
+  return DEFAULT_QUESTION_SWEEP_MS
+}
+
+/**
+ * 待齐提醒重算（超时扫描 / 看门狗结算两条路径共用）。
+ *
+ * 失败安全：提醒只是辅助信息，任何异常只 warn。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @param at - 时刻（ms）。
+ * @param [warn] - 日志器（默认 console）。
+ */
+export function refreshPendingReminder(sessionId, at, warn = defaultQuestionSweepWarn) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  try {
+    const text = pendingReminderText(sessionId, at)
+    const result = setPendingReminder(sessionId, text, at)
+    if (result?.changed === true && typeof warn === 'function') {
+      warn(text === ''
+        ? `question pending reminder cleared for ${sessionId}`
+        : `question pending reminder updated for ${sessionId}: ${text}`)
+    }
+  } catch (error) {
+    if (typeof warn === 'function') {
+      try {
+        warn(`updating the question pending reminder failed: ${error instanceof Error ? error.message : String(error)}`)
+      } catch {
+        // 连 warn 都炸：提醒是旁路，放弃。
+      }
+    }
+  }
+}
+
+/**
+ * 一轮定时扫描：扫 + 重算命中会话的待齐提醒 + 逐条 warn。
+ *
+ * 文案刻意写明「worker 没有被停」：`timeout` 只是清单侧的降级标记，宿主上的 worker
+ * 可能还在跑；把它说成「已停下 / 已结束」会让协调者拿超时当「确认失败」去作答。
+ */
+function runQuestionTimeoutSweep() {
+  const slot = questionSweepState()
+  const warn = typeof slot.warn === 'function' ? slot.warn : defaultQuestionSweepWarn
+  try {
+    const at = Date.now()
+    const hits = sweepQuestionTimeouts(at)
+    if (hits.length === 0) return hits
+    const sessions = new Set(hits.map((hit) => hit.sessionId))
+    for (const sessionId of sessions) refreshPendingReminder(sessionId, at, warn)
+    for (const hit of hits) {
+      warn(
+        `question worker timeout: ${hit.questionId} child=${String(hit.childSessionId).slice(0, 8)} `
+          + `after ${Math.round(hit.elapsedMs / 1000)}s — marked timeout in the task list (does not block answering; `
+          + 'the worker was NOT stopped and may still be running)',
+      )
+    }
+    return hits
+  } catch (error) {
+    try {
+      warn(`the question timeout sweep threw and was contained: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      // 旁路维护，放弃。
+    }
+    return []
+  }
+}
+
+/**
+ * 确保「问题 worker 超时扫描」定时器存在（幂等；**同进程只有一个**）。
+ *
+ * 规则：
+ *   · 槽里已经有 timer，且新间隔**不更短** ⇒ 沿用（谁先建谁拥有；只更新日志器）；
+ *   · 新间隔更短（例如验证时把看门狗的 `questionSweepMs` 调小）⇒ 清掉重建，owner 换成调用方；
+ *   · `setInterval` 抛错 / 返回怪东西 ⇒ 只 warn 并返回 `false`（不抛）：worker 登记与
+ *     `answered` 闸门各自还会 `ensure` 一次，闸门还会同步 `sweepQuestionTimeouts`。
+ *
+ * @param [intervalMs] - 期望间隔（ms；缺省按 {@link resolveQuestionSweepIntervalMs} 解析）。
+ * @param [options] - `{ warn?, owner? }`：`warn` 覆盖槽里的日志器；`owner` 记录归属。
+ * @returns 定时器是否可用。
+ */
+export function ensureQuestionTimeoutSweep(intervalMs, options = {}) {
+  const slot = questionSweepState()
+  if (typeof options?.warn === 'function') slot.warn = options.warn
+  const warn = typeof slot.warn === 'function' ? slot.warn : defaultQuestionSweepWarn
+  const want = resolveQuestionSweepIntervalMs(intervalMs)
+  const owner = typeof options?.owner === 'string' && options.owner !== '' ? options.owner : 'task-list'
+  try {
+    if (slot.timer !== undefined) {
+      if (!(want < slot.intervalMs)) return true
+      try { clearInterval(slot.timer) } catch { /* 旧 timer 停不掉就让它自然过期 */ }
+      slot.timer = undefined
+      slot.intervalMs = 0
+      slot.owner = ''
+    }
+    const timer = setInterval(() => { runQuestionTimeoutSweep() }, want)
+    try { timer?.unref?.() } catch { /* unref 失败只影响进程退出，不影响扫描 */ }
+    if (timer === undefined || timer === null) throw new Error('setInterval returned no handle')
+    slot.timer = timer
+    slot.intervalMs = want
+    slot.owner = owner
+    return true
+  } catch (error) {
+    slot.timer = undefined
+    slot.intervalMs = 0
+    slot.owner = ''
+    try {
+      warn(`starting the question timeout sweep timer failed: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      // 日志失败不再抛。
+    }
+    return false
+  }
+}
+
+/**
+ * 回收扫描定时器。**只回收自己建的那一个**：`owner` 对不上就是 no-op（看门狗卸载时
+ * 不能把 task-list 建的 timer 清掉）。`owner` 缺省 = 无条件回收（测试 / 人工排障）。
+ *
+ * @param [owner] - 归属名（`'task-list'` / `'watchdog'`）。
+ * @returns 是否真的清了。
+ */
+export function stopQuestionTimeoutSweep(owner) {
+  const slot = questionSweepState()
+  if (slot.timer === undefined) return false
+  if (typeof owner === 'string' && owner !== '' && slot.owner !== owner) return false
+  try { clearInterval(slot.timer) } catch { /* 停不掉不该让 dispose 抛错 */ }
+  slot.timer = undefined
+  slot.intervalMs = 0
+  slot.owner = ''
+  return true
+}
+
+/** 建 worker 的地方顺手 `ensure` 一次：看门狗没装 / 装配失败也照样有周期扫描。 */
+function armQuestionTimeoutSweep() {
+  try {
+    ensureQuestionTimeoutSweep()
+  } catch {
+    // 定时器只是提前扫；闸门处还会同步扫一遍。
+  }
 }
 
 /**
@@ -1508,6 +1831,32 @@ function warnOnceFactory(ctx) {
   }
 }
 
+/**
+ * 不按文案去重的日志器（给超时扫描 / 恢复这类「每次都是不同事实」的行用）。
+ *
+ * 优先 `ctx.logger.warn`，拿不到才退 `console.warn` —— 两个都写会在日志里出现双份。
+ *
+ * @param ctx - 插件上下文。
+ * @returns `(message: string) => void`。
+ */
+function listWarn(ctx) {
+  return (message) => {
+    const line = `blackpig-task-list: ${message}`
+    let logged = false
+    try {
+      if (typeof ctx?.logger?.warn === 'function') {
+        ctx.logger.warn(line)
+        logged = true
+      }
+    } catch {
+      logged = false
+    }
+    if (!logged) {
+      try { console.warn(line) } catch { /* 日志通道不可用不能反过来炸掉会话。 */ }
+    }
+  }
+}
+
 /** 工具描述 —— 两份都要写清「什么时候用哪一个」，闸门文案只给一句 fallback。 */
 const NEW_TOOL_DESCRIPTION =
   'Open or extend this turn\'s task list: one entry per dispatched task (only when you decide to dispatch a worker — ' +
@@ -1579,7 +1928,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           const validated = validateNewItems(args?.items)
           if (!validated.ok) return refuse(validated.reason, validated.message)
           const originRequest = latestHumanRequestOf(exec)
-          return applyNewItems(sessionIdOfAgent(exec?.agent), validated.items, currentTurnOf(exec), { detail: args?.detail === true, request: originRequest })
+          return applyNewItems(sessionIdOfAgent(exec?.agent), validated.items, currentTurnOf(exec), { detail: args?.detail === true, request: originRequest, warn })
         } catch (error) {
           return refuse('tool-failed', `${NEW_TASK_LIST_TOOL} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -1638,7 +1987,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
         try {
           const validated = validateUpdates(args?.updates)
           if (!validated.ok) return refuse(validated.reason, validated.message)
-          return applyUpdates(sessionIdOfAgent(exec?.agent), validated.updates, currentTurnOf(exec), { detail: args?.detail === true })
+          return applyUpdates(sessionIdOfAgent(exec?.agent), validated.updates, currentTurnOf(exec), { detail: args?.detail === true, warn })
         } catch (error) {
           return refuse('tool-failed', `${PROGRESS_UPDATE_TOOL} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -1661,7 +2010,17 @@ export function applyNewItems(sessionId, items, turn, options = {}) {
   if (typeof sessionId !== 'string' || sessionId === '') {
     return refuse('no-session', 'This tool needs a calling Agent (exec.agent was undefined), so no list can be stored.')
   }
-  const existing = taskListOf(sessionId)?.items ?? []
+  // 重启后的最小恢复：本会话还没有内存桶时，先从磁盘台账把「还在飞的 worker」接回来。
+  // 已有桶一律不动（恢复只发生一次）；没有可恢复项时不建桶，行为与改前完全一致。
+  let bucketBefore = taskListOf(sessionId)
+  if (bucketBefore === undefined) {
+    try {
+      bucketBefore = recoverTaskListFromLedger(sessionId, { warn: options?.warn })
+    } catch {
+      bucketBefore = undefined
+    }
+  }
+  const existing = bucketBefore?.items ?? []
   const merged = mergeItems(existing, items, options)
   const bucket = ensureBucket(sessionId, turn)
   bucket.items = merged.items
@@ -1922,6 +2281,20 @@ export function apply(ctx) {
   const warn = warnOnceFactory(ctx)
   registerTaskListTools(ctx, warn)
   installStaleOpenScan(ctx, warn)
+  // ── 问题 worker 超时扫描定时器：task-list 是唯一所有者 ──
+  // 放在这里是为了「进程一起来就有周期扫描」，而**不**依赖看门狗那一行是否装上 /
+  // 是否 apply 成功 / `ctx.effect` 是否注册成功。`ensure` 幂等（全局单槽），所以
+  // 看门狗、worker 登记、恢复路径再调用都不会叠出第二个 timer。
+  try {
+    ensureQuestionTimeoutSweep(undefined, { warn: listWarn(ctx), owner: 'task-list' })
+  } catch (error) {
+    warn(`starting the question timeout sweep timer failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  try {
+    ctx.effect(() => () => { stopQuestionTimeoutSweep('task-list') }, 'blackpig-task-list timeout sweep')
+  } catch {
+    // effect 不可用不清理：timer 已 unref，进程退出即消失；HMR 重装也不会叠第二个（单槽）。
+  }
   // 轮次身份：宿主每次激活（新建 / 冷恢复）都发一对 start/end，带唯一 runId；
   // 只记内存供 roster/watchdog 匹配「这次报告属于哪一轮」。
   try {
@@ -1951,7 +2324,16 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
   if (typeof sessionId !== 'string' || sessionId === '') {
     return refuse('no-session', 'This tool needs a calling Agent (exec.agent was undefined), so no list can be stored.')
   }
-  const existing = taskListOf(sessionId)
+  // 重启后的最小恢复（与 applyNewItems 同一个函数、同一套判据）：没有桶才恢复，
+  // 没有可恢复项就照旧拒 `no-list`。
+  let existing = taskListOf(sessionId)
+  if (existing === undefined) {
+    try {
+      existing = recoverTaskListFromLedger(sessionId, { warn: options?.warn })
+    } catch {
+      existing = undefined
+    }
+  }
   if (existing === undefined || existing.items.length === 0) {
     return refuse(
       'no-list',
@@ -1997,6 +2379,9 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
   // 文案必须逐个列出「还差谁 + 各自已跑多久」，否则协调者只能看到一句「卡住」。
   {
     const now = Date.now()
+    // 闸门处**同步**扫一遍：定时器从未建起来 / 被清掉 / 刚重启时，过期 worker 也必须按
+    // 「只降级」的既定语义处理（否则一条早就过 deadline 的 worker 会永久堵住 answered）。
+    try { sweepQuestionTimeouts(now) } catch { /* sweep 自己已逐桶兜错 */ }
     const blocked = []
     for (const entry of updates) {
       if (entry?.status !== 'answered') continue
@@ -2049,6 +2434,25 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
     )
     const missing = workerIds.filter((id) => !ledgerItems.has(id))
     if (missing.length > 0) {
+      // 失败闭合不变（仍然拒 checking-needs-worker）；只把「这条其实在本会话清单里登记过、
+      // 台账里却查不到」的情况显式记一行：台账到 50 条上限的淘汰、或显式 CLOSE，都会走到
+      // 这里，否则现场看起来只是「假 child」，看不出是台账丢账了。
+      if (typeof options?.warn === 'function') {
+        const knownToTaskList = new Set()
+        for (const item of existing.items) {
+          for (const worker of Array.isArray(item?.workers) ? item.workers : []) {
+            if (typeof worker?.childSessionId === 'string' && worker.childSessionId !== '') knownToTaskList.add(worker.childSessionId)
+          }
+        }
+        const lost = missing.filter((id) => knownToTaskList.has(id))
+        if (lost.length > 0) {
+          options.warn(
+            `the dispatch ledger no longer lists child(ren) ${lost.map((id) => String(id).slice(0, 8)).join(', ')} that this session's ` +
+              `task list has registered workers for (evicted at the ${MISSIONS_ITEMS_MAX}-entry ledger cap, or CLOSEd); ` +
+              'checking stays refused fail-closed (checking-needs-worker)',
+          )
+        }
+      }
       return refuse(
         'checking-needs-worker',
         `childSessionId ${missing.join(', ')} is not in this conversation's dispatch ledger, i.e. no real worker (checking-needs-worker).`,
@@ -2079,6 +2483,7 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
           ...roundIdOfChild(childSessionId) === undefined ? {} : { roundId: roundIdOfChild(childSessionId) },
         }
         workers.push(worker)
+        armQuestionTimeoutSweep()
       }
       // 手动重复 checking 只保证「条目在册」：已存在的 worker 一律不改状态、
       // 不刷新 startedAt/deadlineAt、不删 settledAt。只有真实派活/真正 accepted

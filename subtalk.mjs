@@ -118,12 +118,16 @@ import {
 } from './blackpig-roster.mjs'
 // 问题维度：accepted 投递 = 同一个 child 的新一轮开工，要把已结算的 worker 重新登记为 running。
 import { reactivateQuestionWorkersForChild, roundIdOfChild, sessionIdOfAgent } from './blackpig-task-list.mjs'
-import { closeMission, parseCloseDirective, reactivateMissionRounds } from './blackpig-missions.mjs'
+import { closeMission, parseCloseDirective, looksLikeCloseTaskArg, reactivateMissionRounds } from './blackpig-missions.mjs'
+// 用户选定的「子代理思考强度上限」：读在 profile 层（blackpig-subagent-model.mjs 的
+// readCallerEffortCeiling，纯函数），判据在纯叶子 blackpig-effort-ceiling.mjs。
+// 方向与 roster 一致：preset 层 import profile 层的 pure function，绝不反过来。
+import { judgeEffortCeiling } from './blackpig-effort-ceiling.mjs'
+import { readCallerEffortCeiling } from './blackpig-subagent-model.mjs'
 import {
   briefTaskSlug,
   childHasDifferentTask,
   explicitTaskSlug,
-  hasCloseDirective,
   isTaskBoundToChild,
   normalizeTaskSlug,
   occupancyDecision,
@@ -664,7 +668,15 @@ export function apply(ctx, config) {
           },
           task: {
             type: 'string',
-            description: 'Durable task id for this send. Required for new work; for follow-up/correction it must match the task already bound to the target worker. A slug CLOSE is a control call and sends nothing.',
+            description: 'Durable task id for this send. Required for new work; for follow-up/correction it must match the task already bound to the target worker. `close: true` with this slug is a control call and sends nothing.',
+          },
+          close: {
+            type: 'boolean',
+            description:
+              'Control call: `close: true` with `task: "<slug>"` closes that task-ledger entry (closedBy=explicit) and ' +
+              'sends NOTHING - no message, no interrupt, no model/effort change. It needs no `report_mode`, no `reasoning_effort`, ' +
+              'no structured brief and no target resolution. This boolean is the ONLY way to close from this tool: a ' +
+              '`task: <slug> CLOSE` line inside `message` is ordinary prose and closes nothing. Omit it (or false) for a real send.',
           },
           interrupt: {
             type: 'boolean',
@@ -686,7 +698,7 @@ export function apply(ctx, config) {
               '`full` (as long as the task needs; never create extra files for the report), `delta` (only new findings, ' +
               'corrections and risks since its previous report). The matching English report instruction is appended to your ' +
               'message automatically; it always keeps RESULT / EVIDENCE / FILES plus required evidence and risks. Optional only ' +
-              'for a pure supplement/steer to a BUSY worker on its already-bound task, or a task CLOSE control call.',
+              'for a pure supplement/steer to a BUSY worker on its already-bound task, or a `close: true` control call.',
           },
           reasoning_effort: {
             type: 'string',
@@ -697,7 +709,12 @@ export function apply(ctx, config) {
               'The effort is changed with the host selectModel (ancestor authority = you, never user) only when the worker is ' +
               'idle with no pending input; a busy or queued worker is never re-tuned (`busy-cannot-switch-effort`). If the ' +
               'effort is applied but the message fails, the receipt says `effort-applied-send-failed` - do not blind-resend. ' +
-              'Optional only for a pure supplement/steer to a BUSY same-task worker or a task CLOSE control call.',
+              'HARD CAP: the user may set a child reasoning strength in the subagent panel (shown as `ceiling=` in the ' +
+              'candidate / query line). Never pass an effort above it - refused with `effort-ceiling-exceeded` (the error ' +
+              'lists the allowed ids); an effort that cannot be ordered against the cap (a different model, or a tier list ' +
+              'missing either id) is refused with `effort-ceiling-unverifiable` - omit it to keep the current effort. With no ' +
+              'cap selected nothing changes. ' +
+              'Optional only for a pure supplement/steer to a BUSY same-task worker or a `close: true` control call.',
           },
         },
         required: ['agent_id', 'message'],
@@ -710,7 +727,7 @@ export function apply(ctx, config) {
             ok: { type: 'boolean' },
             messageId: { type: 'string' },
             refused: { type: 'boolean' },
-            // bp-schedule：`task: <slug> CLOSE` 控制调用（零发信）时给的显式标记，
+            // bp-schedule：结构化 `close: true` 控制调用（零发信）时给的显式标记，
             // render 据此印「control call (no message sent)」，不冒充进收件箱。
             control: { type: 'boolean' },
             reason: { type: 'string' },
@@ -780,20 +797,41 @@ export function apply(ctx, config) {
         if (sender === undefined || sender === null) {
           throw new Error('blackpig_send_to_subagent requires a calling agent (exec.agent was undefined)')
         }
-        const sub = subagentsOf(ctx)
-
-        if (sub === undefined || typeof sub.sendMessage !== 'function') {
-          throw new Error('blackpig_send_to_subagent requires the subagents service, which is not available in this composition')
+        // ── bp-schedule 修（控制契约）：`close: true` 是**结构化**控制调用，不是消息 ──
+        // 2026-12-20 改：触发**只有**布尔入参 `close: true`（`parseCloseDirective(args)`
+        // 一眼都不看 message / task 正文）—— 旧实现从正文里用正则「认」`task: <slug> CLOSE`，
+        // 那是拿自由文本猜控制意图：一份带着旧指令引用的正常消息会被**悄悄**当成关账调用，
+        // 零发信且看不出为什么。现在：只关调用方自己的台账、零中断、零发信、零调档，也不
+        // 要求 report_mode / reasoning_effort；不含 `close: true` 的消息（哪怕正文里写着
+        // `task: s1 CLOSE`）照旧走原有全部闸与流程。
+        // 位置：`sender` 之后、取 subagents 服务**之前** —— 关账不需要任何服务；
+        // 服务缺失时（旧实现）会在上面先抛错，让一条纯台账操作无谓地失败。
+        const closeRaw = parseCloseDirective(args)
+        if (args?.close === true && closeRaw === '') {
+          return {
+            ok: false,
+            refused: true,
+            reason:
+              'close-task-required: `close: true` needs `task: "<slug>"` naming the ledger entry to close. ' +
+              'Nothing was sent and no interrupt was issued',
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: 'unknown',
+          }
         }
-
-        // ── bp-schedule 修（控制契约）：`task: <slug> CLOSE` 是控制调用，不是消息 ──────
-        // 工具说明明示「A slug CLOSE is a control call and sends nothing」。旧实现只在
-        // task-required 闸放过该指令，却仍走中断并把正文投递给 worker（真宿主 M3 实测：
-        // 正文含 `task: s1 CLOSE` 的 send 让假 provider 收到了新请求）。最小修复：用
-        // 与 `blackpig_subagent_preset` 同一控制语法解析 → 只关调用方自己的台账、零
-        // 中断、零发信、零调档，也不要求 report_mode / reasoning_effort；不含该控制行
-        // 的正常消息仍走原有全部闸与流程（不误吞、不改变授权与台账语法）。
-        const closeSlug = parseCloseDirective(args?.task, args?.message)
+        const closeSlug = closeRaw === '' ? '' : normalizeTaskSlug(closeRaw)
+        if (closeRaw !== '' && closeSlug === '') {
+          return {
+            ok: false,
+            refused: true,
+            reason:
+              `close-task-required: \`close: true\` needs a usable \`task\` slug (received ${JSON.stringify(args?.task ?? null)}, ` +
+              'empty after normalization). Nothing was sent and no interrupt was issued',
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: 'unknown',
+          }
+        }
         if (closeSlug !== '') {
           const closeCaller = sessionIdOfAgent(sender) ?? ''
           if (closeCaller === '') {
@@ -841,6 +879,27 @@ export function apply(ctx, config) {
             interruptVerified: false,
             targetState: 'unknown',
           }
+        }
+        // 旧的 `<slug> CLOSE` 写法（没带 close: true）：不猜意图、不发信，直接说怎么改。
+        if (looksLikeCloseTaskArg(args?.task)) {
+          return {
+            ok: false,
+            refused: true,
+            reason:
+              `close-requires-flag: task ${JSON.stringify(args.task)} looks like the old CLOSE shorthand, but CLOSE is only ` +
+              'honoured as the structured `close: true` parameter now (never inferred from text). ' +
+              'Resend with close: true and task: "<slug>" (a plain slug, no "CLOSE" suffix). ' +
+              'Nothing was sent and no interrupt was issued',
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: 'unknown',
+          }
+        }
+
+        // 走到这里不再是控制调用：真正发信需要 subagents 服务（缺失就在发任何副作用前明确抛错）。
+        const sub = subagentsOf(ctx)
+        if (sub === undefined || typeof sub.sendMessage !== 'function') {
+          throw new Error('blackpig_send_to_subagent requires the subagents service, which is not available in this composition')
         }
 
         // 逐次可覆盖默认取向：
@@ -924,10 +983,13 @@ export function apply(ctx, config) {
         // Explicit task argument / lowercase `task:` line is the durable identity.
         // Natural-language `TASK:` is only a same-task followup hint; it must not
         // silently create a new binding.
+        // 2026-12-20: CLOSE is structured only — a `close: true` control call has
+        // already returned above, and a `task: <slug> CLOSE` line inside the
+        // message is prose: it names no task and closes nothing.
         const explicitTask = explicitTaskSlug(args?.task, args.message)
         const messageTask = briefTaskSlug(args.message)
         const taskSlug = explicitTask || messageTask
-        if (!hasCloseDirective(args?.task, args.message) && taskSlug === '') {
+        if (taskSlug === '') {
           return {
             ok: false,
             refused: true,
@@ -1031,12 +1093,14 @@ export function apply(ctx, config) {
 
         // ── bp-schedule：report_mode / reasoning_effort 闸（任何中断或发送之前）──────
         // 分类（用目标自己的状态，未知不猜）：
-        //   · CLOSE 控制调用 ⇒ 不要求新参数、不调档（保持现有语义）；
+        //   · CLOSE 控制调用（结构化 `close: true`）⇒ 已在上面早退，不要求新参数、不调档；
         //   · 运行中或有排队输入 且 任务已绑定本次 task 的补充/纠错 ⇒ 两参数非必填、绝不调档；
         //   · 其余（空闲/已结束目标、新任务、未绑定）⇒ 真实派活：report_mode 必填，多档模型
         //     reasoning_effort 必填；需要换档时仅在目标空闲且无 pending 时调用宿主
         //     selectModel（ancestor 授权 = 调用方本人，绝不冒充 user），确认返回后才继续发送。
-        const controlCall = hasCloseDirective(args?.task, args.message)
+        // 走到这里 `close` 一定不是 true（控制调用已早退）；留着这个判定是为了万一分支
+        // 顺序被挪动，关账调用仍不会掉进调档/发信里。
+        const controlCall = args?.close === true
         const reportModeRaw = args?.report_mode
         const reportMode = normalizeReportMode(reportModeRaw)
         if (reportModeRaw !== undefined && reportMode === '') {
@@ -1074,7 +1138,7 @@ export function apply(ctx, config) {
               refused: true,
               reason:
                 `report-mode-required: report_mode is required for this send (one of ${REPORT_MODES.join(', ')}); it is optional only ` +
-                'for a pure supplement/steer to a BUSY worker on its already-bound task, or a task CLOSE control call. Nothing was sent',
+                'for a pure supplement/steer to a BUSY worker on its already-bound task, or a `close: true` control call. Nothing was sent',
               interruptRequested: false,
               interruptVerified: false,
               targetState: target.state,
@@ -1117,6 +1181,32 @@ export function apply(ctx, config) {
                 ok: false,
                 refused: true,
                 reason: `${choice.code}: ${choice.message}`,
+                interruptRequested: false,
+                interruptVerified: false,
+                targetState: target.state,
+              }
+            }
+            // ── 用户选定的子代理思考强度上限（硬顶）：续派/调档同样不许越 ──────
+            // 位置：judgeEffortChoice 之后、`effortIsSame` / 宿主 `selectModel` / 中断 /
+            // 发送**全部之前** —— 越顶的请求必须在任何副作用之前被拒。
+            // 省略档位（忙碌同任务纯补充）⇒ `requested` 为空 ⇒ 判定回 `no-request`
+            // （不是协调者控制的调档，不改行为）。没选上限 ⇒ 回 `none`，行为与改前一致。
+            const sendCeilingState = await readCallerEffortCeiling(ctx, {
+              agent: sender,
+              sessionId: callerSessionId,
+              signal: exec?.signal,
+            })
+            const ceilingVerdict = judgeEffortCeiling({
+              ceiling: sendCeilingState.ceiling,
+              target: targetModelState.selection,
+              targetCatalog: effortCatalog,
+              requested: choice.effort,
+            })
+            if (ceilingVerdict.ok !== true) {
+              return {
+                ok: false,
+                refused: true,
+                reason: `${ceilingVerdict.code}: ${ceilingVerdict.message} Next: ${ceilingVerdict.nextAction}`,
                 interruptRequested: false,
                 interruptVerified: false,
                 targetState: target.state,

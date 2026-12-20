@@ -68,6 +68,12 @@ window.__ModuleLoader__.load({
       // 2026-12-19 D8 compact footprint: at narrow widths show only the status dot. Natural box = 7px dot + 12px padding + 2px border = 21px (was 42px with glyph), leaving neighbour flex items their original gaps. Full summary stays in aria-label/title and the popover is unchanged.
       `.${PANEL_SLUG}-chip.compact{gap:0;padding:0 6px;flex:none;justify-content:center}`,
       `.${PANEL_SLUG}-chip:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
+      `.${PANEL_SLUG}-chipLabel{flex:0 0 auto}`,
+      // 2026-12-20 panel summary: the explicit unresolved/answered/dropped/running/
+      // timeout copy is longer than the old N/M copy; bound it so the wide chip keeps
+      // its existing footprint and never pushes header neighbours. Full text stays in
+      // the button's aria-label/title and the Picker menu row title.
+      `.${PANEL_SLUG}-summary{min-width:0;max-width:min(38vw,360px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.75}`,
       `.${PANEL_SLUG}-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-business-primary,#6ea8fe);flex:none}`,
       `.${PANEL_SLUG}-dot.running{background:#f0b35c}`,
       `.${PANEL_SLUG}-dot.done{background:#58d29b}`,
@@ -88,6 +94,7 @@ window.__ModuleLoader__.load({
       `.${PANEL_SLUG}-statusPill.done{color:#58d29b;border-color:#2e6b52}`,
       `.${PANEL_SLUG}-statusPill.running{color:#f0b35c;border-color:#6b4e27}`,
       `.${PANEL_SLUG}-statusPill.reported{color:#8fb8ff;border-color:#35527a}`,
+      `.${PANEL_SLUG}-statusPill.timeout{color:#e0c36a;border-color:#6b5a27}`,
       `.${PANEL_SLUG}-statusPill.bad{color:#f2788c;border-color:#6b2e3a}`,
       `.${PANEL_SLUG}-taskText{min-width:0;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
       `.${PANEL_SLUG}-taskMeta{min-width:0;opacity:.7;font-size:11px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
@@ -98,7 +105,12 @@ window.__ModuleLoader__.load({
       `.${PANEL_SLUG}-workerState{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
       `.${PANEL_SLUG}-workerState.running{color:#f0b35c}`,
       `.${PANEL_SLUG}-workerState.reported{color:#8fb8ff}`,
+      `.${PANEL_SLUG}-workerState.timeout{color:#e0c36a}`,
       `.${PANEL_SLUG}-workerState.bad{color:#f2788c}`,
+      `.${PANEL_SLUG}-workerOpen{flex:0 0 auto;box-sizing:border-box;height:18px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:10px;line-height:16px;cursor:pointer;white-space:nowrap}`,
+      `.${PANEL_SLUG}-workerOpen:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}`,
+      `.${PANEL_SLUG}-workerOpen:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}`,
+      `.${PANEL_SLUG}-workerOpen:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}`,
       `.${PANEL_SLUG}-kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px;padding:2px 0;min-width:0}`,
       `.${PANEL_SLUG}-k{color:var(--dsw-alias-label-tertiary);font-weight:600;white-space:nowrap}`,
       `.${PANEL_SLUG}-kv > :last-child{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
@@ -381,19 +393,8 @@ window.__ModuleLoader__.load({
         }
         return '';
       };
-      const panelTaskRunning = item => (Array.isArray(item?.workers) ? item.workers : []).some(worker => panelWorkerRawState(worker) === 'running');
-      const panelRunningCounts = items => ({
-        tasks: items.filter(panelTaskRunning).length,
-        workers: (() => {
-          const ids = new Set();
-          for (const item of items) for (const worker of (Array.isArray(item?.workers) ? item.workers : [])) {
-            if (panelWorkerRawState(worker) !== 'running') continue;
-            const id = String(worker?.childSessionId ?? '').trim();
-            if (id !== '') ids.add(id);
-          }
-          return ids.size;
-        })(),
-      });
+      // timeout is a "not back yet" marker, never a failure or a liveness claim.
+      const panelWorkerVisual = state => state === 'running' ? 'running' : (state === 'reported' ? 'reported' : (state === 'timeout' ? 'timeout' : 'bad'));
       const panelTaskDisplay = item => {
         const status = panelWorkerState(item?.status);
         if (status === 'answered') return { label: '已完成', cls: 'done' };
@@ -407,9 +408,9 @@ window.__ModuleLoader__.load({
           if (states.every(state => state === 'reported')) return { label: '已回报·待验收', cls: 'reported' };
           const failed = states.filter(state => state === 'failed').length;
           const timedOut = states.filter(state => state === 'timeout').length;
-          if (failed > 0 && timedOut > 0) return { label: '失败·超时', cls: 'bad' };
+          if (failed > 0 && timedOut > 0) return { label: '失败·超时', cls: 'bad', hint: '含超时标记；超时仅为未回报标记，worker 可能仍在运行。' };
           if (failed > 0) return { label: '失败', cls: 'bad' };
-          if (timedOut > 0) return { label: '超时', cls: 'bad' };
+          if (timedOut > 0) return { label: '超时', cls: 'timeout', hint: '超时仅为未回报标记，worker 可能仍在运行。' };
           if (states.includes('empty-report')) return { label: '空报告', cls: 'bad' };
           if (states.includes('read-error')) return { label: '回报异常', cls: 'bad' };
           if (states.includes('reported')) return { label: '部分已回报', cls: 'reported' };
@@ -425,12 +426,162 @@ window.__ModuleLoader__.load({
         const status = panelWorkerState(item?.status);
         return status === 'answered' || status === 'dropped' ? 'closed' : 'unresolved';
       };
+      // Display-only sort: unresolved before closed, newest creation first inside
+      // each group. It sorts a fresh copy and never reorders source items or storage.
+      const panelOrderedItems = items => items
+        .map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))
+        .sort((a, b) => (a.group === b.group ? 0 : a.group === 'unresolved' ? -1 : 1) || b.index - a.index);
+
+      // ── One summary for every surface ────────────────────────────────────────
+      // The header chip, its aria-label/title, the Picker menu row, the dialog and
+      // the diagnostic data-* attributes all read these counts, so the summary can
+      // never drift from the unresolved-vs-closed grouping:
+      //   unresolved = every item panelDisplayGroup puts in 'unresolved'
+      //                (answered+dropped+unresolved === total)
+      //   answered / dropped = the two closed statuses, explicit and separate
+      //   runningTasks = UNRESOLVED items with at least one non-stale running
+      //                  worker (a closed item stays closed even if a worker of it
+      //                  is still alive; runningWorkers below still counts that worker)
+      //   runningWorkers = distinct childSessionId marked running (a worker may be
+      //                    attached to several questions; a child is counted once)
+      //   timeoutWorkers = distinct childSessionId marked timeout that is NOT
+      //                    currently running anywhere. Timeout is tracked separately
+      //                    from liveness: it must never be phrased as "stopped".
+      const panelSummaryOf = items => {
+        const list = Array.isArray(items) ? items : [];
+        const runningIds = new Set();
+        const timeoutIds = new Set();
+        let unresolved = 0;
+        let answered = 0;
+        let dropped = 0;
+        let runningTasks = 0;
+        for (const item of list) {
+          const status = panelWorkerState(item?.status);
+          const closed = status === 'answered' || status === 'dropped';
+          if (status === 'answered') answered += 1;
+          else if (status === 'dropped') dropped += 1;
+          else unresolved += 1;
+          let taskRunning = false;
+          for (const worker of (Array.isArray(item?.workers) ? item.workers : [])) {
+            const raw = panelWorkerRawState(worker);
+            const id = String(worker?.childSessionId ?? '').trim();
+            if (raw === 'running') {
+              taskRunning = true;
+              if (id !== '') runningIds.add(id);
+            } else if (raw === 'timeout' && id !== '') {
+              timeoutIds.add(id);
+            }
+          }
+          if (taskRunning && !closed) runningTasks += 1;
+        }
+        // A child that is actually running somewhere is live: never also present it
+        // as timed out.
+        for (const id of runningIds) timeoutIds.delete(id);
+        return {
+          total: list.length,
+          unresolved,
+          answered,
+          dropped,
+          runningTasks,
+          runningWorkers: runningIds.size,
+          timeoutWorkers: timeoutIds.size,
+        };
+      };
+      const panelSummaryText = counts => counts.total === 0
+        ? '暂无派活'
+        : `未结 ${counts.unresolved} · 进行中任务 ${counts.runningTasks} · 运行中 worker ${counts.runningWorkers} · 超时标记 worker ${counts.timeoutWorkers} · 已完成 ${counts.answered} · 已放弃 ${counts.dropped}`;
+      const panelDotClass = counts => counts.runningWorkers > 0
+        ? 'running'
+        : (counts.total > 0 && counts.answered === counts.total ? 'done' : '');
+
+      // Host UI navigation only. Verified in the installed app.asar (0.3.0-rc.4):
+      // @deepseek-ai/dsh-client-ui-workspace/src/client/navigation.ts:42-47,208,309-311
+      // provides `uiWorkspace.openSession(SessionTarget)`; the public client catalog
+      // documents it at @deepseek-ai/dsh-cordis-client-runner/src/client/api-catalog.ts:334-341;
+      // SessionTarget = SessionId | SubagentAddress
+      // (@deepseek-ai/dsh-api-session-controller/src/client/contract/sessions.ts:22).
+      // We pass the BARE child SessionId: the host resolves the durable direct-parent
+      // address from its own state (api-session-controller manager.resolveTarget), so
+      // this plugin never guesses parentSessionId or mode. The service is resolved
+      // defensively at click time (ctx.get resolves a non-injected service; cordis
+      // lib/index.js:1195), so no inject change is required and no message, interrupt
+      // or model call is made. A synchronous host refusal becomes inline panel text.
+      const panelOpenChildSession = childSessionId => {
+        const id = String(childSessionId ?? '').trim();
+        if (id === '') return { ok: false, message: '该 worker 没有子会话 ID，无法打开。' };
+        let navigation;
+        try { navigation = ctx.get?.('uiWorkspace') ?? ctx.uiWorkspace; } catch { navigation = undefined; }
+        if (typeof navigation?.openSession !== 'function') {
+          return { ok: false, message: '当前宿主未提供 uiWorkspace.openSession，无法打开子会话。' };
+        }
+        try {
+          navigation.openSession(id);
+          return { ok: true };
+        } catch (error) {
+          const detail = error instanceof Error && error.message !== '' ? error.message : '宿主拒绝了该目标';
+          return { ok: false, message: `无法打开子会话 ${panelWorkerShortId(id)}：${detail}` };
+        }
+      };
+
+      // Shared dialog pieces: the header chip dialog and the Picker-relocated dialog
+      // render the same head, body, rows, counts and worker action.
+      const panelWorkerNodes = (item, onOpenWorker) => {
+        const workers = Array.isArray(item?.workers) ? item.workers : [];
+        if (workers.length === 0) return h('div', { className: `${PANEL_SLUG}-taskMeta` }, '无 worker');
+        return h('div', { className: `${PANEL_SLUG}-workers` }, workers.map((w, workerIndex) => {
+          const fullId = String(w?.childSessionId ?? '').trim();
+          const stateKey = panelWorkerRawState(w);
+          const visual = panelWorkerVisual(stateKey);
+          const note = panelWorkerAssignmentLabel(w);
+          const stateProps = stateKey === 'timeout' ? { title: '超时仅为未回报标记，worker 可能仍在运行。' } : {};
+          return h('div', { key: `${fullId || 'worker'}-${workerIndex}`, className: `${PANEL_SLUG}-worker`, 'data-worker-id': fullId, 'data-worker-state': stateKey },
+            note !== '' && h('span', { className: `${PANEL_SLUG}-workerLabel` }, note),
+            h('span', { className: `${PANEL_SLUG}-workerId`, title: fullId || undefined }, panelWorkerShortId(fullId)),
+            h('span', { className: `${PANEL_SLUG}-workerState ${visual}`, ...stateProps }, panelWorkerStatusLabel(stateKey)),
+            h('button', {
+              type: 'button',
+              className: `${PANEL_SLUG}-workerOpen`,
+              'data-dsh-blackpig-worker-open': fullId,
+              disabled: fullId === '',
+              title: fullId === '' ? '该 worker 没有子会话 ID，无法打开子会话。' : `在宿主界面打开子会话 ${fullId}`,
+              'aria-label': fullId === '' ? '无法打开子会话：缺少子会话 ID' : `打开子会话 ${panelWorkerShortId(fullId)}`,
+              onClick: event => { event.preventDefault(); event.stopPropagation(); if (typeof onOpenWorker === 'function') onOpenWorker(fullId); },
+            }, '打开会话'));
+        }));
+      };
+      const panelTaskRowNode = (it, index, group, onOpenWorker) => {
+        const workers = Array.isArray(it.workers) ? it.workers : [];
+        const display = panelTaskDisplay(it);
+        return h('div', { key: it.id, className: `${PANEL_SLUG}-taskRow`, 'data-task-id': it.id, 'data-task-index': index, 'data-task-status': it.status, 'data-display-group': group, 'data-worker-count': workers.length },
+          h('div', { className: `${PANEL_SLUG}-taskTop` },
+            h('span', { className: `${PANEL_SLUG}-taskId` }, it.id),
+            h('span', { className: `${PANEL_SLUG}-statusPill${display.cls ? ` ${display.cls}` : ''}`, title: display.hint }, display.label)),
+          h('div', { className: `${PANEL_SLUG}-taskText` }, it.text),
+          panelWorkerNodes(it, onOpenWorker),
+          (it.basis || it.reason) && h('div', { style: { marginTop: 2 } },
+            it.basis && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '依据'), h('span', null, it.basis)),
+            it.reason && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '理由'), h('span', null, it.reason))));
+      };
+      const panelDialogHead = sessionId => h('div', { className: `${PANEL_SLUG}-head` },
+        h('span', null, '会话面板'),
+        h('span', { className: `${PANEL_SLUG}-badge` }, '仅派活'),
+        h('span', { className: `${PANEL_SLUG}-headMeta` }, String(sessionId).slice(0, 12)));
+      const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker }) => h('div', { className: `${PANEL_SLUG}-body` },
+        err && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, `读取失败：${err}`),
+        openError && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, openError),
+        h('div', null,
+          h('div', { className: `${PANEL_SLUG}-secTitle` }, '已派活任务'),
+          h('div', { className: `${PANEL_SLUG}-box` },
+            orderedItems.length === 0
+              ? h('div', { className: `${PANEL_SLUG}-emptyNote` }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
+              : orderedItems.map(({ it, index, group }) => panelTaskRowNode(it, index, group, onOpenWorker)))));
 
       function SessionPanelChip(props) {
         const { sessionId, forceCompact = false } = props;
         const [open, setOpen] = useState(false);
         const [data, setData] = useState(null);
         const [err, setErr] = useState(null);
+        const [openError, setOpenError] = useState(null);
         const [placement, setPlacement] = useState(null);
         const [compact, setCompact] = useState(() => forceCompact === true || (typeof window !== 'undefined' && window.innerWidth < 900));
         const anchor = useRef(null);
@@ -451,11 +602,17 @@ window.__ModuleLoader__.load({
           });
         }, [sessionId]);
 
+        const openWorker = useCallback(childSessionId => {
+          const outcome = panelOpenChildSession(childSessionId);
+          setOpenError(outcome.ok === true ? null : outcome.message);
+        }, []);
+
         useEffect(() => {
           panelTicket.current += 1;
           setOpen(false);
           setData(null);
           setErr(null);
+          setOpenError(null);
         }, [sessionId]);
 
         useEffect(() => {
@@ -514,22 +671,22 @@ window.__ModuleLoader__.load({
         }, [open, refresh, compact]);
 
         const items = Array.isArray(data?.items) ? data.items : [];
-        const runningCounts = panelRunningCounts(items);
-        const runningTasksCount = runningCounts.tasks;
-        const runningWorkersCount = runningCounts.workers;
-        const doneCount = items.filter(it => panelWorkerState(it?.status) === 'answered').length;
-        const dotCls = runningWorkersCount > 0 ? 'running' : (items.length > 0 && doneCount === items.length ? 'done' : '');
-        const summary = err ? '读取失败' : (items.length === 0 ? '暂无派活' : `${runningTasksCount} 进行中任务 · ${runningWorkersCount} 运行中子代理 · ${doneCount}/${items.length} 已完成`);
+        const counts = panelSummaryOf(items);
+        const dotCls = panelDotClass(counts);
+        const summary = err ? '读取失败' : panelSummaryText(counts);
         // Display-only grouped copy. Storage stays append-only registration order
         // (blackpig-task-list.mjs mergeItems appends new ids; applyUpdates does not move them):
         // original indexes are kept for data-task-index, counts, labels and source order.
         // Unresolved work sorts before closed work; newest creation first inside each group.
         // Sorting a fresh copy never reorders source items or writes back to storage.
-        const orderedItems = items
-          .map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))
-          .sort((a, b) => (a.group === b.group ? 0 : a.group === 'unresolved' ? -1 : 1) || b.index - a.index);
+        const orderedItems = panelOrderedItems(items);
 
-        return h('div', { className: PANEL_SLUG, ref: anchor, 'data-dsh-blackpig-panel': 'root', 'data-running-tasks': runningTasksCount, 'data-running-workers': runningWorkersCount, 'data-done-count': doneCount, 'data-total-count': items.length, 'data-compact': compact ? 'true' : 'false' },
+        return h('div', { className: PANEL_SLUG, ref: anchor, 'data-dsh-blackpig-panel': 'root',
+          'data-running-tasks': counts.runningTasks, 'data-running-workers': counts.runningWorkers,
+          'data-done-count': counts.answered, 'data-total-count': counts.total,
+          'data-unresolved-count': counts.unresolved, 'data-answered-count': counts.answered,
+          'data-dropped-count': counts.dropped, 'data-timeout-workers': counts.timeoutWorkers,
+          'data-compact': compact ? 'true' : 'false' },
           h('button', {
             type: 'button',
             className: `${PANEL_SLUG}-chip${compact ? ' compact' : ''}`,
@@ -541,7 +698,9 @@ window.__ModuleLoader__.load({
           h('span', { className: `${PANEL_SLUG}-dot${dotCls ? ` ${dotCls}` : ''}` }),
           compact
             ? null
-            : h(React.Fragment, null, h('span', null, '会话'), h('span', { style: { opacity: 0.75 } }, summary))),
+            : h(React.Fragment, null,
+              h('span', { className: `${PANEL_SLUG}-chipLabel` }, '会话'),
+              h('span', { className: `${PANEL_SLUG}-summary` }, summary))),
           open && createPortal(h('div', {
             ref: pop,
             role: 'dialog',
@@ -549,42 +708,8 @@ window.__ModuleLoader__.load({
             className: `${PANEL_SLUG}-popover`,
             style: placement ? { left: placement.left, top: placement.top, visibility: 'visible' } : { left: 12, top: 12, visibility: 'hidden' },
           },
-          h('div', { className: `${PANEL_SLUG}-head` },
-            h('span', null, '会话面板'),
-            h('span', { className: `${PANEL_SLUG}-badge` }, '仅派活'),
-            h('span', { className: `${PANEL_SLUG}-headMeta` }, String(sessionId).slice(0, 12))),
-          h('div', { className: `${PANEL_SLUG}-body` },
-            err && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, `读取失败：${err}`),
-            h('div', null,
-              h('div', { className: `${PANEL_SLUG}-secTitle` }, '已派活任务'),
-              h('div', { className: `${PANEL_SLUG}-box` },
-                orderedItems.length === 0
-                  ? h('div', { className: `${PANEL_SLUG}-emptyNote` }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
-                  : orderedItems.map(({ it, index, group }) => {
-                    const workers = Array.isArray(it.workers) ? it.workers : [];
-                    const display = panelTaskDisplay(it);
-                    const workerNodes = workers.length === 0
-                      ? h('div', { className: `${PANEL_SLUG}-taskMeta` }, '无 worker')
-                      : h('div', { className: `${PANEL_SLUG}-workers` }, workers.map((w, workerIndex) => {
-                        const fullId = String(w?.childSessionId ?? '').trim();
-                        const stateKey = panelWorkerRawState(w);
-                        const visual = stateKey === 'running' ? 'running' : (stateKey === 'reported' ? 'reported' : 'bad');
-                        const note = panelWorkerAssignmentLabel(w);
-                        return h('div', { key: `${fullId || 'worker'}-${workerIndex}`, className: `${PANEL_SLUG}-worker`, 'data-worker-id': fullId, 'data-worker-state': stateKey },
-                          note !== '' && h('span', { className: `${PANEL_SLUG}-workerLabel` }, note),
-                          h('span', { className: `${PANEL_SLUG}-workerId`, title: fullId || undefined }, panelWorkerShortId(fullId)),
-                          h('span', { className: `${PANEL_SLUG}-workerState ${visual}` }, panelWorkerStatusLabel(stateKey)));
-                      }));
-                    return h('div', { key: it.id, className: `${PANEL_SLUG}-taskRow`, 'data-task-id': it.id, 'data-task-index': index, 'data-task-status': it.status, 'data-display-group': group, 'data-worker-count': workers.length },
-                      h('div', { className: `${PANEL_SLUG}-taskTop` },
-                        h('span', { className: `${PANEL_SLUG}-taskId` }, it.id),
-                        h('span', { className: `${PANEL_SLUG}-statusPill${display.cls ? ` ${display.cls}` : ''}` }, display.label)),
-                      h('div', { className: `${PANEL_SLUG}-taskText` }, it.text),
-                      workerNodes,
-                      (it.basis || it.reason) && h('div', { style: { marginTop: 2 } },
-                        it.basis && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '依据'), h('span', null, it.basis)),
-                        it.reason && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '理由'), h('span', null, it.reason))));
-                  }))))), document.body));
+          panelDialogHead(sessionId),
+          panelDialogBody({ err, openError, orderedItems, onOpenWorker: openWorker })), document.body));
       }
 
       // Relocated panel controller. Mounted for the lifetime of the bottom
@@ -595,6 +720,7 @@ window.__ModuleLoader__.load({
         const [open, setOpen] = useState(false);
         const [data, setData] = useState(null);
         const [err, setErr] = useState(null);
+        const [openError, setOpenError] = useState(null);
         const [placement, setPlacement] = useState(null);
         const pop = useRef(null);
         const mounted = useRef(true);
@@ -613,6 +739,11 @@ window.__ModuleLoader__.load({
           });
         }, [sessionId, enabled]);
 
+        const openWorker = useCallback(childSessionId => {
+          const outcome = panelOpenChildSession(childSessionId);
+          setOpenError(outcome.ok === true ? null : outcome.message);
+        }, []);
+
         useEffect(() => {
           mounted.current = true;
           return () => { mounted.current = false; ticket.current += 1; };
@@ -623,6 +754,7 @@ window.__ModuleLoader__.load({
           setOpen(false);
           setData(null);
           setErr(null);
+          setOpenError(null);
           setPlacement(null);
         }, [sessionId, enabled]);
 
@@ -686,13 +818,10 @@ window.__ModuleLoader__.load({
         }, [open, enabled, refresh, anchorRef]);
 
         const items = Array.isArray(data?.items) ? data.items : [];
-        const runningCounts = panelRunningCounts(items);
-        const doneCount = items.filter(it => panelWorkerState(it?.status) === 'answered').length;
-        const dotCls = runningCounts.workers > 0 ? 'running' : (items.length > 0 && doneCount === items.length ? 'done' : '');
-        const summary = err ? '读取失败' : (items.length === 0 ? '暂无派活' : `${runningCounts.tasks} 进行中任务 · ${runningCounts.workers} 运行中子代理 · ${doneCount}/${items.length} 已完成`);
-        const orderedItems = items
-          .map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))
-          .sort((a, b) => (a.group === b.group ? 0 : a.group === 'unresolved' ? -1 : 1) || b.index - a.index);
+        const counts = panelSummaryOf(items);
+        const dotCls = panelDotClass(counts);
+        const summary = err ? '读取失败' : panelSummaryText(counts);
+        const orderedItems = panelOrderedItems(items);
         const node = open && enabled && createPortal(h('div', {
           ref: pop,
           role: 'dialog',
@@ -701,42 +830,8 @@ window.__ModuleLoader__.load({
           className: `${PANEL_SLUG}-popover ${PANEL_SLUG}-fromPicker`,
           style: placement ? { left: placement.left, top: placement.top, maxHeight: placement.maxHeight ? `${placement.maxHeight}px` : undefined, visibility: 'visible' } : { left: 12, top: 12, visibility: 'hidden' },
         },
-        h('div', { className: `${PANEL_SLUG}-head` },
-          h('span', null, '会话面板'),
-          h('span', { className: `${PANEL_SLUG}-badge` }, '仅派活'),
-          h('span', { className: `${PANEL_SLUG}-headMeta` }, String(sessionId).slice(0, 12))),
-        h('div', { className: `${PANEL_SLUG}-body` },
-          err && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, `读取失败：${err}`),
-          h('div', null,
-            h('div', { className: `${PANEL_SLUG}-secTitle` }, '已派活任务'),
-            h('div', { className: `${PANEL_SLUG}-box` },
-              orderedItems.length === 0
-                ? h('div', { className: `${PANEL_SLUG}-emptyNote` }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
-                : orderedItems.map(({ it, index, group }) => {
-                  const workers = Array.isArray(it.workers) ? it.workers : [];
-                  const display = panelTaskDisplay(it);
-                  const workerNodes = workers.length === 0
-                    ? h('div', { className: `${PANEL_SLUG}-taskMeta` }, '无 worker')
-                    : h('div', { className: `${PANEL_SLUG}-workers` }, workers.map((w, workerIndex) => {
-                      const fullId = String(w?.childSessionId ?? '').trim();
-                      const stateKey = panelWorkerRawState(w);
-                      const visual = stateKey === 'running' ? 'running' : (stateKey === 'reported' ? 'reported' : 'bad');
-                      const note = panelWorkerAssignmentLabel(w);
-                      return h('div', { key: `${fullId || 'worker'}-${workerIndex}`, className: `${PANEL_SLUG}-worker`, 'data-worker-id': fullId, 'data-worker-state': stateKey },
-                        note !== '' && h('span', { className: `${PANEL_SLUG}-workerLabel` }, note),
-                        h('span', { className: `${PANEL_SLUG}-workerId`, title: fullId || undefined }, panelWorkerShortId(fullId)),
-                        h('span', { className: `${PANEL_SLUG}-workerState ${visual}` }, panelWorkerStatusLabel(stateKey)));
-                    }));
-                  return h('div', { key: it.id, className: `${PANEL_SLUG}-taskRow`, 'data-task-id': it.id, 'data-task-index': index, 'data-task-status': it.status, 'data-display-group': group, 'data-worker-count': workers.length },
-                    h('div', { className: `${PANEL_SLUG}-taskTop` },
-                      h('span', { className: `${PANEL_SLUG}-taskId` }, it.id),
-                      h('span', { className: `${PANEL_SLUG}-statusPill${display.cls ? ` ${display.cls}` : ''}` }, display.label)),
-                    h('div', { className: `${PANEL_SLUG}-taskText` }, it.text),
-                    workerNodes,
-                    (it.basis || it.reason) && h('div', { style: { marginTop: 2 } },
-                      it.basis && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '依据'), h('span', null, it.basis)),
-                      it.reason && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '理由'), h('span', null, it.reason))));
-                }))))), document.body);
+        panelDialogHead(sessionId),
+        panelDialogBody({ err, openError, orderedItems, onOpenWorker: openWorker })), document.body);
         return { open: open && enabled, data, err, summary, dotCls, placement, node, openDialog: () => { if (!enabled) return; refresh(); setOpen(true); }, closeDialog: () => setOpen(false) };
       }
 

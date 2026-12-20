@@ -133,6 +133,17 @@ export const CTX_HYSTERESIS_PCT = 15
 /** 读不到任何运行时配置时的安全默认比例。 */
 export const CTX_FALLBACK_RATIO = 0.8
 
+/**
+ * 工具面兜底探测的**重试节流**（ms）。
+ *
+ * 为什么需要：冷启动时 `agentPresets` 服务与 session header 都还读不到，工具面也
+ * 可能尚未组装完（`tools.visible()` 返回空表）⇒ 探测得到 `false`。此前这个结果被
+ * 一次写死缓存（装快照时探一次，之后永不重探）：哪怕工具面 200 ms 后就绪，快照里
+ * 也再不会出 `[CONTEXT-STATE]`。现在 `false` 只是「还没确认」，按本间隔重新探测；
+ * 一旦探到 `true` 就一直沿用（黑猪协调者的工具面不会「不再是黑猪」）。
+ */
+export const TOOL_SURFACE_RETRY_MS = 5000
+
 /** `contextPressure` 标了 `summary: false`，必须显式传 keys。 */
 const PRESSURE_KEY = 'contextPressure'
 /** 压缩线配置 id。 */
@@ -313,9 +324,13 @@ function presetAllows(ctx, agent) {
  * 明确的 false 不兜底；工具面读不到时 isBlackpigToolSurface 自己 warn 并返回 false
  *（信息不足，保持不激活）。
  */
-async function reminderAllowed(ctx, agent) {
+async function reminderAllowed(ctx, agent, probe) {
   const preset = presetAllows(ctx, agent)
   if (preset !== undefined) return preset === true
+  // 工具面兜底：`probe` 是 `apply()` 里那份**带缓存 + 重试**的探测器（与快照
+  // `text()` 读同一份结果）。二者必须共用一份：此前事件路径每次现探、快照路径读
+  // 装快照时那一次探测的缓存，快照可能永远停在 `false` 而事件路径已经放行。
+  if (typeof probe === 'function') return (await probe()) === true
   return await isBlackpigToolSurface(ctx, agent)
 }
 
@@ -377,15 +392,56 @@ function installSnapshot(ctx, agent, toolSurfaceOk) {
 export function apply(ctx, config) {
   if (config?.ctxReminder === false) return
   const warn = warnOf(ctx)
+  /**
+   * agent → 工具面探测记账 `{ ok, at, pending }`。
+   *   · `ok === true` ⇒ 永久沿用（不再探）；
+   *   · `ok === false` ⇒ 未确认：可以按 {@link TOOL_SURFACE_RETRY_MS} 节流重探
+   *     （冷启动探测失败 / 工具面尚未组装完 / 探测自身抛错都会落到这里）。
+   * `at` 是上次**发起**探测的时刻，`pending` 是同一时刻的在飞 Promise（并发去重）。
+   */
   const surface = new Map()
   const fibers = new Map()
 
+  /**
+   * 探测某个 agent 的工具面（节流 + 并发去重 + 失败只 warn 不抛）。
+   *
+   * @param agent - 宿主 Agent。
+   * @param [minIntervalMs] - 最小重探间隔（0 = 立刻探）。
+   * @returns `Promise<boolean>`：最终是否黑猪工具面。
+   */
+  const probeSurface = (agent, minIntervalMs = 0) => {
+    const entry = surface.get(agent)
+    if (entry === undefined) return Promise.resolve(false)
+    if (entry.ok === true) return Promise.resolve(true)
+    if (entry.pending !== undefined) return entry.pending
+    const now = Date.now()
+    if (minIntervalMs > 0 && entry.at > 0 && now - entry.at < minIntervalMs) return Promise.resolve(false)
+    entry.at = now
+    entry.pending = isBlackpigToolSurface(ctx, agent)
+      .then((ok) => { entry.ok = ok === true; return entry.ok })
+      .catch(() => false)
+      .finally(() => { entry.pending = undefined })
+    return entry.pending
+  }
+
+  /**
+   * 快照 `text()` 用的同步读口：只读缓存，`false` 时顺手发起一次节流重探。
+   * 绝不 await（渲染是同步的）；下一次渲染就能看到重探结果。
+   */
+  const surfaceOk = (agent) => {
+    const entry = surface.get(agent)
+    if (entry === undefined) return false
+    if (entry.ok === true) return true
+    void probeSurface(agent, TOOL_SURFACE_RETRY_MS)
+    return false
+  }
+
   const install = (agent) => {
     if (agent === undefined || agent === null || fibers.has(agent)) return
-    surface.set(agent, false)
-    fibers.set(agent, installSnapshot(ctx, agent, () => surface.get(agent) === true))
+    surface.set(agent, { ok: false, at: 0, pending: undefined })
+    fibers.set(agent, installSnapshot(ctx, agent, () => surfaceOk(agent)))
     if (presetAllows(ctx, agent) === undefined) {
-      void isBlackpigToolSurface(ctx, agent).then((ok) => { surface.set(agent, ok) }).catch(() => {})
+      void probeSurface(agent)
     }
   }
 
@@ -409,7 +465,7 @@ export function apply(ctx, config) {
         const id = session?.id
         if (typeof id !== 'string' || id === '') return
         const agent = agents?.get?.(id)
-        if (agent === undefined || !(await reminderAllowed(ctx, agent))) return
+        if (agent === undefined || !(await reminderAllowed(ctx, agent, () => probeSurface(agent)))) return
         const entry = entryOf(id)
         const compactionId = String(event?.data?.compactionId ?? event?.data?.seq ?? '')
         if (compactionId === '' || entry.compacted.has(compactionId)) return
@@ -432,7 +488,7 @@ export function apply(ctx, config) {
         const agent = payload?.agent
         // 2026-12-15：preset 读不到（undefined）时以工具面兜底判据为准（reminderAllowed）；
         // 含 blackpig_progress_update ⇒ 允许，明确 false 仍拒绝。
-        if (agent !== undefined && await reminderAllowed(ctx, agent)) {
+        if (agent !== undefined && await reminderAllowed(ctx, agent, () => probeSurface(agent))) {
           const id = sessionIdOfAgent(agent)
           const pct = pressurePctOf(ctx, agent.session)
           if (id !== undefined && pct !== undefined) {
