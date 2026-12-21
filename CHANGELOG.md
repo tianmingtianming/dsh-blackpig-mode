@@ -1,6 +1,14 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-21
+## 2026-12-21（1.2.3：技能标签 `sNN` 可传、未知名字具名报错、need 规范化比较）
+
+- **技能/工具索引兼容 `sNN` 标签**：`tool-first-match.mjs` 的 `resolveNeed`（原 `Number(raw)` 不接受 `s01`）与 `indexMap` 共用 `parseIndex`（字符串先 `trim()` 再 `replace(/^s/i,'')` 后 `Number`）；`skills:{indices:["s01"]}` 与整数 `1` 解析为同一索引，工具索引同样接受整数或 `sNN` 标签；非法/越界仍走 `unknown-index`。`blackpig-roster.mjs` 两处 `match` 参数 schema 的 `indices.items` 放宽为 `anyOf: [{type:'integer',minimum:1},{type:'string',pattern:'^[sS]?[0-9]+$'}]`（派活入参与 `blackpig_query` 同口径，仍是合法 JSON Schema、`additionalProperties:false` 未改）。人格选人段（`cordis.patch.yml` L74）补一句：技能标签 `[s01]` 可传整数 `1` 或字符串 `"s01"`，`names` 大小写不敏感、不在索引里的名字会以 `unknown-index` 拒绝并列出原名。
+- **未知名字具名报错**：`resolveNeed` 的 `names` 分支由「无条件收下」改为按归一化小写反向查 `index`，查不到进 `unknownNames`（保留原字符串）；`matchModes` 的 `unknown` 分支返回 `unknownToolNames` / `unknownSkillNames`（原 `unknownToolIndices` / `unknownSkillIndices` 保留），`reason` 仍为 `unknown-index`；`formatMatchReceipt` 失败回执新增 `Unknown tools:` / `Unknown skills:` 行（索引与名字分开打印，名字带引号）并说明名字大小写不敏感、必须与索引完全一致、可传整数或 `sNN`、应重新无参 `blackpig_query` 后选一个列出的条目。合法名字（含大小写差异）仍正常匹配。
+- **need 规范化比较（grant 绑定）**：新增导出 `canonicalNeed(need)`——固定键序 `tools`→`skills`、`indices`→`names`，indices 按整数排序去重（`1` 与 `"s01"` 等价），names 归一化小写、排序去重，空数组/空对象不产生键，忽略 `task`（`grant.task` 仍单独精确校验）；`createGrant`（原 `JSON.stringify(need || {})`）与 `verifyGrant`（原逐字符比较）共用。等价写法（键序不同、indices 顺序不同、整数 1 与 `"s01"`、空 `skills` 对象）通过；grant 存在但派活不带 `match` 仍拒 `match-need-changed`；`task` 变化仍先拒 `match-task-mismatch`。
+- **同批同步**：`package.json` version **1.2.3**（`files[]` 仍 28 项、包内无新增文件）；`CHANGELOG.md` 本条；`verify.ps1` 字节表更新（29 项不变：`blackpig-roster.mjs` / `tool-first-match.mjs` / `cordis.patch.yml` / `package.json` / `CHANGELOG.md` 的实测值）并补人格与 roster 新断言。
+- **验证**：1.2.3 离线端到端验证在 `_bp-vhome` 独立离线 HOME（三 HOME 变量隔离、livetest profile 换入候选）完成：`verify.ps1 -Profile livetest -StrictSizes` FAIL 0 / WARN 0 / exit 0；工具优先真宿主探针（`run-tool-first-20261218.cmd`）M3.1 仍 `match-need-changed`；`s01` 字符串、未知名字回执、等价 need 派活、`999999` 拒绝均有实测证据。**未 commit / 未 push / 未打 tag / 未 npm publish / 未装生产 / 未重启**。 〔2026-12-21 改·事实〕
+
 ## 2026-12-21（1.2.2 候选整合：显式 close:true / 子代理思考强度硬上限 / 面板计数与超时 / 台账安全淘汰）
 
 **仅仓库 `_tmp\bp-panel-release-20261220\repo` 的 1.2.2 候选整合 + verify / README / 离线探针准备：未 commit、未 push、未打 tag、未 npm publish、未装 desktop、未重启；完整离线端到端验收由下一个 worker 执行。** 本轮只做静态检查（全部 22 个包内 js/mjs `node --check` exit 0、两 ps1 语法 0 errors、verify 静态 needle 逐文件核对）与纯模块级探针 `probe-wave2-inproc-20261221.mjs`（25/25 PASS，不是宿主 E2E）。

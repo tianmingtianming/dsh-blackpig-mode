@@ -30,6 +30,53 @@ function uniq(list) {
   return out
 }
 
+/**
+ * Parse one index value. Integers, numeric strings and the roster's `sNN`
+ * skill labels all resolve to the same positive integer (`"s01"` -> 1).
+ */
+function parseIndex(raw) {
+  const value = typeof raw === 'string' ? raw.trim().replace(/^s/i, '') : raw
+  return Number(value)
+}
+
+/** Canonical indices: integers only, sorted, deduplicated. */
+function canonicalIndices(list) {
+  const out = []
+  for (const raw of Array.isArray(list) ? list : []) {
+    const idx = parseIndex(raw)
+    if (Number.isInteger(idx) && idx > 0) out.push(idx)
+  }
+  return [...new Set(out)].sort((a, b) => a - b)
+}
+
+/** Canonical names: trimmed lowercase, sorted, deduplicated. */
+function canonicalNames(list) {
+  const out = []
+  for (const raw of Array.isArray(list) ? list : []) {
+    const n = norm(raw)
+    if (n !== '') out.push(n)
+  }
+  return [...new Set(out)].sort()
+}
+
+/**
+ * Canonical, order-independent representation of a need for grant binding.
+ * Key order is fixed (tools then skills, indices then names), indices are
+ * sorted numeric (so 1 and "s01" are equal), names are lowercased, empty
+ * entries are dropped, and `task` is ignored here (grant.task binds the task).
+ */
+export function canonicalNeed(need) {
+  const src = need && typeof need === 'object' ? need : {}
+  const canon = {}
+  for (const key of ['tools', 'skills']) {
+    const part = src[key] && typeof src[key] === 'object' ? src[key] : {}
+    const indices = canonicalIndices(part.indices)
+    const names = canonicalNames(part.names)
+    if (indices.length > 0 || names.length > 0) canon[key] = { indices, names }
+  }
+  return JSON.stringify(canon)
+}
+
 /** Build index->name maps from a STRUCTURED snapshot (never from rendered text). */
 function indexMap(rows, isSkill) {
   const map = new Map()
@@ -39,7 +86,7 @@ function indexMap(rows, isSkill) {
     const name = norm(row.name)
     if (name === '') return
     const raw = row.index
-    const idx = Number(typeof raw === 'string' ? String(raw).replace(/^s/i, '') : raw)
+    const idx = parseIndex(raw)
     map.set(Number.isInteger(idx) && idx > 0 ? idx : pos + 1, name)
   })
   return map
@@ -52,16 +99,22 @@ function indexMap(rows, isSkill) {
 function resolveNeed(need, index) {
   const names = []
   const unknown = []
+  const unknownNames = []
+  const byName = new Map()
+  for (const [idx, name] of index) {
+    if (!byName.has(name)) byName.set(name, idx)
+  }
   for (const raw of Array.isArray(need?.indices) ? need.indices : []) {
-    const idx = Number(raw)
+    const idx = parseIndex(raw)
     if (Number.isInteger(idx) && idx > 0 && index.has(idx)) names.push(index.get(idx))
     else unknown.push(String(raw))
   }
   for (const raw of Array.isArray(need?.names) ? need.names : []) {
     const n = norm(raw)
-    if (n !== '') names.push(n)
+    if (n !== '' && byName.has(n)) names.push(n)
+    else unknownNames.push(String(raw))
   }
-  return { names: uniq(names), unknown: uniq(unknown) }
+  return { names: uniq(names), unknown: uniq(unknown), unknownNames: uniq(unknownNames) }
 }
 
 /** Stable fingerprint of the exact structured snapshot used for a match. */
@@ -100,14 +153,18 @@ export function matchModes(snapshot, need) {
   const tools = resolveNeed(need.tools, toolIndex)
   const skills = resolveNeed(need.skills, skillIndex)
 
-  if (tools.names.length === 0 && skills.names.length === 0 && tools.unknown.length === 0 && skills.unknown.length === 0) {
+  if (tools.names.length === 0 && skills.names.length === 0 &&
+      tools.unknown.length === 0 && skills.unknown.length === 0 &&
+      tools.unknownNames.length === 0 && skills.unknownNames.length === 0) {
     return { ...{ ok: false, reason: 'no-tool-or-skill-selected', fingerprint: fp } }
   }
-  if (tools.unknown.length > 0 || skills.unknown.length > 0) {
+  if (tools.unknown.length > 0 || skills.unknown.length > 0 ||
+      tools.unknownNames.length > 0 || skills.unknownNames.length > 0) {
     return {
       ok: false, reason: 'unknown-index', fingerprint: fp,
       unknownToolIndices: tools.unknown, unknownSkillIndices: skills.unknown,
-      nextAction: 'call blackpig_query with no arguments to get the current numbered index, then resend valid indices',
+      unknownToolNames: tools.unknownNames, unknownSkillNames: skills.unknownNames,
+      nextAction: 'call blackpig_query with no arguments to get the current numbered index, then resend valid indices or exact names',
     }
   }
 
@@ -154,7 +211,7 @@ export function createGrant({ sessionId, task, need, fingerprint, matched, now =
   if (!sessionId || !task || !fingerprint || !Array.isArray(matched) || matched.length === 0) return null
   return {
     sessionId, task,
-    need: JSON.stringify(need || {}),
+    need: canonicalNeed(need),
     fingerprint, matched: matched.slice(),
     issuedAt: now, ttlMs, bootId,
   }
@@ -168,7 +225,7 @@ export function verifyGrant(grant, { sessionId, task, need, fingerprint, preset,
   if (!grant) return { ok: false, reason: 'match-required', nextAction: 'call blackpig_query({match:{tools:{indices:[...]},task:"<slug>"}}) first, then dispatch with matchFingerprint' }
   if (grant.sessionId !== sessionId) return { ok: false, reason: 'match-session-mismatch' }
   if (grant.task !== task) return { ok: false, reason: 'match-task-mismatch', nextAction: 're-match for this task' }
-  if (grant.need !== JSON.stringify(need || {})) return { ok: false, reason: 'match-need-changed', nextAction: 're-match with the current tool indices' }
+  if (grant.need !== canonicalNeed(need)) return { ok: false, reason: 'match-need-changed', nextAction: 're-match with the current tool indices' }
   if (grant.bootId !== bootId) return { ok: false, reason: 'match-expired-restart', nextAction: 're-match after restart' }
   if (now - grant.issuedAt > grant.ttlMs) return { ok: false, reason: 'match-expired', nextAction: 're-match against the current roster' }
   if (grant.fingerprint !== fingerprint) return { ok: false, reason: 'match-roster-changed', nextAction: 're-match against the current roster' }

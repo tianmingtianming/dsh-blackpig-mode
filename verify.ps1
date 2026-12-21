@@ -121,17 +121,17 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-21 对齐 1.2.2 候选）：package.json 的 files[] 共 28 项（新增 blackpig-effort-ceiling.mjs），
+    # 覆盖口径（2026-12-21 对齐 1.2.3）：package.json 的 files[] 共 28 项（1.2.2 起含 blackpig-effort-ceiling.mjs），
     # **全部**在这张表里；表内共 29 项（files[] 28 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    =  54221  # 2026-12-21 实测（1.2.2：人格加 close:true 与 ceiling 口径；skipSizeCheck：以 5/5 段数+needle 为准）
+    'cordis.patch.yml'    =  54579  # 2026-12-21 实测（1.2.3：人格加 [s01] 整数/字符串与 names 报错口径；skipSizeCheck：以 5/5 段数+needle 为准）
     'blackpig-subagent-model.mjs' = 37591  # 2026-12-21 实测（1.2.2：readCallerEffortCeiling + rootSessionIdOf 提取；provider/model opaque 值不变）
     'client.js'           = 86834  # 2026-12-21 实测（1.2.2：panelSummaryOf 六项计数/超时独立标签/打开会话按钮/panelOpenChildSession；不渲染原始请求不变）
     'guard-v10.mjs'       =  231725  # 2026-12-18 实测（RC4 setRoot 退出清理本 agent 根选择记录 + 切回黑猪补装过滤 root；字节以本表为准）
-    'blackpig-roster.mjs' =   285490  # 2026-12-21 实测（1.2.2：结构化 close:true + judgeEffortCeiling 三入口 + ledgerEvictedLine；字节以本表为准）
-    'tool-first-match.mjs' =    8156  # 2026-12-18 实测（LF 入库口径；match-required nextAction 改用 {tools:{indices:[...]},task:"<slug>"}）；字节以本表为准
+    'blackpig-roster.mjs' = 286885  # 2026-12-21 实测（1.2.3：match schema indices 收整数或 sNN 字符串 + 回执列 unknown 名字/索引；字节以本表为准）
+    'tool-first-match.mjs' =   10204  # 2026-12-21 实测（1.2.3：parseIndex 收 sNN + 未知名字入 unknown + canonicalNeed 规范化比较；字节以本表为准）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 46358  # 2026-12-21 实测（1.2.2：结构化 close:true 解析；writeMissions 先淘汰已回报记录并返回 evictedSlugs/evictedReported/evictedOpen）
     'blackpig-effort-ceiling.mjs' = 11712  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
@@ -149,9 +149,9 @@ $expected = [ordered]@{
     'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
     'compat.mjs'          = 75482   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
-    'package.json'        = 1651  # 2026-12-21 实测（LF 入库口径）：version 1.2.2，files[] 28 项；无 BOM
-    'README.md'           =  15727  # 2026-12-21 实测（1.2.2 现状；skipSizeCheck）
-    'CHANGELOG.md'        = 164033  # 2026-12-21 实测（含 1.2.2 候选整合条；skipSizeCheck）
+    'package.json'        = 1651  # 2026-12-21 实测（LF 入库口径）：version 1.2.3，files[] 28 项；无 BOM
+    'README.md'           =  16878  # 2026-12-21 实测（1.2.3 现状；skipSizeCheck）
+    'CHANGELOG.md'        = 167215  # 2026-12-21 实测（含 1.2.3 条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28022  # 记录值（2026-12-21 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -747,6 +747,8 @@ $personaNeedles = @(
     'paid retry needs a second confirmation'
     'only if the user explicitly asked for it'
     'never fabricate or predict its result'
+    # 2026-12-21 1.2.3: skill label / name refusal wording (persona L74).
+    'Skill indices print as `[s01]`: pass the integer `1` or the string `"s01"` in `skills.indices`'
 )
 $personaBanned = @(
     'roster, not a liveness probe'
@@ -1108,6 +1110,17 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         foreach ($legacy in @('near is required: pass the absolute path this job will touch', 'Required unless you pass `detail` or `search`.')) {
             if ($rosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含 q19 near 旧串: $legacy") }
         }
+        # 2026-12-21 1.2.3: indices accept integer OR sNN string; unknown names are listed in the receipt.
+        foreach ($needle in @(
+            "items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] }",
+            'Array.isArray(result.unknownToolNames)',
+            'Array.isArray(result.unknownSkillNames)',
+            'Unknown tools: ${unknownTools.join('', '')} - not in the current roster.',
+            'Unknown skills: ${unknownSkills.join('', '')} - not in the current roster.',
+            'names are case-insensitive and must match a listed name exactly'
+        )) {
+            if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 1.2.3 断言 $needle") }
+        }
         $tfmPath = Join-Path $pkgDir 'tool-first-match.mjs'
         if (Test-Path -LiteralPath $tfmPath -PathType Leaf) {
             $tfmText = Get-Content -LiteralPath $tfmPath -Raw -Encoding UTF8
@@ -1116,6 +1129,20 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             }
             foreach ($legacy in @('call blackpig_query({match:{tools:[...]}}) first', 'call blackpig_query({match:{tools:[...],task:"<slug>"}}) first')) {
                 if ($tfmText.Contains($legacy)) { [void]$worklogProblems.Add("tool-first-match.mjs 仍含旧数组 nextAction: $legacy") }
+            }
+            # 2026-12-21 1.2.3: sNN parsing, unknown names, and canonical need comparison.
+            foreach ($needle in @(
+                'function parseIndex(raw)',
+                "raw.trim().replace(/^s/i, '')",
+                'unknownToolNames: tools.unknownNames, unknownSkillNames: skills.unknownNames,',
+                'export function canonicalNeed(need)',
+                'need: canonicalNeed(need)',
+                'grant.need !== canonicalNeed(need)'
+            )) {
+                if (-not $tfmText.Contains($needle)) { [void]$worklogProblems.Add("tool-first-match.mjs 缺 1.2.3 断言 $needle") }
+            }
+            foreach ($legacy in @('const idx = Number(raw)', 'need: JSON.stringify(need || {})', 'grant.need !== JSON.stringify(need || {})')) {
+                if ($tfmText.Contains($legacy)) { [void]$worklogProblems.Add("tool-first-match.mjs 仍含 1.2.3 已删旧实现: $legacy") }
             }
         }
     }

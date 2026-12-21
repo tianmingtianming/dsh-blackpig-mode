@@ -3653,8 +3653,21 @@ export function apply(ctx, config) {
         .filter((r) => Array.isArray(r.missingTools) && r.missingTools.length > 0)
         .map((r) => `${r.short}: ${r.missingTools.join(', ')}`)
         .slice(0, 6)
+      const unknownTools = [
+        ...(Array.isArray(result.unknownToolIndices) ? result.unknownToolIndices.map((v) => `index ${v}`) : []),
+        ...(Array.isArray(result.unknownToolNames) ? result.unknownToolNames.map((v) => `name ${JSON.stringify(v)}`) : []),
+      ]
+      const unknownSkills = [
+        ...(Array.isArray(result.unknownSkillIndices) ? result.unknownSkillIndices.map((v) => `index ${v}`) : []),
+        ...(Array.isArray(result.unknownSkillNames) ? result.unknownSkillNames.map((v) => `name ${JSON.stringify(v)}`) : []),
+      ]
       return [
         `No mode covers this request (${result.reason}).`,
+        unknownTools.length ? `Unknown tools: ${unknownTools.join(', ')} - not in the current roster.` : '',
+        unknownSkills.length ? `Unknown skills: ${unknownSkills.join(', ')} - not in the current roster.` : '',
+        unknownTools.length || unknownSkills.length
+          ? 'An unknown name or index is never guessed at: names are case-insensitive and must match a listed name exactly; indices are the numbers in the tool/skill index (a skill label like `[s01]` may be passed as the integer 1 or the string "s01"). Call blackpig_query with no arguments and pick a listed entry.'
+          : '',
         misses.length ? 'Closest missing tools: ' + misses.join('; ') : '',
         result.nextAction || '',
         'No mode was recommended; do NOT pick a mode from memory.',
@@ -5441,8 +5454,8 @@ export function apply(ctx, config) {
             description: 'The exact {tools,skills?,task} match from the blackpig_query({match}) receipt; required for EVERY dispatch, including first and reuseId; binds the grant to this task.',
             additionalProperties: false,
             properties: {
-              tools: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { type: 'integer', minimum: 1 } }, names: { type: 'array', items: { type: 'string' } } } },
-              skills: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { type: 'integer', minimum: 1 } }, names: { type: 'array', items: { type: 'string' } } } },
+              tools: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
+              skills: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
               task: { type: 'string', description: 'Must equal this dispatch\'s `task` slug.' },
             },
           },
@@ -5514,8 +5527,8 @@ export function apply(ctx, config) {
             description: 'Tool-first matching for the numbered tools (and optional skills) this job needs. Returns EVERY minimal fully-covering mode and a matchFingerprint; picks no mode and dispatches nothing.',
             additionalProperties: false,
             properties: {
-              tools: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { type: 'integer', minimum: 1 } }, names: { type: 'array', items: { type: 'string' } } } },
-              skills: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { type: 'integer', minimum: 1 } }, names: { type: 'array', items: { type: 'string' } } } },
+              tools: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
+              skills: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
               task: { type: 'string', description: 'The task slug this match is for; required; binds the dispatch grant to that task.' },
             },
           },
