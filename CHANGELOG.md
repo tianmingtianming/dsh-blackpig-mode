@@ -1,6 +1,14 @@
 # Changelog — dsh-blackpig-mode
 
 本卡最近全文复核：2026-12-24
+## 2026-12-24（1.2.5：修 1.2.4 回归 —— 协调者 preset 的 tool-fs 只留 readImage、删掉 tool-fs-search 挂载行，堵掉 6 条 tool:<name> guidance 漏进系统提示）
+
+- **背景（宿主 0.3.0-rc.5 行为）**：`tool-fs` 注册 `read` / `write` / `edit` / `apply_patch` 时各带一段 `tool:<name>` guidance，`tool-fs-search` 注册 `glob` / `grep` 同样各带一段；这些段**只看工具在本 scope 是否 `registered()`**，不看 `tool-registry-native` 的 root `allow`（allow 只裁工具面）。1.2.4 里协调者 preset 那两行 `- id: tool-fs` / `- id: tool-fs-search` 都没写 `config`（默认全开），于是 6 条 `tool:read` / `tool:write` / `tool:edit` / `tool:apply_patch` / `tool:glob` / `tool:grep` 的 guidance 漏进了系统提示——协调者工具面（14 项）里根本没有这些工具。
+- **修法（`cordis.patch.yml`，照宿主 minimal 预设）**：`tool-fs` 加 `config: { read: false, readImage: true, write: false, edit: false }`（只留 `readImage`，因为 `read_image` 是协调者保留名、已在 preset 级 `tool-registry-native` allow 的 24 名里；`apply_patch` 随 `edit: false` 一起去掉、工具行 `ls` 的旧说明不动）；**整行删掉 `- id: tool-fs-search`**（chat / minimal 预设都不挂它，协调者本来没有 glob/grep）。协调者 14 项工具面与 allow 24 名不变；`cordis.patch.yml` 54,705 → 55,528 B。
+- **`verify.ps1` 新增 5 条静态断言**：① patch 里 `tool-fs` 挂载行只允许 1 条（0 条 = `read_image` 一起没了；>1 条 = 有人又加了一条无 config 的）；② 该行必须有 `config:`；③ config 四键必须正好 `read: false` / `readImage: true` / `write: false` / `edit: false`（逐键正则）；④ 该行不得整行 `disabled: true`（会把 `read_image` 一起关掉）；⑤ 全文不得再出现 `tool-fs-search` 挂载行或 `@deepseek-ai/dsh-tool-fs-search`。5/5 的 OK 行补「tool-fs 只留 readImage（read/write/edit 关）、tool-fs-search 未挂」。字节表 `cordis.patch.yml` 54,705 → 55,528（skipSizeCheck）。
+- **同批同步**：`package.json` version **1.2.5**（`files[]` 仍 28 项、包内无新增文件；无 BOM）；`README.md` 版本号 / 安装命令（`dsh-blackpig-mode@1.2.5`、`v1.2.5`）/「已发布的能力」段与新增「1.2.5 堵掉 tool:* guidance 泄漏」小节；`CHANGELOG.md` 本条；`verify.ps1` 字节表 `README.md` / `CHANGELOG.md` 参考值按实测更新。
+- **验证**：离线 `verify.ps1 -Profile livetest -StrictSizes`（`_bp-vhome` 三 HOME 隔离）**FAIL 0 / WARN 0 / exit 0**。未做真实宿主端到端探针（本轮只改 preset 挂载与静态断言）；生产未装、未重启、未改 workspace 文档。 〔2026-12-24 改·事实〕
+
 ## 2026-12-24（1.2.4：宿主 0.3.0-rc.5 公开 API 对齐、guard 去 setRoot/roots、file-info 去 mtime、人格再精简 + preset 工具白名单、面板续派回退 answered）
 
 - **宿主 0.3.0-rc.5 工具面只读公开 API（去 TS 私有名）**：`blackpig-file-guard.mjs` / `guard-v10.mjs` / `blackpig-coverage-gate.mjs` / `blackpig-ctx-reminder.mjs` / `blackpig-roster.mjs` / `compat.mjs` / `subtalk.mjs` 的工具面读取从 `tools.visible()` / `tools.names()` / `tools.definitions()` / `tools.schemas()` 全部改到 rc.5 公开的 `tools.getAll(scope)`（返回 `ToolDefinition[]`，取 `.name`）；`getAll` 抛 `ToolRegistryUnavailableError` 或形状不对 ⇒ 读不到 = `undefined`，**不当空集**（不误判「工具面为空」）。

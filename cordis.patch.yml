@@ -142,12 +142,21 @@
         # `blackpig_file_info` 传 `list: true` + `path` 时列该目录的直接子条目（名字 / dir 或 file / 字节数），
         # 绝不返回文件内容（不读正文 / 不 grep / 不 glob / 不递归；硬顶 200 条 / 8192 B）。
         # 不传 `list` 时仍按 `paths` 报元数据。原先独立的 `ls` 工具行已删除。
+        # ── ★ 协调者不挂 read/write/edit/search（2026-12-24，1.2.5）──────────────
+        # rc.5 的 tool-fs 注册 read/write/edit/apply_patch 时各带一段 `tool:<name>`
+        # guidance，tool-fs-search 注册 glob/grep 同样带。这些段**只看工具在本 scope
+        # 是否 registered()**，不看 root allow（tool-registry-native 的 allow 只裁工具面），
+        # 所以本 preset 原先那两行把 6 条 `Use the read tool…` 之类漏进了系统提示。
+        # 修法照宿主 minimal 预设：tool-fs 关 read/write/edit、只留 readImage
+        # （read_image 是协调者保留名，见上面 allow；apply_patch 随 edit=false 一起去掉）。
+        # tool-fs-search 整行不挂（chat 预设也不挂它）—— 协调者本来就没有 glob/grep。
         - id: tool-fs
           name: "@deepseek-ai/dsh-tool-fs"
-        - id: tool-fs-search
-          name: "@deepseek-ai/dsh-tool-fs-search"
           config:
-            sampleOverCapGlobResults: false
+            read: false
+            readImage: true
+            write: false
+            edit: false
         - id: tool-jobs
           name: "@deepseek-ai/dsh-tool-jobs"
         # ── 2026-12-18：协调者不加载任何 SKILL；skills/list 为空 ─────────────

@@ -121,12 +121,12 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-24 对齐 1.2.4）：package.json 的 files[] 共 28 项（1.2.2 起含 blackpig-effort-ceiling.mjs），
+    # 覆盖口径（2026-12-24 对齐 1.2.5）：package.json 的 files[] 共 28 项（1.2.2 起含 blackpig-effort-ceiling.mjs），
     # **全部**在这张表里；表内共 29 项（files[] 28 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    =  54705  # 2026-12-24 实测（新增 preset 级 tool-registry-native allow 行：协调者保留集全量 24 名，root 级过滤整张注册表含本层注册的 cua_run_code → 协调者工具面 15→14 项；skipSizeCheck：以 5/5 段数+needle+allow 断言为准）
+    'cordis.patch.yml'    =  55528  # 2026-12-24 实测（1.2.5：preset 的 tool-fs 加 config read/readImage/write/edit=false,true,false,false + 删掉 tool-fs-search 挂载行 —— rc.5 的 tool:* guidance 只看本 scope registered()，无 config 会把 6 条漏进系统提示；原 54705 含 preset 级 allow 行；skipSizeCheck：以 5/5 段数+needle+allow+tool-fs 断言为准）
     'blackpig-subagent-model.mjs' = 37591  # 2026-12-21 实测（1.2.2：readCallerEffortCeiling + rootSessionIdOf 提取；provider/model opaque 值不变）
     'client.js'           = 86834  # 2026-12-21 实测（1.2.2：panelSummaryOf 六项计数/超时独立标签/打开会话按钮/panelOpenChildSession；不渲染原始请求不变）
     'guard-v10.mjs'       =  217692  # 2026-12-24 实测（仅注释：preset 级 allow root 之后 deny 预期缩为 extraDeny 2 名 / 为空走 nothingToHide 正常态；逻辑未改；字节以本表为准）
@@ -149,9 +149,9 @@ $expected = [ordered]@{
     'file-info.mjs'       = 40696  # 2026-12-23 实测（撤掉从 FsVersion 拆段取 mtime：rc.5 FsInfo 无公开 mtime 字段；MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限不变）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
     'compat.mjs'          = 76029   # 2026-12-23 实测：detectControlApi 的 wait_agent 探测从 tools.definitions()（rc.5 已删）改读 tools.getAll(undefined)；字节以本表为准
-    'package.json'        = 1651  # 2026-12-24 实测（LF 入库口径）：version 1.2.4，files[] 28 项；无 BOM
-    'README.md'           =  16878  # 2026-12-21 实测（1.2.3 现状；skipSizeCheck）
-    'CHANGELOG.md'        = 172916  # 2026-12-24 实测（含 1.2.4 条；skipSizeCheck）
+    'package.json'        = 1651  # 2026-12-24 实测（LF 入库口径）：version 1.2.5，files[] 28 项；无 BOM
+    'README.md'           =  18725  # 2026-12-24 实测（1.2.5 现状；skipSizeCheck）
+    'CHANGELOG.md'        = 175693  # 2026-12-24 实测（含 1.2.5 条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28022  # 记录值（2026-12-21 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -853,6 +853,36 @@ try {
     if ($cordisRaw -match '(?m)^\s*-\s*(run_code|cua_run_code)\s*$') {
         [void]$personaProblems.Add('cordis.patch.yml 出现 run_code / cua_run_code 的列表条目行')
     }
+    # 2026-12-24（1.2.5）：协调者不挂 tool-fs 的 read/write/edit、不挂 tool-fs-search。
+    # 为什么必须锁住：rc.5 的 tool-fs 注册 read/write/edit/apply_patch 时各带一段 `tool:<name>`
+    # guidance，tool-fs-search 注册 glob/grep 同样带；这些段只要工具在本 scope registered()
+    # 就会渲染，**不看 root allow**（allow 只裁工具面）⇒ 无 config 的 tool-fs 会把 6 条
+    # `Use the read tool…` 漏进系统提示。修法照宿主 minimal 预设：tool-fs 只留 readImage
+    # （read_image 是协调者保留名，必须在 allow 里 —— 见上面 24 名断言）；tool-fs-search 一行不留。
+    # 反断言：整个 patch 只允许 1 条 tool-fs 挂载行，且它必须带 config 四键（挡住「又加一条无 config」）。
+    $fsMounts = [regex]::Matches($cordisRaw, '(?m)^[ \t]*- id:[ \t]*tool-fs[ \t]*$')
+    if ($fsMounts.Count -ne 1) {
+        [void]$personaProblems.Add("cordis.patch.yml 的 tool-fs 挂载行应为 1 条，实际 $($fsMounts.Count) 条（0 = read_image 一起没了；>1 = 有人又加了一条无 config 的）")
+    } else {
+        $fsBlock = [regex]::Match($cordisRaw, '(?ms)^[ \t]*- id:[ \t]*tool-fs[ \t]*\r?\n(.*?)(?=^[ \t]*- id:[ \t]*|\z)')
+        $fsBody = ''
+        if ($fsBlock.Success) { $fsBody = $fsBlock.Groups[1].Value }
+        if ($fsBody -notmatch '(?m)^[ \t]*config[ \t]*:') {
+            [void]$personaProblems.Add('cordis.patch.yml 的 tool-fs 行缺 config（无 config 时 read/write/edit 默认全开，6 条 tool:* guidance 会漏进系统提示）')
+        }
+        foreach ($kvPair in @(@('read', 'false'), @('readImage', 'true'), @('write', 'false'), @('edit', 'false'))) {
+            $kvRe = '(?m)^[ \t]*' + $kvPair[0] + '[ \t]*:[ \t]*' + $kvPair[1] + '[ \t]*$'
+            if ($fsBody -notmatch $kvRe) {
+                [void]$personaProblems.Add(("cordis.patch.yml 的 tool-fs config 缺 " + $kvPair[0] + ': ' + $kvPair[1] + '（协调者只留 read_image；read/write/edit 一律 false）'))
+            }
+        }
+        if ($fsBody -match '(?m)^[ \t]*disabled[ \t]*:[ \t]*true[ \t]*$') {
+            [void]$personaProblems.Add('cordis.patch.yml 的 tool-fs 被整行 disabled（会把 read_image 一起关掉；应只关 read/write/edit）')
+        }
+    }
+    if ($cordisRaw -match '(?m)^[ \t]*- id:[ \t]*tool-fs-search[ \t]*$' -or $cordisRaw -match '(?m)^[ \t]*name[ \t]*:[ \t]*["'']?@deepseek-ai/dsh-tool-fs-search') {
+        [void]$personaProblems.Add('cordis.patch.yml 仍挂 tool-fs-search（glob/grep 的 tool:* guidance 会一起漏进系统提示；chat/minimal 预设都不挂它）')
+    }
 } catch {
     [void]$personaProblems.Add('读取失败: ' + $_.Exception.Message)
 }
@@ -860,7 +890,7 @@ if ($personaProblems.Count -gt 0) {
     Report 'FAIL' '5/5' '人格/遮蔽静态断言' ($personaProblems -join '; ')
     [void]$script:verdicts.Add('人格/遮蔽静态断言未过')
 } else {
-    Report 'OK' '5/5' '人格/遮蔽静态断言' ("人格 $($personaParas.Count) 段；needle $($personaNeedles.Count) 全中；反断言 0；section-mute 已挂载；tool-registry-native allow 24 名（无 run_code/cua_run_code）")
+    Report 'OK' '5/5' '人格/遮蔽静态断言' ("人格 $($personaParas.Count) 段；needle $($personaNeedles.Count) 全中；反断言 0；section-mute 已挂载；tool-registry-native allow 24 名（无 run_code/cua_run_code）；tool-fs 只留 readImage（read/write/edit 关）、tool-fs-search 未挂")
 }
 
 # -- 5b/5 offline-only copy gate (read-only; hit = FAIL, never WARN) -----------------
