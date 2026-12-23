@@ -137,7 +137,7 @@ export const CTX_FALLBACK_RATIO = 0.8
  * 工具面兜底探测的**重试节流**（ms）。
  *
  * 为什么需要：冷启动时 `agentPresets` 服务与 session header 都还读不到，工具面也
- * 可能尚未组装完（`tools.visible()` 返回空表）⇒ 探测得到 `false`。此前这个结果被
+ * 可能尚未组装完（`tools.getAll()` 返回空表）⇒ 探测得到 `false`。此前这个结果被
  * 一次写死缓存（装快照时探一次，之后永不重探）：哪怕工具面 200 ms 后就绪，快照里
  * 也再不会出 `[CONTEXT-STATE]`。现在 `false` 只是「还没确认」，按本间隔重新探测；
  * 一旦探到 `true` 就一直沿用（黑猪协调者的工具面不会「不再是黑猪」）。
@@ -319,7 +319,7 @@ function presetAllows(ctx, agent) {
  * 2026-12-15 加的工具面兜底：纯冷启动时 agentPresets 服务 / session header 都读不到，
  * presetAllows(...) 返回 undefined，此时必须允许下面两处把 entry.active 置真。
  * 判据来源：isBlackpigToolSurface(ctx, agent) 在可见工具名里命中
- * blackpig_progress_update（tools.visible / tools.names / tools.getAll 逐路读；
+ * blackpig_progress_update（公开的 tools.getAll 读；
  * 只有黑猪协调者工具面带它，子代理 / 普通会话面没有）。
  * 明确的 false 不兜底；工具面读不到时 isBlackpigToolSurface 自己 warn 并返回 false
  *（信息不足，保持不激活）。
@@ -582,67 +582,32 @@ async function isBlackpigToolSurface(ctx, agent) {
  * @param ctx - 插件上下文。
  */
 function warnNoToolSurface(ctx) {
-  warnOf(ctx)('could not read the tool surface (tools.visible / tools.names / tools.getAll all unavailable); skipping the context reminder check for this session')
+  warnOf(ctx)('could not read the tool surface (tools.getAll unavailable); skipping the context reminder check for this session')
 }
 
 /**
  * 一个 agent 的可见工具名集合（**能力探测**，rc.2 无 `tools.resolve()`）。
  *
- * 取数顺序（逐路 try，第一个能给出**非空**名字集合的一路说了算）：
- *   ① `tools.visible(agent)` —— 已按 restriction 过滤的可见面（Map，key 是工具名）；
- *   ② `tools.names(agent)` —— `{ known, restrictable }` 取并集（不反映 restriction，只作兜底）；
- *   ③ `tools.getAll(agent)` —— 可见工具定义数组（取 `.name`）。
+ * 取数口径（2026-12-23，去 TS 私有名）：只读公开的 `tools.getAll(agent)` —— rc.5 里它返回
+ * 该 scope **过完 restriction** 的可见工具定义数组（取 `.name`；`dsh-tools/src/index.ts:387-389`）。
+ * `tools.visible()` / `tools.names()` 是 rc.5 源码里的 TS 私有方法（不对外承诺），已不再调用。
  *
  * 读不到就当否（`undefined` ⇒ 调用方 false）：这里是能力探测，不是 fail-open ——
- * 否则会给非黑猪会话注入黑猪提醒。
+ * 否则会给非黑猪会话注入黑猪提醒。`getAll` 会抛 `ToolRegistryUnavailableError`（根未就绪 /
+ * 已卸载）⇒ 逐路 try 兜住并返回 `undefined`，**不当空集静默**。
  *
  * @param tools - `ctx.get('tools')` 服务。
  * @param agent - 宿主 Agent（也是合法的 ScopeKey）。
- * @returns 名字集合；三路全读不到、或面是空的（组装未完成）⇒ `undefined`。
+ * @returns 名字集合；读不到、或面是空的（组装未完成）⇒ `undefined`。
  */
 function toolNamesOf(tools, agent) {
-  for (const read of [visibleNamesOf, knownNamesOf, allNamesOf]) {
-    let names
-    try { names = read(tools, agent) } catch { continue }
-    if (names === undefined || names === null || names.size === 0) continue
+  try {
+    const names = allNamesOf(tools, agent)
+    if (names === undefined || names === null || names.size === 0) return undefined
     return names
+  } catch {
+    return undefined
   }
-  return undefined
-}
-
-/**
- * 读 `tools.visible(scope)` 的工具名集合（已按 restriction 过滤的可见面，Map）。
- *
- * @param tools - 工具服务。
- * @param agent - 宿主 Agent。
- * @returns `Set<string>`；没有这条 API 或形状不对时 `undefined`。
- */
-function visibleNamesOf(tools, agent) {
-  if (typeof tools?.visible !== 'function') return undefined
-  const visible = tools.visible(agent)
-  if (visible === undefined || visible === null || typeof visible.keys !== 'function') return undefined
-  const names = new Set()
-  for (const name of visible.keys()) if (typeof name === 'string' && name !== '') names.add(name)
-  return names
-}
-
-/**
- * 读 `tools.names(scope)` 的 `known`（+ `restrictable`）并集（不反映 restriction，只作兜底）。
- *
- * @param tools - 工具服务。
- * @param agent - 宿主 Agent。
- * @returns `Set<string>`；没有这条 API、形状不对或集合为空时 `undefined`。
- */
-function knownNamesOf(tools, agent) {
-  if (typeof tools?.names !== 'function') return undefined
-  const view = tools.names(agent)
-  if (view === undefined || view === null) return undefined
-  const names = new Set()
-  for (const raw of [view.known, view.restrictable]) {
-    if (raw === undefined || raw === null || typeof raw[Symbol.iterator] !== 'function') continue
-    for (const name of raw) if (typeof name === 'string' && name !== '') names.add(name)
-  }
-  return names.size === 0 ? undefined : names
 }
 
 /**

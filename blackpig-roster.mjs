@@ -705,8 +705,9 @@ async function collectLive(ctx, selfId, options = {}) {
   }
   const presets = get('agentPresets')
   const tools = get('tools')
-  // 0.3.0：工具面读取是 `tools.visible(scope)`；`tools.view` 已移除。
-  if (typeof presets?.acquireScope !== 'function' || typeof tools?.visible !== 'function') return null
+  // 0.3.0-rc.5：工具面读取走公开的 `tools.getAll(scope)`（`tools.view` 早已移除；
+  // `tools.visible()` / `tools.names()` 是 TS 私有方法，不自造依赖）。
+  if (typeof presets?.acquireScope !== 'function' || typeof tools?.getAll !== 'function') return null
 
   const skills = get('skills')
   // B1（2026-12-15）：`ensure(agent, signal?)` 必须带调用方 agent —— 空参在 rc.2 上必抛
@@ -857,7 +858,7 @@ async function collectLive(ctx, selfId, options = {}) {
       // ⚠️ 2026-12-13 修 `mode-342f6ca1: — [unknown]` 的两半，这里说的是第二半（第一半在 renderRows）：
       //
       //   ① 注册面可能是**合法空集**。`dsh-bp-worker-restrict` 在 `agent/created` 里对
-      //      「整个 registry」挂 deny，之后 `tools.visible(lease.key)` 就只剩 0 项 ——
+      //      「整个 registry」挂 deny，之后 `tools.getAll(lease.key)` 就只剩 0 项 ——
       //      实测同一时刻该 preset 真会话的请求头里是 14 项。所以空注册面既不是
       //      「取数失败」，也不能拿来当这一行的结论。
       //   ② 原来的写法把这个 0 直接塞进 `names`，于是 `toolNames.length === 0` 这个
@@ -867,7 +868,26 @@ async function collectLive(ctx, selfId, options = {}) {
       // 现在：先做三级取数（②缓存 ③请求头实测），**只有一条都没拿到**时才知道真的没有；
       // 到那一步还没拿到就报 `live:false`（真·取数失败，保持 `[unknown]` 的含义不变）。
       // 注册面只在「请求头确实拿到了」时用来补漏（本地工具没进请求头的那些）。
-      const registeredNames = [...tools.visible(lease.key).keys()]
+      // 2026-12-23（rc.5）：`tools.visible()` 是 TS 私有名，改用公开的
+      // `tools.getAll(lease.key)` 取 `.name`。这里的 key 是 **preset scope key**，
+      // 宿主在根未就绪/已卸载时会抛 `ToolRegistryUnavailableError` ⇒ try/catch 当
+      // 「注册面不可用」（空列表）并留 warning，绝不中断这一行的取数。
+      let registeredNames = []
+      try {
+        const registered = tools.getAll(lease.key)
+        if (Array.isArray(registered)) {
+          registeredNames = registered
+            .map((definition) => definition?.name)
+            .filter((name) => typeof name === 'string' && name !== '')
+        } else {
+          warn('tools.getAll(scope) returned no tool list for a preset scope; the registered surface is treated as empty')
+        }
+      } catch (error) {
+        warn(
+          'reading the registered tool surface (tools.getAll) failed for a preset scope: ' +
+            (error instanceof Error ? error.message : String(error)),
+        )
+      }
       const names = registeredNames
       let skillNames = []
       try {
@@ -3488,7 +3508,7 @@ export function apply(ctx, config) {
     if (live === null) {
       return {
         ok: true,
-        message: 'live roster unavailable: tools.visible is missing (0.3.0 tool surface API)',
+        message: 'live roster unavailable: tools.getAll is missing (0.3.0 tool surface API)',
         degraded: ['live-roster-unavailable'],
       }
     }

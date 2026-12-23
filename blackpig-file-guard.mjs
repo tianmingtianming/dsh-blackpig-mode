@@ -120,8 +120,9 @@ const GONE_CAP = 16
 //    用内存 WeakMap（`lib/index.js` 的 `observed`），重启归零 —— 正是本任务要
 //    避开的坑。基线必须落盘。
 // ③ **γ（写时 `ctx.fs.stat` 现取 version）解决「写前一刻的真实状态」**。
-//    基线是过去时，写前必须现取当前指纹与之比；`version` 的构成
-//    `dev:ino:size:mtimeNs:ctimeNs` 由 `dsh-fs-local` 自己给 stale guard 用。
+//    基线是过去时，写前必须现取当前指纹与之比。`version`（`FsVersion`）是**不透明** token：
+//    rc.5 `dsh-fs/src/types.ts` 明写 consumers MUST NOT interpret it，所以本守卫只做整串
+//    相等比较、绝不拆段解读（无公开 mtime 字段；2026-12-23 核实）。
 // ④ **基线自身不能再是共享大文件**：每次写都读整份 JSON 再写回，等于把我们要修
 //    的同一类并发写冲突搬进守卫自己的存储。所以一文件一记录，各写各的。
 // ⑤ **逃生口不需要额外状态**：read 成功就会通过 ① 把基线刷新到当前版本，所以
@@ -136,9 +137,10 @@ const GONE_CAP = 16
 //
 // ── 指纹的可靠性 ──────────────────────────────────────────────────────────────
 //
-// git 官方文档承认：同一秒内连续写两次，mtime 可能不变 ⇒ 只比 mtime 会漏。
-// 宿主的 version 还带 `size` 与 `ctimeNs`，已经能兜住绝大多数；这是宿主
-// `dsh-fs-local` 自己给 stale guard 用的同一枚 token，跟它保持一致即可。
+// 指纹用宿主 `ctx.fs.stat` 返回的 `FsVersion` 整串比较（不拆段、不解读）：它是宿主给
+// stale guard 用的同一枚 token，内部包含什么由后端决定（rc.5 `dsh-fs/src/types.ts`：
+// "consumers MUST NOT interpret this token"），跟它保持一致即可。内容哈希另有一层
+// `FS_STALE_OLD_VERSION_WRITE` 兜底（见下），不靠拆指纹。
 
 /** 错误码：文件自上次读写后已被改过（陈旧基线）。 */
 export const FS_STALE_WRITE_BASELINE = 'FS_STALE_WRITE_BASELINE'
@@ -437,7 +439,7 @@ function normalizeCrlf(text) {
 /**
  * 内容哈希：`sha256(归一化后的 UTF-8 文本)`，hex 小写。
  *
- * 与指纹（`dev:ino:size:mtimeNs:ctimeNs`）正交：指纹回答「文件被碰过没有」，
+ * 与指纹（宿主的 `FsVersion` 不透明 token）正交：指纹回答「文件被碰过没有」，
  * 内容哈希回答「这份内容是不是以前出现过的那一版」。两者都用 `node:crypto`，
  * 不新增依赖。
  *
@@ -975,33 +977,17 @@ function sweepStaleRecords(warn) {
   return { removed }
 }
 
-/** 把 `dev:ino:size:mtimeNs:ctimeNs` 拆成可读差异，供拒绝文案用。 */
+/**
+ * 指纹差异文案（供拒绝文案用）。
+ *
+ * 0.3.0-rc.5 起 `FsVersion` 是**不透明** token：`dsh-fs/src/types.ts` 对它写的是
+ * "consumers MUST NOT interpret this token"，`FsInfo` 也只有 `version` / `type` / `size`
+ * ——**没有公开的 mtime 字段**。旧实现按 `:` 拆成 `dev:ino:size:mtimeNs:ctimeNs` 再报
+ * size / mtime / ctime / inode 差异，那是在解读不透明 token，rc.5 不许；这里只把两枚
+ * token 原样对照（相等即「没变过」，不等就把两个值都给出来）。
+ */
 function readableDiff(baseline, current) {
-  const split = (token) => {
-    const parts = String(token).split(':')
-    return {
-      dev: parts[0], ino: parts[1], size: parts[2], mtimeNs: parts[3], ctimeNs: parts[4],
-    }
-  }
-  const before = split(baseline)
-  const after = split(current)
-  const notes = []
-  if (before.size !== after.size) {
-    const b = Number(before.size)
-    const a = Number(after.size)
-    if (Number.isFinite(b) && Number.isFinite(a)) {
-      notes.push(`size ${b} -> ${a} (${a - b >= 0 ? '+' : ''}${a - b} bytes)`)
-    } else {
-      notes.push(`size ${before.size} → ${after.size}`)
-    }
-  }
-  if (before.mtimeNs !== after.mtimeNs) notes.push(`mtime changed (${before.mtimeNs} -> ${after.mtimeNs})`)
-  if (before.ctimeNs !== after.ctimeNs && before.mtimeNs === after.mtimeNs) {
-    notes.push(`ctime changed (${before.ctimeNs} -> ${after.ctimeNs})`)
-  }
-  if (before.ino !== after.ino) notes.push(`inode changed (${before.ino} -> ${after.ino}; file was replaced, not rewritten in place)`)
-  if (notes.length === 0) notes.push(`fingerprint ${baseline} -> ${current}`)
-  return notes.join('; ')
+  return `fingerprint ${baseline} -> ${current}`
 }
 
 /** 相对秒数（文案要素 b）。 */
@@ -1014,7 +1000,7 @@ function ageSeconds(at, now) {
  * 组装 `FS_STALE_WRITE_BASELINE` 的拒绝文案。四要素缺一不可：
  *   (a) 文件路径；
  *   (b) 你这个基线是几秒前拿到的、此后它被改过；
- *   (c) 当前指纹 vs 基线指纹的可读差异（size / mtime / inode）；
+ *   (c) 当前指纹 vs 基线指纹（两枚不透明 version token 原样对照）；
  *   (d) 可执行的下一步：重新 `read` 再改；确要整文件覆盖就在 brief 里声明。
  */
 function staleRefusalMessage(target, baseline, current, now) {
@@ -1369,17 +1355,24 @@ function shellRootOf(actor) {
 /**
  * 读一个 agent 的显示名（派活时的 `description`）。
  *
- * `dsh-subagent` 把 `blackpig_subagent_preset` 的 `description` 作为 `label` 冻进子会话的
- * `subagent/descriptor`（`dsh-tool-subagent/lib/index.js:470`），宿主自己的
- * `describe()` 也是从这个投影取 label 的。这里按同样路径读、全程兜错：
- * label 只是**给人看的补充信息**，读不到就退到 id 前缀，绝不因此影响判定。
+ * 宿主 0.3.0-rc.5 的读法：`dsh-subagent` 把 `subagent/descriptor` 折进 `sessionProjections`
+ * 的 `subagent` 投影（`dsh-subagent/src/projection.ts:180-193`，key 是 `'subagent'`，
+ * wire 值是 `{ mode, label?, seq } | null`），宿主自己就是
+ * `ctx.sessionProjections.getProjections(session, ['subagent']).values.subagent` 这样取
+ * （`dsh-subagent/src/manager.ts:612`、`dsh-api-session-controller/src/commands.ts:502-505`）。
+ * 旧实现 `projections.get('subagentIdentity').stateOf(...)` 的投影 key 与方法在 rc.5 都不存在，
+ * 只会静默读不到。全程兜错：label 只是**给人看的补充信息**，读不到就退到 id 前缀，
+ * 绝不因此影响判定。
  */
 function labelOf(agent) {
   try {
     const projections = agent?.ctx?.get?.('sessionProjections')
-    const projection = projections?.get?.('subagentIdentity')
-    const state = projection?.stateOf?.(agent?.session)
-    const label = state?.identity?.label
+    const session = agent?.session
+    if (projections === undefined || projections === null) return undefined
+    if (session === undefined || session === null) return undefined
+    if (typeof projections.getProjections !== 'function') return undefined
+    const snapshot = projections.getProjections(session, ['subagent'])
+    const label = snapshot?.values?.subagent?.label
     if (typeof label === 'string' && label !== '') return label
   } catch {
     // 读不到就是没有：下面退到 id 前缀。
@@ -2062,18 +2055,18 @@ function composedPresetOf(ctx, agent) {
  * 「面读到了但是**空的**」也算 `undefined`：组装还没跑完时可见面会是空 Map，那是「还不知道」，
  * 不是「确认没有」—— 把空面当 `false` 会让调用方在错误的时机下结论。
  *
- * ⚠️ 为什么不能只读 `tools.schemas()`：宿主 0.3.0-rc.2 **已删除**该方法（迁移说明原文：
- * `schemas()` / `definitions()` 没有替代方法，`ctx.tools.getAll()` 列出的是根注册表的条目）。
- * 只认旧 API 时这里在 rc.2 上恒 `undefined`，而 `scopeToolReachable()` 旧代码把 `undefined`
- * 当「加闸」—— 注释写着「读不到 ⇒ 放行」，代码实际 fail-closed，声明闸在 rc.2 上静默焊死。
+ * ⚠️ 宿主 0.3.0-rc.5 的 `tools` 服务**没有** `schemas()` / `definitions()`（rc.2 起删除；
+ * rc.5 实测 `dsh-tools/src/index.ts` 只剩 `register` / `get` / `getAll` 等公开方法）。
+ * 只认旧 API 时这里恒 `undefined`，而 `scopeToolReachable()` 旧代码把 `undefined`
+ * 当「加闸」—— 注释写着「读不到 ⇒ 放行」，代码实际 fail-closed，声明闸会静默焊死。
+ * 所以 `schemas()` 那一支已整段删除（在 rc.5 是永不进的分支，只会误导后来人以为还有旧路）。
  *
- * 取数顺序（逐路 try；任何一路抛错 / 形状不对就换下一路）：
- *   ① `tools.schemas(scope)` —— 0.2.x 的旧路，**存在就优先**（向后兼容，行为不变）；
- *   ② `tools.visible(scope)` —— 0.3.0 的**已按 restriction 过滤**的可见面（Map，key 是工具名），
- *      最贴近「这个 agent 真能不能调到」；
- *   ③ `tools.getAll(scope)` —— 根注册表条目（`ToolDefinition[]`，带 `.name`）；
- *   ④ `tools.names(scope)` —— `{ restrictable, known }`；`known` 含本层注册、`restrictable` 只含
- *      继承层，两个都并进来（这一步**不**反映 restriction，只作最后兜底）。
+ * 取数口径（2026-12-23，去 TS 私有名）：只读公开的 `tools.getAll(scope)`（rc.5 里它返回
+ * 该 scope **过完 restriction** 的可见条目，`ToolDefinition[]`，每条带 `.name`；
+ * `dsh-tools/src/index.ts:387-389`）。`tools.visible()` / `tools.names()` 是 TS 私有方法
+ * （rc.5 源码里仍是 `private`，不对外承诺），已不再调用。
+ * `getAll()` 会抛 `ToolRegistryUnavailableError`（`selectBaseRoot()` 找不到根时）—— **必须
+ * 当「读不到」**（本函数返回 `undefined`），绝不能吞成空集再被当成「确认没有」。
  *
  * @returns `true` / `false` / `undefined`（读不到工具面）。
  */
@@ -2081,31 +2074,16 @@ function toolSurfaceHas(agent, toolName) {
   try {
     const tools = agent?.ctx?.tools
     if (tools === undefined || tools === null || typeof tools !== 'object') return undefined
-    // ① 向后兼容：0.2.x 的 schemas()（0.3.0-rc.2 已删除，所以只在它还在时才走这一路）。
-    if (typeof tools.schemas === 'function') {
-      for (const arg of [agent, undefined]) {
-        let schemas
-        try {
-          schemas = tools.schemas(arg)
-        } catch {
-          continue
-        }
-        if (!Array.isArray(schemas)) continue
-        return schemas.some((schema) => schema?.name === toolName)
-      }
+    // 唯一公开取数路：`getAll(scope)`。抛错 / 形状不对 ⇒ 读不到（undefined），不当空集。
+    let names
+    try {
+      names = allNamesOf(tools, agent)
+    } catch {
+      names = undefined
     }
-    // ②③④ 0.3.0 的三条取数路：第一个能给出**非空**工具面的一路说了算。
-    for (const read of [visibleNamesOf, allNamesOf, knownNamesOf]) {
-      let names
-      try {
-        names = read(tools, agent)
-      } catch {
-        continue
-      }
-      if (names === undefined || names === null) continue
-      if (names.size === 0) continue // 空面 = 还没组装完，不是「确认没有」。
-      return names.has(toolName)
-    }
+    if (names === undefined || names === null) return undefined
+    if (names.size === 0) return undefined // 空面 = 还没组装完，不是「确认没有」。
+    return names.has(toolName)
   } catch {
     // 读不到就返回 undefined，由调用方按「判不出来」处理。
   }
@@ -2113,21 +2091,7 @@ function toolSurfaceHas(agent, toolName) {
 }
 
 /**
- * 读 `tools.visible(scope)` 的工具名集合（0.3.0 的已过滤可见面，Map）。
- *
- * @returns `Set<string>`；该宿主没有这条 API 或形状不对时 `undefined`。
- */
-function visibleNamesOf(tools, agent) {
-  if (typeof tools?.visible !== 'function') return undefined
-  const visible = tools.visible(agent)
-  if (visible === undefined || visible === null || typeof visible.keys !== 'function') return undefined
-  const names = new Set()
-  for (const name of visible.keys()) if (typeof name === 'string' && name !== '') names.add(name)
-  return names
-}
-
-/**
- * 读 `tools.getAll(scope)` 的工具名集合（根注册表条目；原生根下是每个可见工具）。
+ * 读 `tools.getAll(scope)` 的工具名集合（rc.5 公开 API；原生根下是每个可见工具）。
  *
  * @returns `Set<string>`；该宿主没有这条 API 或形状不对时 `undefined`。
  */
@@ -2141,27 +2105,6 @@ function allNamesOf(tools, agent) {
     if (typeof name === 'string' && name !== '') names.add(name)
   }
   return names
-}
-
-/**
- * 读 `tools.names(scope)` 的 `known`（+ `restrictable`）集合。
- *
- * ⚠️ 这一路**不反映** restriction：`restrict()` 摘掉的工具仍可能出现在 `known` 里。所以它排在
- * `visible()` / `getAll()` 之后，只在前两条都读不到时兜底 —— 宁可答「有」让闸门多拦一次可声明
- * 的调用（模型会看到 `scope-required` 并补声明），也不要在这一路上答「没有」把闸门整层关掉。
- *
- * @returns `Set<string>`；该宿主没有这条 API、形状不对或集合为空时 `undefined`。
- */
-function knownNamesOf(tools, agent) {
-  if (typeof tools?.names !== 'function') return undefined
-  const view = tools.names(agent)
-  if (view === undefined || view === null) return undefined
-  const names = new Set()
-  for (const raw of [view.known, view.restrictable]) {
-    if (raw === undefined || raw === null || typeof raw[Symbol.iterator] !== 'function') continue
-    for (const name of raw) if (typeof name === 'string' && name !== '') names.add(name)
-  }
-  return names.size === 0 ? undefined : names
 }
 
 /** 进程内缓存：`sessionId → 'yes' | 'no'`（preset 与父子关系在一个会话里不会变）。 */
@@ -2228,8 +2171,8 @@ function scopeToolReachable(agent, warn = () => {}) {
     warnToolSurfaceOnce(
       agent,
       warn,
-      `could not read this session's tool surface (none of the host's tool-surface reads — schemas, visible, ` +
-        `getAll, names — answered with a usable name list), so the declaration gate is SKIPPED for it. ` +
+      `could not read this session's tool surface (the host's public getAll read — ` +
+        `or the legacy visible read — did not answer with a usable name list), so the declaration gate is SKIPPED for it. ` +
         `Skipping is deliberate: gating on a surface we cannot read would block every write of an agent ` +
         `that may not even have "${SCOPE_TOOL_NAME}".`,
     )
@@ -2960,10 +2903,9 @@ const SCOPE_TOOL_DESCRIPTION = [
   '',
   'Pass `readOnly: true` only for calls that modify nothing (a query, a listing, a status check). Declaring readOnly is a promise, not a formality — be sure those calls write nothing.',
   '',
-  'Examples of things that are NOT read-only (examples, not the full list):',
-  'npm install / pnpm add / yarn / any install, update or add · commit, checkout, reset, clean, merge, rebase, stash · running any script (node x.mjs, python x.py) · > >> | Set-Content Out-File New-Item Copy-Item Move-Item Remove-Item mkdir rm mv cp · build, package or deploy · curl -o, tar -x, unzip',
+  'Examples (not the full list): `npm install` / `pnpm add`, `git commit` / `reset` / `clean`, `node x.mjs`, `mkdir`, `curl -o`, `tar -x`.',
   '',
-  'Think about what the command actually does, not whether it matches this list — a command that matches nothing here can still write.',
+  'Think about what the command actually does, not whether it matches a list — a command that matches nothing here can still write.',
   '',
   'Not sure? Declare paths or dirs instead. Declaring readOnly on calls that write is how two workers corrupt the same file without noticing.',
   '',
@@ -2993,7 +2935,7 @@ function describeToolsService(tools) {
   } catch {
     // keys 读不到就保持 '(unreadable)'。
   }
-  const shape = ['register', 'include', 'visible', 'getAll', 'schemas', 'execute']
+  const shape = ['register', 'include', 'getAll', 'get', 'restrict', 'guard', 'execute']
     .map((key) => `${key}=${typeof tools[key]}`)
     .join(' ')
   return `object keys=[${keys}] ${shape}`
@@ -4122,7 +4064,7 @@ export function apply(ctx, config) {
         // 整个哈希计算包 try/catch：失败只跳过、绝不抛 —— 监听器抛错会污染读写。
         //
         // ⚡ read 热路径的短路（2026-12-06）：先读旧记录，**指纹没变 ⇒ 内容必然没变**
-        // （指纹含 dev/ino/size/mtimeNs/ctimeNs），直接复用 prev.history / prev.latestHash，
+        // （指纹 = 宿主那枚不透明 `FsVersion`，只做整串相等比较），直接复用 prev.history / prev.latestHash，
         // **不读盘、不算 sha256**。否则每读一次文件（哪怕只读 10 行）都要把整份文件再读
         // 一遍并哈希，读放大跟文件大小成正比。10 分钟内的重复观察连 sidecar 都不重写
         // （只按 `STALE_REFRESH_MS` 的粒度刷新 `at`，与写前判定同一口径）。

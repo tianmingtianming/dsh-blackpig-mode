@@ -256,7 +256,7 @@ export function readCatalogVersion(ctx, override) {
  *      有 agent → 新版；只有 agent_id → 旧版。
  *   2. SUBAGENT_CATALOG_VERSION（能拿到时）：>= 3 是新版（v3 加了 name），
  *      <= 1 是旧版。注意 rc.1 的本地 catalog 是 0，外部执行是 2，所以用 3 作阈值。
- *   3. ctx.tools.definitions(undefined) 里有没有 wait_agent —— 只作参考，不作判据。
+ *   3. 根注册表里有没有 wait_agent —— 只作参考，不作判据。
  *      实测（rc.1 安装包 app.asar 内 dsh-experimental-tool-agent-team/lib/index.js）
  *      rc.1 的团队插件就已经注册了 wait_agent，所以它的存在与否在两代之间
  *      不具区分力。把它当判据会把 rc.1 误判成新版。
@@ -293,8 +293,15 @@ export function detectControlApi(ctx, opts = {}) {
   }
 
   // ── 判据 3：wait_agent 是否存在（只记录，不参与结论）──
+  // rc.5 的 tools 服务没有 `definitions()` / `schemas()`（`dsh-tools/src/index.ts` 只有
+  // register / get / getAll / visible / names 等）。旧探针 `definitions?.(undefined)` 在 rc.5
+  // 恒为 undefined ⇒ `hasWaitAgent` 永远是 false（虚假信号）。改用公开的 `getAll(undefined)`
+  // 读根注册表条目；只有该 API 也缺席时才退回旧 `definitions()`。
   try {
-    const definitions = ctx?.tools?.definitions?.(undefined)
+    const tools = ctx?.tools
+    let definitions
+    if (typeof tools?.getAll === 'function') definitions = tools.getAll(undefined)
+    else if (typeof tools?.definitions === 'function') definitions = tools.definitions(undefined)
     signals.hasWaitAgent =
       Array.isArray(definitions) && definitions.some((entry) => entry?.name === 'wait_agent')
   } catch (error) {

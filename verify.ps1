@@ -121,37 +121,37 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-21 对齐 1.2.3）：package.json 的 files[] 共 28 项（1.2.2 起含 blackpig-effort-ceiling.mjs），
+    # 覆盖口径（2026-12-24 对齐 1.2.4）：package.json 的 files[] 共 28 项（1.2.2 起含 blackpig-effort-ceiling.mjs），
     # **全部**在这张表里；表内共 29 项（files[] 28 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    =  54579  # 2026-12-21 实测（1.2.3：人格加 [s01] 整数/字符串与 names 报错口径；skipSizeCheck：以 5/5 段数+needle 为准）
+    'cordis.patch.yml'    =  54705  # 2026-12-24 实测（新增 preset 级 tool-registry-native allow 行：协调者保留集全量 24 名，root 级过滤整张注册表含本层注册的 cua_run_code → 协调者工具面 15→14 项；skipSizeCheck：以 5/5 段数+needle+allow 断言为准）
     'blackpig-subagent-model.mjs' = 37591  # 2026-12-21 实测（1.2.2：readCallerEffortCeiling + rootSessionIdOf 提取；provider/model opaque 值不变）
     'client.js'           = 86834  # 2026-12-21 实测（1.2.2：panelSummaryOf 六项计数/超时独立标签/打开会话按钮/panelOpenChildSession；不渲染原始请求不变）
-    'guard-v10.mjs'       =  231725  # 2026-12-18 实测（RC4 setRoot 退出清理本 agent 根选择记录 + 切回黑猪补装过滤 root；字节以本表为准）
-    'blackpig-roster.mjs' = 286885  # 2026-12-21 实测（1.2.3：match schema indices 收整数或 sNN 字符串 + 回执列 unknown 名字/索引；字节以本表为准）
+    'guard-v10.mjs'       =  217692  # 2026-12-24 实测（仅注释：preset 级 allow root 之后 deny 预期缩为 extraDeny 2 名 / 为空走 nothingToHide 正常态；逻辑未改；字节以本表为准）
+    'blackpig-roster.mjs' = 287955  # 2026-12-23 实测（collectLive 能力门与注册面读法从 tools.visible() 改公开 tools.getAll(scope)，preset scope 抛错当不可用并 warn；字节以本表为准）
     'tool-first-match.mjs' =   10204  # 2026-12-21 实测（1.2.3：parseIndex 收 sNN + 未知名字入 unknown + canonicalNeed 规范化比较；字节以本表为准）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 46358  # 2026-12-21 实测（1.2.2：结构化 close:true 解析；writeMissions 先淘汰已回报记录并返回 evictedSlugs/evictedReported/evictedOpen）
     'blackpig-effort-ceiling.mjs' = 11712  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
-    'blackpig-ctx-reminder.mjs' =  29441  # 2026-12-21 实测（1.2.2：工具面兜底探测节流重试 TOOL_SURFACE_RETRY_MS；skipSizeCheck）
+    'blackpig-ctx-reminder.mjs' =  27961  # 2026-12-23 实测（工具面探测只留公开 tools.getAll(agent)，读不到=undefined 不当空集；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4488  # 2026-12-21 实测（1.2.2：CLOSE 只认结构化；正文 task:<slug> CLOSE 不再抽成任务 id；hasCloseDirective 删除）
-    'blackpig-task-list.mjs' = 123591  # 2026-12-21 实测（1.2.2：超时扫描单槽 owner + recoverTaskListFromLedger + timeout 文案；字节以本表为准）
-    'blackpig-coverage-gate.mjs' = 16280  # 2026-12-15 实测（rc.2 无 tools.resolve ⇒ visible/names/getAll 三路探测；字节以本表为准）
+    'blackpig-task-list.mjs' = 123906  # 2026-12-23 实测（续派 accepted 命中 answered 条目时回退 checking + worker running（dropped 仍跳过）；detail 参数描述删；字节以本表为准）
+    'blackpig-coverage-gate.mjs' = 14558  # 2026-12-23 实测（工具面探测只留公开 tools.getAll(agent)，读不到=undefined 不当空集；字节以本表为准）
     'blackpig-msg-ack.mjs' =  34303  # 2026-12-16 实测（timeout 后可被真实 claimed/discarded 确认）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
-    'blackpig-file-guard.mjs' =   215969  # 2026-12-18 q20 实测（只读 shell 命令先豁免/影子记录 + 受控工人 pwsh 描述/开场提示 + 缩短 scope-required + readOnly 冻结结果提示回落 + 下游异常 await 释放；查看器白名单接线已撤销；SCOPE_EXEMPT 39→45，写锁/审批/既有声明不变；字节以本表为准）
+    'blackpig-file-guard.mjs' =   213814  # 2026-12-23 实测（rc.5 静默点：删 tools.schemas() 死分支、subagentIdentity 改 sessionProjections.getProjections(session,['subagent'])、FsVersion 不再拆段；toolSurfaceHas 只留公开 getAll；blackpig_scope 示例块缩短；字节以本表为准）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   =   144529  # 2026-12-21 实测（1.2.2：超时定时器交给 task-list 单槽，按原名 re-export 常量；字节以本表为准）
-    'subtalk.mjs'         = 94667  # 2026-12-21 实测（1.2.2：close:true 结构化控制 + judgeEffortCeiling 续派闸；字节以本表为准）
-    'file-info.mjs'       = 44610  # 2026-12-01 收尾实测：MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限 + mtime（原 44460）
+    'subtalk.mjs'         = 91007  # 2026-12-23 实测（去 tools.names().restrictable 求交：delegated child 隐藏 interrupt 工具直接 restrict({deny})；字节以本表为准）
+    'file-info.mjs'       = 40696  # 2026-12-23 实测（撤掉从 FsVersion 拆段取 mtime：rc.5 FsInfo 无公开 mtime 字段；MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限不变）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
-    'compat.mjs'          = 75482   # 2026-12-17 实测：复用闸共用判据 + 目标错误不再教 todo_write entry；字节以本表为准
-    'package.json'        = 1651  # 2026-12-21 实测（LF 入库口径）：version 1.2.3，files[] 28 项；无 BOM
+    'compat.mjs'          = 76029   # 2026-12-23 实测：detectControlApi 的 wait_agent 探测从 tools.definitions()（rc.5 已删）改读 tools.getAll(undefined)；字节以本表为准
+    'package.json'        = 1651  # 2026-12-24 实测（LF 入库口径）：version 1.2.4，files[] 28 项；无 BOM
     'README.md'           =  16878  # 2026-12-21 实测（1.2.3 现状；skipSizeCheck）
-    'CHANGELOG.md'        = 167215  # 2026-12-21 实测（含 1.2.3 条；skipSizeCheck）
+    'CHANGELOG.md'        = 172916  # 2026-12-24 实测（含 1.2.4 条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28022  # 记录值（2026-12-21 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -749,6 +749,9 @@ $personaNeedles = @(
     'never fabricate or predict its result'
     # 2026-12-21 1.2.3: skill label / name refusal wording (persona L74).
     'Skill indices print as `[s01]`: pass the integer `1` or the string `"s01"` in `skills.indices`'
+    # 2026-12-23 FAIL P7：这句（"只报子代理实际给出的内容、不把未核实说法升级成事实"）删后真请求里无承载，
+    # 已从 git 还原到人格 L82 —— 正向 needle 锁住不许再删（含分号与后半句的小写 never）。
+    'Report only what a subagent actually gave you and never upgrade an unverified claim into a fact you state to the user; never call a subagent stalled without evidence'
 )
 $personaBanned = @(
     'roster, not a liveness probe'
@@ -760,6 +763,19 @@ $personaBanned = @(
     'All returned" means every dispatched subagent'
     'Close a batch when every dispatched subagent'
     'you asked these N items'
+    # 2026-12-23 人格再精简：这些句子已删（规则归 blackpig_subagent_preset / blackpig_send_to_subagent
+    # 的 schema），反断言锁住不许回灌。
+    # 例外（FAIL P7）：`Report only what a subagent actually gave you …` 句已从 git 还原
+    # （删掉后真请求里无承载），故不在反断言里，改由 $personaNeedles 正向锁住。
+    'the full format and evidence rules are in the tool schema'
+    'A worker at or above 65% context is not offered for new work'
+    'One parameter, two accepted values'
+    'tracks dispatched tasks only (add an entry when you decide to dispatch'
+    'may cap child reasoning strength'
+    'reasoning_effort` takes a real id'
+    'report_mode` — one of'
+    'must be passed explicitly on every real dispatch'
+    'where omitting `reasoning_effort` keeps the worker''s current effort'
 )
 # <<< PERSONA_ASSERTIONS
 $personaProblems = New-Object System.Collections.ArrayList
@@ -807,6 +823,36 @@ try {
     }
     if (-not $cordisRaw.Contains('id: section-mute')) { [void]$personaProblems.Add('cordis.patch.yml 缺 section-mute 挂载行') }
     if (-not ($cordisRaw -match '(?ms)- id: skill-filesystem\s*\r?\n\s*name: "@deepseek-ai/dsh-skill-filesystem"\s*\r?\n\s*disabled: true')) { [void]$personaProblems.Add('cordis.patch.yml skill-filesystem 未禁用（协调者应不加载任何 skill）') }
+    # 2026-12-24：preset 级 tool-registry-native（allow 白名单）—— 协调者 14 项基线的机制保证。
+    # 为什么必须正向锁住：rc.5 的 restrict() 只隐藏继承层工具，本层注册的 cua_run_code 摘不掉
+    # （实测协调者 15 项）；preset 级 root 的 allow 过滤整张注册表（含本层），协调者回到 14 项。
+    # allow 必须 = 协调者保留集全量（guard-v10 的 DEFAULT_KEEP + keep 配置 + TEAM_CONTROL_TOOLS
+    # + 计划模式条件工具 exit_plan_mode；宁多勿漏，未注册名无副作用），且绝不能含
+    # run_code / cua_run_code。注释里会写这两个名字解释原因，所以反断言只判 allow 名单与
+    # 列表条目行，不判全文（不误报注释）。
+    $allowMatch = [regex]::Match($cordisRaw, '(?ms)- id: tool-registry-native\s*\r?\n\s*name: "@deepseek-ai/dsh-tool-registry-native"\s*\r?\n\s*config:\s*\r?\n\s*allow:\s*\[([^\]\r\n]*)\]')
+    if (-not $allowMatch.Success) {
+        [void]$personaProblems.Add('cordis.patch.yml 缺 preset 级 tool-registry-native 的 allow 行（协调者工具面收不回 14 项，cua_run_code 会留在面上）')
+    } else {
+        $coordinatorAllow = @($allowMatch.Groups[1].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        foreach ($allowNeed in @(
+            'read_image', 'blackpig_file_info', 'blackpig_send_to_subagent', 'blackpig_stop_subagent',
+            'subagent', 'subagent_fork', 'blackpig_subagent_preset', 'blackpig_query',
+            'blackpig_new_task_list', 'blackpig_progress_update',
+            'send_message', 'list_agents', 'interrupt_agent',
+            'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
+            'ask_user_question', 'todo_write', 'present', 'exit_plan_mode',
+            'create_goal', 'get_goal', 'update_goal'
+        )) {
+            if ($coordinatorAllow -notcontains $allowNeed) { [void]$personaProblems.Add("tool-registry-native allow 缺协调者保留名 $allowNeed") }
+        }
+        foreach ($allowForbidden in @('run_code', 'cua_run_code')) {
+            if ($coordinatorAllow -contains $allowForbidden) { [void]$personaProblems.Add("tool-registry-native allow 不得含 $allowForbidden") }
+        }
+    }
+    if ($cordisRaw -match '(?m)^\s*-\s*(run_code|cua_run_code)\s*$') {
+        [void]$personaProblems.Add('cordis.patch.yml 出现 run_code / cua_run_code 的列表条目行')
+    }
 } catch {
     [void]$personaProblems.Add('读取失败: ' + $_.Exception.Message)
 }
@@ -814,7 +860,7 @@ if ($personaProblems.Count -gt 0) {
     Report 'FAIL' '5/5' '人格/遮蔽静态断言' ($personaProblems -join '; ')
     [void]$script:verdicts.Add('人格/遮蔽静态断言未过')
 } else {
-    Report 'OK' '5/5' '人格/遮蔽静态断言' ("人格 $($personaParas.Count) 段；needle $($personaNeedles.Count) 全中；反断言 0；section-mute 已挂载")
+    Report 'OK' '5/5' '人格/遮蔽静态断言' ("人格 $($personaParas.Count) 段；needle $($personaNeedles.Count) 全中；反断言 0；section-mute 已挂载；tool-registry-native allow 24 名（无 run_code/cua_run_code）")
 }
 
 # -- 5b/5 offline-only copy gate (read-only; hit = FAIL, never WARN) -----------------
@@ -1151,15 +1197,74 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
     if (Test-Path -LiteralPath $guardV10Path -PathType Leaf) {
         $guardV10Text = Get-Content -LiteralPath $guardV10Path -Raw -Encoding UTF8
         if (-not $guardV10Text.Contains("'blackpig_query'")) { [void]$worklogProblems.Add('guard-v10.mjs 的 DEFAULT_KEEP 缺 blackpig_query') }
-        # 2026-12-18 RC4 tools.setRoot 兼容：退出黑猪必须清掉 guard 自己的 agent-scope
-        # 根选择记录（否则 session scope 留下 unavailable 的最近 root），切回黑猪须补装过滤 root。
+        # 2026-12-23（rc.5 公开 API）：自制过滤 root（createFilteredRoot / setRoot / toolRootsOf /
+        # releaseRoot / installCoordinatorRoot）已整段删除；收窄只靠 restrict({deny}) + guard()，
+        # deny 名单单调累积（denySeen）；面读取只用公开 getAll(agent)；checkGuards 同时认
+        # string 与 rc.5 的 ToolGuardDenial 对象（{reason}）。
+        $guardV10Code = (($guardV10Text -split "\r?\n") | Where-Object { -not $_.TrimStart().StartsWith('//') }) -join "`n"
+        $guardV10Code = [regex]::Replace($guardV10Code, '/\*[\s\S]*?\*/', '')
         foreach ($needle in @(
-            'const toolRootsOf = (agent) =>',
-            'state.rc4Roots === true',
-            'roots.delete(agent)',
-            'installCoordinatorRoot(agent)'
+            'const denySeen = new WeakMap()',
+            'function readVisibleToolNames(ctx, agent)',
+            'function toolRegistryReadable(ctx, agent, probeName)',
+            'function toolRegistered(ctx, agent, toolName)',
+            'const visibleNow = readVisibleToolNames(ctx, agent)',
+            'const deny = [...(denySeen.get(agent) ?? [])]',
+            'if (toolRegistered(ctx, agent, name)) deny.push(name)',
+            "const denial = tools.checkGuards({ agent, callId: 'blackpig-guard-selfcheck', name: probeName, arguments: {} })",
+            "typeof denial === 'string'",
+            "typeof denial.reason !== 'string' || denial.reason !== ''",
+            'tools.get(probeName, agent)',
+            # 2026-12-24：preset 级 allow root 先过滤后，deny 预期缩为 extraDeny 2 名或为空；
+            # 空 deny 走 nothingToHide 正常态（engaged/healthy）、执行层 keep 白名单兜底仍在 ⇒ 不误报。
+            'const nothingToHide = attempt.nothingToHide === true && deny.length === 0 && visibleOutsiders.length === 0',
+            'if (!isCoordinatorTool(toolName, agent))'
         )) {
-            if (-not $guardV10Text.Contains($needle)) { [void]$worklogProblems.Add("guard-v10.mjs 的 RC4 根选择恢复契约缺 $needle") }
+            if (-not $guardV10Text.Contains($needle)) { [void]$worklogProblems.Add("guard-v10.mjs 缺 2026-12-23 rc.5 收窄/自检断言 $needle") }
+        }
+        foreach ($legacy in @(
+            'tools.visible(', 'tools.names(', 'tools.roots', '.setRoot(', 'setRoot(',
+            'restrictableNamesOf(', 'fullToolNames(', 'createFilteredRoot', 'installCoordinatorRoot',
+            'releaseRoot(', 'toolRootsOf', 'ROOT_KEEP'
+        )) {
+            if ($guardV10Code.Contains($legacy)) { [void]$worklogProblems.Add("guard-v10.mjs 仍依赖宿主 TS 私有名或自制过滤根: $legacy") }
+        }
+    }
+    # 2026-12-23：其余模块同样不许再调 TS 私有名 tools.visible() / tools.names()。
+    foreach ($pair in @(
+        @('subtalk.mjs', @('tools.names(', 'tools.visible(')),
+        @('blackpig-file-guard.mjs', @('tools.visible(', 'tools.names(')),
+        @('blackpig-coverage-gate.mjs', @('tools.visible(', 'tools.names(')),
+        @('blackpig-ctx-reminder.mjs', @('tools.visible(', 'tools.names(')),
+        @('blackpig-roster.mjs', @('tools.visible(', 'tools.names('))
+    )) {
+        $modPath = Join-Path $pkgDir $pair[0]
+        if (-not (Test-Path -LiteralPath $modPath -PathType Leaf)) { continue }
+        $modText = Get-Content -LiteralPath $modPath -Raw -Encoding UTF8
+        $modCode = (($modText -split "\r?\n") | Where-Object { -not $_.TrimStart().StartsWith('//') }) -join "`n"
+        $modCode = [regex]::Replace($modCode, '/\*[\s\S]*?\*/', '')
+        foreach ($legacy in $pair[1]) {
+            if ($modCode.Contains($legacy)) { [void]$worklogProblems.Add("$($pair[0]) 仍调用 TS 私有名 $legacy") }
+        }
+    }
+    if (Test-Path -LiteralPath $subtalkPath -PathType Leaf) {
+        $subtalkLiveText = Get-Content -LiteralPath $subtalkPath -Raw -Encoding UTF8
+        if (-not $subtalkLiveText.Contains('tools.restrict({ deny: requestedDeny })')) {
+            [void]$worklogProblems.Add('subtalk.mjs 缺公开 restrict({ deny }) 直接提交（2026-12-23 去私有名口径）')
+        }
+    }
+    $rosterPrivPath = Join-Path $pkgDir 'blackpig-roster.mjs'
+    if (Test-Path -LiteralPath $rosterPrivPath -PathType Leaf) {
+        $rosterPrivText = Get-Content -LiteralPath $rosterPrivPath -Raw -Encoding UTF8
+        foreach ($needle in @("typeof tools?.getAll !== 'function'", 'const registered = tools.getAll(lease.key)', 'tools.getAll is missing')) {
+            if (-not $rosterPrivText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 2026-12-23 公开 getAll 断言 $needle") }
+        }
+    }
+    $cgPath = Join-Path $pkgDir 'blackpig-coverage-gate.mjs'
+    if (Test-Path -LiteralPath $cgPath -PathType Leaf) {
+        $cgText = Get-Content -LiteralPath $cgPath -Raw -Encoding UTF8
+        foreach ($needle in @('function allNamesOf(tools, agent)', 'const definitions = tools.getAll(agent)')) {
+            if (-not $cgText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-coverage-gate.mjs 缺 2026-12-23 getAll 断言 $needle") }
         }
     }
     # (d3) 批次 11：blackpig_subagent_preset 的复用 / CLOSE / 降级回执。
@@ -1199,11 +1304,14 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'export async function resumeProviderGate',
             'export function providerAvailabilityGateOf',
             'RESUME_PROVIDER_UNKNOWN',
-            'The blackpig task list tracks dispatched tasks only; todo_write is only for multi-stage, cross-round, dependency, or batched execution plans, not a per-worker id book.'
+            'The blackpig task list tracks dispatched tasks only; todo_write is only for multi-stage, cross-round, dependency, or batched execution plans, not a per-worker id book.',
+            # 2026-12-23：wait_agent 探测改用 rc.5 的公开 getAll(undefined)（definitions() 已删）。
+            'definitions = tools.getAll(undefined)'
         )) {
         if ($compatText.Contains('your todo_write entry')) { [void]$worklogProblems.Add('目标错误文案仍在教 todo_write entry（与待办归属冲突）') }
             if (-not $compatText.Contains($needle)) { [void]$worklogProblems.Add("复用闸实现缺 $needle（compat.mjs）") }
         }
+        if ($compatText.Contains('tools?.definitions?.(undefined)')) { [void]$worklogProblems.Add('compat.mjs 仍把 rc.5 已删的 tools.definitions() 当唯一 wait_agent 探针') }
         # 闸一必须「宁放勿拦」：unknown 分支必须返回 ok:true（不许把查询失败当不可用）。
         if (-not $compatText.Contains('availability.state !== RESUME_PROVIDER_UNAVAILABLE')) {
             [void]$worklogProblems.Add('闸一把 unknown 当成了不可用（应只在 state === unavailable 时拦）')
@@ -1235,6 +1343,10 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         $fileInfoText = Get-Content -LiteralPath $fileInfoPath -Raw -Encoding UTF8
         foreach ($needle in @('const MAX_ENTRIES = 200', 'const MAX_BYTES = 8192', 'const MAX_PATHS = 256')) {
             if (-not $fileInfoText.Contains($needle)) { [void]$worklogProblems.Add("file-info.mjs 缺 $needle") }
+        }
+        # 2026-12-23：rc.5 FsInfo 无公开 mtime 字段、FsVersion 不许解读 ⇒ 撤掉从 version 拆段取 mtime。
+        foreach ($legacy in @('mtimeOf(', 'parsed from FsInfo.version mtimeNs', 'mtimeFields')) {
+            if ($fileInfoText.Contains($legacy)) { [void]$worklogProblems.Add("file-info.mjs 仍在拆不透明 FsVersion 取 mtime: $legacy") }
         }
     }
 
@@ -1393,6 +1505,13 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($needle in $messageBriefNeedles) {
             if (-not $subtalkText.Contains($needle)) { [void]$worklogProblems.Add("blackpig_send_to_subagent 的 message 参数缺 brief 契约说明段 $needle") }
         }
+        # 2026-12-23：message 参数删掉 `(one per line)` 与「an unlabelled message cannot be executed safely because」两段。
+        if (-not $subtalkText.Contains('the worker cannot see this conversation, so a brief missing any of the three is refused with `brief-not-structured`. ')) {
+            [void]$worklogProblems.Add('subtalk.mjs 的 message 参数缺 brief-not-structured 拒绝句（2026-12-23 文案）')
+        }
+        foreach ($legacy in @('an unlabelled message cannot be executed safely', '(one per line)')) {
+            if ($subtalkText.Contains($legacy)) { [void]$worklogProblems.Add("subtalk.mjs 仍含 2026-12-23 已删的 message 文案: $legacy") }
+        }
         foreach ($legacy in @('The message must carry `TASK:` / `INPUT:` / `OUT:` labels', 'one missing any of them is refused with `brief-not-structured` and nothing is sent.')) {
             if ($subtalkText.Contains($legacy)) { [void]$worklogProblems.Add("subtalk.mjs 仍含 q19 已删重复句: $legacy") }
         }
@@ -1478,11 +1597,19 @@ process.exit(failures === 0 ? 0 : 1)
             'judgeEffortChoice(effortCatalog, effortRaw)',
             'report_mode: {',
             'reasoning_effort: {',
-            'closeMission, parseCloseDirective'
+            'closeMission, parseCloseDirective',
+            # 2026-12-23：close / report_mode / reasoning_effort 三段文案改成指向 blackpig_subagent_preset 同规则。
+            'Control call: same `close: true` semantics as `blackpig_subagent_preset`',
+            'Same enum and rules as `blackpig_subagent_preset`',
+            'Same rules as `blackpig_subagent_preset`',
+            'says `effort-applied-send-failed` - do not blind-resend.'
         )) {
             if (-not $bpSubtalkText.Contains($needle)) { [void]$worklogProblems.Add("subtalk.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
         }
-        foreach ($legacy in @('hasCloseDirective', 'parseCloseDirective(args?.task', 'parseCloseDirective(args?.message')) {
+        foreach ($legacy in @('hasCloseDirective', 'parseCloseDirective(args?.task', 'parseCloseDirective(args?.message',
+            # 2026-12-23：旧的长文案已替换，不许回灌。
+            'Reasoning effort for the target worker', 'HARD CAP: the user may set a child reasoning strength',
+            '(aim ~500 characters)', 'This boolean is the ONLY way to close from this tool')) {
             if ($bpSubtalkText.Contains($legacy)) { [void]$worklogProblems.Add("subtalk.mjs 仍含 1.2.1 正文 CLOSE 猜测: $legacy") }
         }
     }
@@ -1577,6 +1704,22 @@ process.exit(failures === 0 ? 0 : 1)
         }
         foreach ($needle in @('const STALE_MAX_FILES = RETAIN.staleGuard.maxFiles', 'const STALE_TTL_MS = RETAIN.staleGuard.ttlMs', 'FS_STALE_OLD_VERSION_WRITE')) {
             if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 $needle") }
+        }
+        # ── 2026-12-23 rc.5 静默点（宿主 0.3.0-rc.5 app.asar 实查：dsh-tools 无 schemas()/definitions()；
+        #    dsh-subagent 的投影 key 是 'subagent'，值是 {mode,label?,seq}|null；dsh-fs 的 FsInfo 无公开
+        #    mtime 字段、FsVersion 不许解读）──
+        foreach ($needle in @(
+            "const snapshot = projections.getProjections(session, ['subagent'])",
+            'function readableDiff(baseline, current) {',
+            'return `fingerprint ${baseline} -> ${current}`',
+            'Examples (not the full list): `npm install` / `pnpm add`',
+            "['register', 'include', 'getAll', 'get', 'restrict', 'guard', 'execute']",
+            'function allNamesOf(tools, agent)'
+        )) {
+            if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 1.4.0 rc.5 断言 $needle") }
+        }
+        foreach ($legacy in @('tools.schemas', "get?.('subagentIdentity')", 'mtimeNs', 'ctimeNs', 'Examples of things that are NOT read-only')) {
+            if ($guardCode.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 仍含 rc.5 已失效/违规的旧写法: $legacy") }
         }
 
         # ── 2026-12-14 批次 2.5：目录声明闸（scope）口径 ──
@@ -1790,7 +1933,10 @@ process.exit(failures === 0 ? 0 : 1)
             'if (slot.sweeping === true) return []',
             'evicted at the ${MISSIONS_ITEMS_MAX}-entry ledger cap, or CLOSEd',
             'checking stays refused fail-closed (checking-needs-worker)',
-            'armQuestionTimeoutSweep()'
+            'armQuestionTimeoutSweep()',
+            # 2026-12-23 面板续派 bug：accepted 续派命中 answered 条目时回退 checking、worker 回 running；dropped 仍跳过。
+            "if (item.status === 'dropped') continue",
+            "item.status = 'checking'"
         )) {
             if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺 $needle") }
         }
@@ -1800,7 +1946,10 @@ process.exit(failures === 0 ? 0 : 1)
             'parseCompletionNote',
             'target.consultation === true',
             'Set `consultation: true` ONLY for a pure discussion',
-            'wait until every worker on it settles (reported / failed / empty-report / timeout), and if you are not certain, do not answer.'
+            'wait until every worker on it settles (reported / failed / empty-report / timeout), and if you are not certain, do not answer.',
+            # 2026-12-23：续派跳过 answered 的旧分支与 detail 参数长描述已删，不许回灌。
+            "if (item.status === 'answered' || item.status === 'dropped') continue",
+            'Pass true for the FULL list (all items, including unchanged completed ones)'
         )) {
             if ($taskListText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 仍含已删除旧串: $legacy") }
         }

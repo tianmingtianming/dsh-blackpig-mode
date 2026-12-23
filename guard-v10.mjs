@@ -30,13 +30,16 @@
  *
  * ── 为什么不写死黑名单 ──────────────────────────────────────────────────────
  *
- * `tools.restrict()` 对未知名字会抛错（拿 `restrictableNames` 校验，该集合 =
- * 全局层 + 祖先层，不含本层、不含 run_code）。所以反过来做：
+ * 2026-12-23（宿主 0.3.0-rc.5）：只靠两条**公开** API —— `tools.restrict({ deny })`
+ * （隐藏）+ `tools.guard()`（硬拒）。rc.5 的 `restrict()` 明写 "`deny` accepts any name,
+ * so a scope can deny a tool before anything offers it"（`dsh-tools/src/index.ts:267-268`），
+ * 所以 deny 可以带尚未注册的名字。反过来做（不是写死黑名单）：
  *
- *     deny = 该 scope 当前可见集 − 保留集
+ *     deny = 单调累积表（历次「该 scope 现可见集 − 保留集」的并集）
  *
- * 于是名单里每个名字都必然存在，`restrict()` 不会抛错；以后任何新插件注册的工具
- * 也默认对大脑关闭，无需改这个文件。
+ * 现可见集只读公开的 `tools.getAll(agent)`；限制装上后被隐藏的名字不再出现在 getAll 里，
+ * 所以名单必须**单调累积**（见 apply 里的 `denySeen`）——新注册的工具在下次 sync 补进。
+ * 以后任何新插件注册的工具也默认对大脑关闭，无需改这个文件。
  *
  * ⚠️ 团队工具相关共 7 个名字 = 4 个 `team_task_*`（由 `tool-agent-team` 注册在 agent
  * 自己的 scope 上，**restrict 摘不掉、也不能出现在 deny 里**，所以必须在保留集里）
@@ -80,19 +83,16 @@ export const inject = ['tools']
  *
  * ── 为什么必须存在这张表 ──────────────────────────────────────────────────────
  *
- * `tools.restrict()` 在**当时还没注册的工具名**上会直接抛错（宿主
- * dsh-tools/lib/index.js 的 restrict()：
- *   const known = this.view(scope).restrictableNames;
- *   const unknown = [...allow, ...deny].filter(name => !known.has(name));
- *   if (unknown.length > 0) throw new Error(`tools.restrict() names unknown global tool ...`);
- * ）。历史上「改个 deny 列表插件就不启动」就是这个抛错把插件构造带崩了。
+ * 历史上 `tools.restrict()` 在**当时还没注册的工具名**上会直接抛错（旧宿主拿
+ * 内部 `restrictableNames` 校验 allow/deny 里的每个名字，未知就 `throw new Error(...)`）。
+ * 「改个 deny 列表插件就不启动」就是那个抛错把插件构造带崩了。
  *
- * 修法分两层，缺一不可：
- *   ① **不再让它抛**：调用前先与 `view(scope).restrictableNames` 求交，
- *      未知名单独记 error；外层再包 try/catch 兜住宿主未来的任何变化。
- *   ② **不许假装成功**：catch 住之后「守卫没装上」这个事实必须落到一个
- *      **可读的状态**里，而不是只打一条日志就过去 —— 日志是给人看的，
- *      状态是给程序用的（启动自检、诊断脚本都从这里读）。
+ * rc.5（0.3.0-rc.5）起 `restrict({ deny })` 明写 "`deny` accepts any name"
+ * （`dsh-tools/src/index.ts:267-268`）⇒ 未知名不再抛；只有 `allow` 里的名字还要求是继承集里的。
+ * 本守卫只用 `deny`。仍然保留两道防线：
+ *   ① **不让它炸**：整个 `restrict()` 调用包 try/catch（error 原文带 scope + deny 名单）。
+ *   ② **不许假装成功**：「守卫没装上」这个事实必须落到一个**可读的状态**里，
+ *      而不是只打一条日志就过去 —— 日志是给人看的，状态是给程序用的（启动自检、诊断脚本都从这里读）。
  *
  * ⚠️⚠️ 2026-11-06（P0-1 / P0-3）：上面「Lead 首条上下文」那条通道**曾经不可靠**。
  * 旧实现往 `decision.contexts` 追加一条带 `required: true` 的项，但宿主在 runtime-context
@@ -190,50 +190,6 @@ function recordGuardInstallStatus(sessionId, record) {
   if (typeof sessionId !== 'string' || sessionId === '') return false
   GUARD_INSTALL_STATUS.set(sessionId, record)
   return true
-}
-
-/**
- * 从 agent scope 读 `restrictableNames`（`restrict()` 校验名字时用的同一个集合）。
- *
- * 为什么不用别的来源：`view(scope).restrictableNames` 是**未经过滤**的完整继承集
- * （全局层 + 祖先层，不含本层），与 restrict() 内部校验逐字一致 —— 拿它求交，
- * 提交上去的名字就不可能触发 unknown 抛错。
- *
- * @param tools - agent.ctx.tools。
- * @param agent - 目标 agent（作为 view 的 scope）。
- * @returns Set<string> 或 undefined（当前版本没有这条路）。
- */
-function restrictableNamesOf(tools, agent) {
-  if (tools === undefined || tools === null || typeof tools.names !== 'function') return undefined
-  let names
-  try {
-    names = tools.names(agent)?.restrictable
-  } catch (error) {
-    ctxSafeError(`reading tools.names(scope) threw: ${error instanceof Error ? error.message : String(error)}`)
-    return undefined
-  }
-  if (names === undefined || names === null || typeof names[Symbol.iterator] !== 'function') return undefined
-  const set = new Set()
-  for (const name of names) {
-    if (typeof name === 'string' && name !== '') set.add(name)
-  }
-  return set
-}
-
-/**
- * 在没有 ctx 的辅助函数里记 error（restrictableNamesOf 这类纯函数用）。
- *
- * 只写 console：这些函数可能在任何 ctx 之外被调用（启动自检、单测）。
- * 真实安装路径上的错误由调用方带 ctx.logger 再记一遍完整上下文。
- *
- * @param message - 完整消息。
- */
-function ctxSafeError(message) {
-  try {
-    console.error(`blackpig-guard: ${message}`)
-  } catch {
-    // 不允许抛。
-  }
 }
 
 /** 本守卫所属的 preset id。 */
@@ -430,17 +386,14 @@ const DEFAULT_KEEP = [
 ]
 
 /**
- * `setRoot()` 过滤 registry 的白名单 = 上面 `DEFAULT_KEEP` 的 24 项。
- *
- * 刻意**不另抄一份**：抄一份就会与 `DEFAULT_KEEP` 漂移，而两处判据不一致
- * 是本文件反复强调过的故障形态（可见面 24 项、执行层却按另一张表放行）。
- * 用同一份数组，改 `DEFAULT_KEEP` 时 root 白名单自动跟着变。
- *
- * 与 `keep`（DEFAULT_KEEP + `config.keep` 追加项）的区别：root 白名单只认
- * 通用 24 项，部署追加的第三方工具**不会**被 root 放行 —— 这是本改动的既定口径
- * （见任务书「白名单 = DEFAULT_KEEP 那 24 项，别自己增减」）。
+ * 2026-12-23：自制的「过滤 root」（`ROOT_KEEP` / `createFilteredRoot()` / `setRoot()`）
+ * 已整段删除 —— 它依赖宿主 `tools.roots` 私有表与 `tools.setRoot()` 的根选择语义。
+ * 收窄现在只靠两条**公开** API：`tools.restrict({ deny })`（隐藏）+ `tools.guard()`（硬拒），
+ * deny 名单按「单调累积」维护（见 `sync()` 里的 `denySeen`）：每次用 `tools.getAll(agent)`
+ * 的现可见名单减去 retain 集并入 deny，之后新注册的工具在下次 sync 补进。
+ * rc.5 的 `restrict({ deny })` 明写 "`deny` accepts any name"（`dsh-tools/src/index.ts:267-268`），
+ * 所以累积名单里带尚未注册的名字也不会抛。
  */
-const ROOT_KEEP = new Set(DEFAULT_KEEP)
 
 /**
  * 绝不执行、也绝不放行的那批工具名 —— 见上方 `DEFAULT_KEEP` 的反向清单。
@@ -1391,18 +1344,17 @@ function isDelegatedChild(agent) {
  */
 
 /**
- * 读一个 agent scope 当前**可见**的工具名（滤掉 `run_code`：PTC 保留传输名）。
+ * 一个 agent 当前**可见**的公开工具名（滤掉 `run_code`：PTC 保留传输名）。
  *
- * ⚠️⚠️ 性能（2026-11-03）：**必须走 `view(agent).visible`，不能用 `schemas(agent)`**。
- * 宿主 `schemas(scope)` = `[...view(scope).visible.values()].map(d => schemaOf(d, true))`，
- * 每个可见工具都要 `snapshotJsonValue` **深拷贝一遍 `parameters`**。而本函数在
- * `post-execute → sync()` 里跑（每次工具调用至少一次、重算路径两次）。
- * 名字集合与 `schemas()` **逐字等价**（它投影的就是这个 Map），只是零拷贝。
+ * 2026-12-23（rc.5）：只读公开的 `tools.getAll(scope)` —— 它返回该 scope **过完 restriction**
+ * 的可见条目（`dsh-tools/src/index.ts:387-389`），每条带 `.name`；不调用 TS 私有方法
+ * （`tools.visible()` / `tools.names()` 在 rc.5 源码里仍是 `private`）。
  *
- * 兜底：`view` 取不到 / 抛错（agent 已销毁等）时退回 `schemas()`，都取不到才返回
- * `[]` —— **任何情况下都不抛**。
+ * ⚠️ `getAll()` 在根缺失 / 已卸载时抛 `ToolRegistryUnavailableError`
+ * （`index.ts:383/483`）⇒ **必须当「读不到」**：本函数返回 `undefined`（不是空数组），
+ * 由调用方按「判不出来」处理；空数组只表示「读到了但面是空的」。
  */
-function visibleToolNames(ctx, agent) {
+function readVisibleToolNames(ctx, agent) {
   const candidates = []
   const scoped = agent?.ctx?.tools
   if (scoped !== undefined && scoped !== null) candidates.push(scoped)
@@ -1414,143 +1366,103 @@ function visibleToolNames(ctx, agent) {
   }
 
   for (const tools of candidates) {
-    const names = visibleNamesOf(tools, agent)
-    if (names.length > 0) return names
+    const names = allNamesOf(tools, agent) // undefined = 读不到；[] = 读到了但空
+    if (names !== undefined) return names
   }
-  return []
+  return undefined
 }
 
 /**
- * 从一个工具注册表读可见工具名（`visibleToolNames` 的单来源实现）。
+ * 读公开 `tools.getAll(scope)` 的工具名（`ToolDefinition[]` → `.name`）。
+ *
+ * 抛错 / 形状不对 ⇒ `undefined`（读不到），**绝不当空集**。
  *
  * @param tools - 注册表（scoped 或全局）。
  * @param agent - 视角；`undefined` = 全局视角。
- * @returns 工具名数组；取不到时 `[]`（绝不抛）。
+ * @returns `string[] | undefined`（不含 run_code）。
  */
-function visibleNamesOf(tools, agent) {
-  // 首选：0.3.0 的 `visible(agent)` 直接返回 Map（不深拷贝）。
-  // 依据：dsh-agent-loop 用 `createScope(loopCtx, this)`，ScopeKey 就是 agent 对象，
-  // 因此 `visible(agent)` 与 0.2.2 的 `view(agent).visible` 等价。
+function allNamesOf(tools, agent) {
+  if (tools === undefined || tools === null || typeof tools.getAll !== 'function') return undefined
+  let definitions
   try {
-    const visible = typeof tools?.visible === 'function' ? tools.visible(agent) : undefined
-    if (visible !== undefined && visible !== null && typeof visible.keys === 'function') {
-      const names = []
-      for (const name of visible.keys()) {
-        if (typeof name !== 'string' || name === '') continue
-        if (name === 'run_code') continue
-        names.push(name)
-      }
-      if (names.length > 0) return names
-    }
+    definitions = tools.getAll(agent)
   } catch {
-    // 落到下面的 getAll() 兜底。
+    return undefined
   }
-
-  // 兜底：`getAll(agent)`（0.3.0 的根注册表条目；schemas()/sdkSchemas() 已移除）。
-  try {
-    if (typeof tools?.getAll === 'function') {
-      const defs = tools.getAll(agent)
-      if (Array.isArray(defs)) {
-        const names = []
-        for (const def of defs) {
-          const toolName = def?.name
-          if (typeof toolName !== 'string' || toolName === '') continue
-          if (toolName === 'run_code') continue
-          names.push(toolName)
-        }
-        if (names.length > 0) return names
-      }
-    }
-  } catch {
-    // 全部取不到 → 返回 []。
+  if (!Array.isArray(definitions)) return undefined
+  const names = []
+  for (const definition of definitions) {
+    const toolName = definition?.name
+    if (typeof toolName !== 'string' || toolName === '') continue
+    if (toolName === 'run_code') continue
+    names.push(toolName)
   }
-  return []
+  return names
 }
 
 /**
- * 读**未过滤的完整继承集**（全局层 + 祖先层，**不含本层**）。
+ * 「工具注册表读得到」的旁证（供 fail-closed 自检等需要证明「空面 ≠ 读不到」的地方用）。
  *
- * ⚠️⚠️ 这是本模块最重要的一处宿主耦合，写错会直接让整套限制失效：
+ * 任一成立即证明注册表**可读**（而不是「面恰好是空」）：
+ *   ① `tools.getAll(agent)` 返回数组（哪怕是空数组）；
+ *   ② 公开的 `tools.get(probeName, agent)` **不抛** —— 它返回 `undefined` 只说明该名字没注册，
+ *      只有根缺失 / 已卸载才抛 `ToolRegistryUnavailableError`（`dsh-tools/src/index.ts:369-375`）。
  *
- * - `tools.schemas(agent)` 返回 `view(agent).visible` —— **已被 restriction 过滤**。
- *   用它算 deny，第一次装完后 deny 恒为空 → 限制在每次 sync 时被卸掉且不重装（振荡）。
- *
- * - `tools.schemas()`（不传 agent）只取**全局层**，**不含 preset 祖先层**。
- *   而 pwsh / write / edit / glob / web_* 恰恰注册在 preset 祖先层上 →
- *   用它会漏掉这些名字 → 既不在 deny 也不在 withheld → **两层都管不到 → 大脑可执行**。
- *   （这是修上一处振荡时引入的严重回归，第 2 轮源码审计指出后已核实。）
- *
- * - 正确来源是 `view(scope).restrictableNames`：它遍历 `this.layers.global.tools`
- *   **加上** chainLayers 里除 own 之外的每一层，且**不经过 admits 过滤**。
- *   这正是 `restrict()` 自己校验名字时用的同一个集合（宿主源码：
- *   `const known = this.view(scope).restrictableNames; ... throw unknown global tool`），
- *   所以用它算 deny 与 restrict 的语义天然一致 —— 不会多算、也不会漏算。
- *
- * @param ctx - 插件上下文。
- * @param agent - 目标 agent（用于取它自己的 scope 链）。
- * @returns 工具名数组（不含 run_code）。
+ * @param probeName - 一个已知的 retain 名（如 `blackpig_subagent_preset`）。
+ * @returns 读得到 `true` / 两路都失败 `false`。
  */
-function fullToolNames(ctx, agent) {
-  let registry
+function toolRegistryReadable(ctx, agent, probeName) {
+  const visible = readVisibleToolNames(ctx, agent)
+  if (visible !== undefined) return true
+  const candidates = []
+  const scoped = agent?.ctx?.tools
+  if (scoped !== undefined && scoped !== null) candidates.push(scoped)
   try {
-    registry = ctx.get('tools')
+    const registry = ctx.get('tools')
+    if (registry !== undefined && registry !== null) candidates.push(registry)
   } catch {
-    return []
+    // 取不到全局注册表不算致命。
   }
-  if (registry === undefined || registry === null) return []
-
-  // 首选：restrictableNames（未过滤、含祖先层，与 restrict() 校验用同一集合）。
-  try {
-    const restrictable = typeof registry.names === 'function' ? registry.names(agent)?.restrictable : undefined
-    if (restrictable !== undefined && restrictable !== null && typeof restrictable[Symbol.iterator] === 'function') {
-      const names = []
-      for (const name of restrictable) {
-        if (typeof name !== 'string' || name === '') continue
-        if (name === 'run_code') continue
-        names.push(name)
-      }
-      if (names.length > 0) return names
+  for (const tools of candidates) {
+    if (typeof tools?.get !== 'function') continue
+    try {
+      tools.get(probeName, agent)
+      return true
+    } catch {
+      // 这一路也读不到：试下一个来源。
     }
-  } catch {
-    // 落到兜底路径。
   }
-  return fallbackToolNames(ctx, agent)
+  return false
 }
 
 /**
- * 兜底：`restrictableNames` 不可用时退到「全局层 schemas()」。
+ * 用公开的 `tools.get(name, scope)` 判一个工具名是否已注册（团队控制工具现算 deny 用）。
  *
- * ⚠️ 这条路径**会漏掉 preset 祖先层的工具**（pwsh/write/edit 等），
- * 所以它只能是最后手段。退化时 deny 变小 → withheld 也变小 → guard 的 ① 判据变弱，
- * 因此调用方必须把这次退化当作不健康状态（不设 healthy），让下次 sync 继续重试，
- * 并让 fail-closed 自检把问题喊出来。
+ * 判据保守：`get()` 返回定义 ⇒ 已注册（true）；返回 `undefined` ⇒ 未注册（false）；
+ * 抛错（注册表不可用 / 形状变化）⇒ 归还 `true` —— 宁可把一个名字写进 deny（rc.5 的
+ * `restrict({ deny })` 接受未知名，不会抛），也不要因为读不到就把团队控制工具放出来。
+ *
+ * @returns `true`（已注册或不可判定）/ `false`（确证未注册）。
  */
-function fallbackToolNames(ctx, agent) {
-  let registry
+function toolRegistered(ctx, agent, toolName) {
+  const candidates = []
+  const scoped = agent?.ctx?.tools
+  if (scoped !== undefined && scoped !== null) candidates.push(scoped)
   try {
-    registry = ctx.get('tools')
+    const registry = ctx.get('tools')
+    if (registry !== undefined && registry !== null) candidates.push(registry)
   } catch {
-    return []
+    // 取不到全局注册表不算致命。
   }
-  if (registry === undefined || registry === null) return []
-  try {
-    if (typeof registry.getAll === 'function') {
-      const defs = registry.getAll(agent)
-      if (Array.isArray(defs)) {
-        const names = []
-        for (const def of defs) {
-          const toolName = def?.name
-          if (typeof toolName !== 'string' || toolName === '') continue
-          if (toolName === 'run_code') continue
-          names.push(toolName)
-        }
-        if (names.length > 0) return names
-      }
+  for (const tools of candidates) {
+    if (typeof tools?.get !== 'function') continue
+    try {
+      return tools.get(toolName, agent) !== undefined
+    } catch {
+      return true
     }
-  } catch {
-    // 全部取不到 → 返回 []。
   }
-  return []
+  return true
 }
 
 // `isRepoWidePath()` 与 `warnIsRepoWideLookupFailure()` 已随 `grep` 一起删除
@@ -2039,6 +1951,14 @@ export function apply(ctx, config) {
   for (const entry of config?.keep ?? []) {
     if (typeof entry === 'string' && entry !== '') keep.add(entry)
   }
+  /**
+   * `tools.get(probeName, agent)` 旁证用的 retain 名（2026-12-23）。
+   *
+   * 只用来证明「注册表读得到」：`get()` 只在根缺失 / 已卸载时抛
+   * `ToolRegistryUnavailableError`，返回 `undefined` 只说明这个名字没注册（`index.ts:369-375`）。
+   * 取 keep 的第一个名字；keep 为空（配置删光了）时退回 `read_image`。
+   */
+  const keepProbeName = [...keep][0] ?? 'read_image'
 
   /**
    * **团队工具在不在，是运行时才知道的**（2026-10-31 新增，用户选方案 C）。
@@ -2049,21 +1969,14 @@ export function apply(ctx, config) {
    * 所以它们永远在。判"本部署有没有团队"只认 `team_task_create`，见下方
    * `teamAvailable()`；这张清单只用于剪枝/日志，不参与团队能力判定。
    *
-   * 问题：`keep` 里写死了这几个名字。团队插件一关，它们就不存在了，而
-   * `tools.restrict({ deny })` 会拿 `restrictableNames` 校验每个名字 ——
-   * 未知名字直接抛错，整条限制装不上（黑猪是 fail-closed，会直接失去保护）。
+   * 问题：`keep` 里写死了这几个名字。团队插件一关，它们就不存在了；旧宿主上
+   * `tools.restrict({ deny })` 会校验每个名字，未知名字直接抛错、整条限制装不上。
    *
-   * 解法：把 `keep` 先和 `restrictableNames` 求交，只保留**真实存在**的名字。
-   *   · 团队在线 → 这些名字在集合里 → 保留 → 大脑能用团队
-   *   · 团队关闭 → 不在 → 自动剔掉 → restrict 不抛错 → 大脑自动 solo
-   *
-   * ⚠️ 为什么不能用「读 agent 可见集」来判断：可见集**已经被 restrict 过滤过**，
-   * 用它做判据会得到「上次保留了什么」而不是「现在有什么」，形成自我强化的振荡。
-   * `restrictableNames` 是未过滤的完整继承集，才是权威。
-   *
-   * ⚠️ 求交只对「团队工具」生效，不能对全表生效 —— 否则本层注册的工具
-   * （`blackpig_send_to_subagent` / `blackpig_stop_subagent` / `blackpig_file_info`）不在 `restrictableNames` 里
-   * （那个集合不含本层），会被误删。
+   * rc.5 解法（2026-12-23）：`restrict({ deny })` 接受未知名（`index.ts:267-268`），
+   * 所以 **keep 不做破坏性求交**，团队控制工具（`TEAM_CONTROL_TOOLS`）每次 sync 现算：
+   *   · 团队在线 → `isCoordinatorTool` 判真 → 不进 deny → 大脑能用团队
+   *   · 团队关闭 → 进 deny（`restrict` 隐藏 + `guard` 拒执行）→ 大脑自动 solo
+   * 面名单由公开的 `tools.getAll(agent)` 现读（`restrictableNames` 已不再使用）。
    */
   const TEAM_ONLY_TOOLS = new Set([
     'team_task_create',
@@ -2077,8 +1990,8 @@ export function apply(ctx, config) {
    *
    * ⚠️ 2026-11-01：原实现会 keep.delete() —— tool-agent-team 在本守卫之后注册时，
    * 团队工具被永久剪掉，同一进程出现 29/23 两种工具面（实测）。keep 里多一个
-   * 当前不存在的名字零代价：不存在就没人能调，且它们不进 restrictableNames，
-   * restrict() 不会因未知名字抛错。
+   * 当前不存在的名字零代价：不存在就没人能调，且 rc.5 的 `restrict({ deny })`
+   * 接受未知名（`index.ts:267-268`），不会因未知名字抛错。
    */
   const pruneAbsentTeamTools = (available) => {
     const dropped = []
@@ -2263,102 +2176,36 @@ export function apply(ctx, config) {
   const tracked = new Map()
 
   /**
-   * 过滤 root 的在线状态：agent -> { root }。
+   * **单调累积**的 deny 名单：agent -> Set<工具名>（2026-12-23）。
    *
-   * `root` 三态：`undefined` = 尚未尝试；`null` = 失败或不需要（fail-open，
-   * 宿主默认 registry 原样保留）；函数 = 已装上（`setRoot()` 的 disposer）。
-   * 每个 agent 只尝试一次 —— 失败不重试，避免每次事件都刷同一条 warn。
+   * 为什么必须累积而不是每次从零算：`tools.getAll(agent)` 返回的是**已经过 restriction**
+   * 的可见面（`dsh-tools/src/index.ts:387-389` → `registrations.getAll(scope)` →
+   * `listToolCandidates(this.visible(scope))`）。限制装上以后，被隐藏的工具不再出现在
+   * getAll 里 —— 若每次只拿 getAll 现算，下一次 sync 的 deny 会缩回保留集、把刚隐藏的
+   * 工具又放出来（振荡）。所以：每次 sync 把「现可见且不在保留集」的名字**并入**这张集合，
+   * 之后永久保留；新注册的工具在下一次 sync（tools/change / pre-execute / post-execute）
+   * 出现在 getAll 里，随即被补进 deny。
+   *
+   * 两条边界：
+   *   · 团队控制工具（`TEAM_CONTROL_TOOLS`）不进这张累积表 —— 它们随团队开关显隐，
+   *     每次 sync 现算（开关关 ⇒ 进 deny；开关开 ⇒ 不在 deny，重新可见）；
+   *   · `run_code` 不进 deny（rc.5 的 `restrict()` 明确拒绝该名字，见 `index.ts:287-289`），
+   *     它由 guard 的第一条判据永久拒绝。
    */
-  const rootState = new WeakMap()
+  const denySeen = new WeakMap()
 
   /**
-   * RC4 的 ToolsService 用 `roots` WeakMap 记录每个 scope 的根选择；key 是 agent
-   * 对象（dsh-agent-loop 的 `createScope(loopCtx, this)` 用 agent 本身作 scope key）。
+   * 「被 restrict 真藏住过」的名字：agent -> Set<工具名>（2026-12-23）。
    *
-   * `tools.setRoot()` 的 disposer 在卸载时只把 `record.registry = undefined`，
-   * 记录仍留在表里并被 `selectBaseRoot()` 当成最近根 → 之后所有查询/提示词组装都抛
-   * `TOOL_REGISTRY_UNAVAILABLE`，不会回落到目标 preset 根或宿主默认根。
-   *
-   * 这里按能力探测取宿主的原始选择表；拿不到时返回 undefined，由调用方决定是否
-   * 保持过滤 root 不卸（宁可模式切走后表面仍旧收窄，也不能让会话失去工具注册表）。
-   * 只读字段/只删本 agent 一条记录，不碰任何全局配置或其它会话。
+   * 只作 fail-closed 自检的回归判据：rc.5 的 `restrict()` 只隐藏**继承层**工具，
+   * agent 自己 scope 层的注册被明确豁免（`dsh-tools/src/index.ts:263-264`："the scope's own
+   * registrations and inclusions stay visible"）。所以「deny 里的名字仍在可见面」有两种可能：
+   *   · 本层注册、restrict 摘不掉（如桌面层后注册的 `cua_run_code`）—— 合法豁免，guard 仍拒执行；
+   *   · restrict 层真的坏了 —— 继承层工具也会照样可见。
+   * 用这张表区分：**曾经被藏掉过的名字又露出来** ⇒ 真回归（FAIL-CLOSED）；
+   * 从没被藏住过的 leaked 名字 ⇒ 豁免，只 warn 一次（见自检处）。
    */
-  const toolRootsOf = (agent) => {
-    const probes = []
-    try {
-      probes.push(ctx?.reflect?.get?.('tools', false))
-    } catch {
-      // 反射不可用就试下一个来源。
-    }
-    try {
-      probes.push(ctx?.get?.('tools'))
-    } catch {
-      // 服务未就绪/不可用就试下一个来源。
-    }
-    try {
-      probes.push(agent?.ctx?.tools)
-    } catch {
-      // agent scope 的 tools getter 可能抛错：不影响其它来源。
-    }
-    for (const service of probes) {
-      try {
-        const roots = service?.roots
-        if (roots !== undefined && roots !== null && typeof roots.delete === 'function') return roots
-      } catch {
-        // 该来源的 roots getter 抛错则试下一个。
-      }
-    }
-    return undefined
-  }
-
-  /** 卸掉过滤 root（会话被销毁 / 切走其它 preset 时不能把 24 项留给别人）。 */
-  const releaseRoot = (agent) => {
-    const state = rootState.get(agent)
-    if (state === undefined) return
-    rootState.delete(agent)
-    if (typeof state.root !== 'function') return
-    // RC4 兼容：先把 guard 自己这条 agent-scope 根选择记录从宿主的表里删掉，再调
-    // disposer。这样 disposer 里同步发出的 tools/change 观察者也会自然看到目标
-    // preset generation 的根（chat 的 allow 根、standard/minimal 继承的宿主 native
-    // 根、PTC 根）；否则记录只会被置成 unavailable，成为遮住目标根的最近根。
-    if (state.rc4Roots === true) {
-      let roots
-      try {
-        roots = toolRootsOf(agent)
-      } catch {
-        roots = undefined
-      }
-      if (roots === undefined) {
-        warn(
-          'could not locate the host tool-root selection table; keeping the filtered root installed so this session is not left without a tool registry',
-          agentScopeKeyOf(agent),
-        )
-        return
-      }
-      try {
-        roots.delete(agent)
-      } catch (error) {
-        warn(
-          `could not remove the filtered tool-root selection record; keeping the filtered root installed: ${error instanceof Error ? error.message : String(error)}`,
-          agentScopeKeyOf(agent),
-        )
-        return
-      }
-    }
-    try {
-      state.root()
-    } catch (error) {
-      warn(
-        `releasing the filtered tool root failed: ${error instanceof Error ? error.message : String(error)}`,
-        agentScopeKeyOf(agent),
-      )
-    }
-    if (state.rc4Roots === true) {
-      logInfo(
-        `blackpig-guard: removed the filtered tool root selection for coordinator ${agent?.id ?? '<unknown id>'}; the target preset or host default root is inherited again`,
-      )
-    }
-  }
+  const hiddenByRestrict = new WeakMap()
 
   /**
    * 该大脑**这一刻**有没有团队协作工具：agent -> boolean。
@@ -2589,7 +2436,6 @@ export function apply(ctx, config) {
     // 队友 / 代理走原路：他们必须有完整工具集来干活。
     if (isDelegatedChild(agent)) {
       release(agent)
-      releaseRoot(agent)
       return
     }
 
@@ -2602,7 +2448,6 @@ export function apply(ctx, config) {
     const owner = ownerPresetId(ctx, agent, warn)
     if (owner !== undefined && owner !== presetId) {
       const lifted = release(agent)
-      releaseRoot(agent)
       if (lifted) {
         logInfo(
           `blackpig-guard: released the restriction for a session of another mode (${owner}); its tool roster is left untouched`,
@@ -2630,75 +2475,35 @@ export function apply(ctx, config) {
       )
     }
 
-    // ⚠️⚠️ 关键陷阱：`tools.schemas(agent)` 返回的是 `view(scope).visible` ——
-    // 也就是**已经被 restriction 过滤过**的可见集（宿主源码 dsh-tools/lib/index.js：
-    // `schemas(scope) { return [...this.view(scope).visible.values()].map(...) }`，
-    // 而 view() 里是 `if (layers.every(layer => layer.admits(name))) visible.set(...)`）。
+    // ⚠️⚠️ 幂等判据（2026-12-23 重写，rc.5 公开 API 口径）：
     //
-    // 所以「先读后卸」在这里是错的：限制一旦装上，后续每次 sync 读到的都只是保留集
-    // 里那几个名字（2026-11-02：当前是 27 个，另加 config.keep 追加项）→ deny 恒为空
-    // → 走下面的 `deny.length === 0` return，而那时旧限制已经被 release 掉了
-    // → **限制装/卸振荡**，每调一次工具都会开一个「全部工具可见可执行」的窗口。
+    // `tools.getAll(agent)` 返回的是**已经过 restriction** 的可见面（宿主源码
+    // `getAll()` → `registrations.getAll(scope)` → `listToolCandidates(this.visible(scope))`）。
+    // 所以「先读后卸、每次从零算 deny」在这里是错的：限制一旦装上，现可见集就只剩保留集，
+    // deny 会缩回空 → 装/卸振荡。正确做法是两层：
+    //   · 已经装好、且「现在仍然正确」时才跳过（幂等）；
+    //   · 重算时把「现可见且不在保留集」的名字**并入单调累积的 deny**（denySeen），
+    //     后注册的工具在它第一次出现在 getAll 里的那次 sync 被补进 deny。
     //
-    // 正确做法：**已经装好、而且「现在仍然正确」时才跳过（幂等）**。
-    //
-    // ⚠️ 不能只看 `healthy === true` 就跳过：那会让「以后新注册的工具自动进 deny」
-    // 这条设计承诺整条失效 —— 新插件注册的 pwsh/write 之类既不在旧 deny 里、
-    // 也不在 withheld 里，guard 的存在性判据也拦不住，大脑立刻就能用。
-    // `forceRefresh` 从没有任何地方置 true（它原来只是注释里的空承诺）。
-    //
-    // 所以幂等判据改为「复核当前可见面」：把**当前真实可见集**与**上一次 withhold 之后
-    // 应有的保留集**比对。相等才跳过；不等说明工具面变了（新注册 / 被别的插件放开），
-    // 必须重算 deny。
+    // 不能只看 `healthy === true` 就跳过：那会让「以后新注册的工具自动进 deny」失效。
+    // 因此快路径每次复核当前可见面：
+    //   · 读不到（getAll 抛 ToolRegistryUnavailableError）⇒ 不能证明仍然正确 → 落下去重算；
+    //   · 可见里出现**累积表里没有的**非保留工具（新注册 / 被别的插件放开）⇒ 重算；
+    //   · 团队判据变了 ⇒ 重算（团队控制工具随开关显隐，不进累积表）；
+    //   · 其余 ⇒ 跳过（避免装/卸振荡）。
     const state0 = live.get(agent)
     if (state0 !== undefined && state0.healthy === true) {
-      const nowVisible = visibleToolNames(ctx, agent)
-      if (nowVisible.length > 0) {
-        // ⚠️⚠️ 2026-11-07 修（R10，#2）：泄漏判据必须排除「本层注册、restrict 摘不掉」的工具。
-        //
-        // restrictableNames 的定义是「全局层 + 祖先层，不含本层」，而 visible 是包含本层的
-        // （own.tools 无条件可见）。原来直接用 !keep.has(name) 判泄漏，于是一个注册在本层、
-        // 又不在 keep 里的工具永远被判成泄漏 → leaked 恒非零 → 幂等永不成立 → 每次工具调用
-        // 全量重算 + 每次 info 日志，healthy 永远用不上。
-        //
-        // 现在只有出现在 restrictableNames（继承层）里的名字才可能是泄漏：本层工具既进不了
-        // deny，也不是 restrict 失效的证据。继承层里冒出来的名字仍必须过 isCoordinatorTool
-        // （keep 且非 extraDeny），不通过就是真泄漏、照旧重算 —— 幂等没有因此变弱。
-        // 读不到 restrictableNames 时不做任何跳过，落到下面重算（无法证明仍然正确）。
-        let restrictableNow
-        try {
-          restrictableNow = restrictableNamesOf(agent?.ctx?.tools, agent)
-          if (restrictableNow === undefined) {
-            let registry
-            try {
-              registry = ctx.get('tools')
-            } catch {
-              registry = undefined
-            }
-            if (registry !== undefined && registry !== null) restrictableNow = restrictableNamesOf(registry, agent)
-          }
-        } catch {
-          restrictableNow = undefined
-        }
-        const leaked = restrictableNow === undefined
-          ? null
-          : nowVisible.filter((name) => restrictableNow.has(name) && !isCoordinatorTool(name, agent))
-        if (leaked !== null && leaked.length === 0) {
-          // ⚠️⚠️ 批次 2（改动 1）：这里**不再**无条件 `teamOn.set(...)` 后 return。
-          //
-          // 旧行为是「写 teamOn → return」：团队开关一变，`leaked` 仍然为空（团队三件套
-          // 的名字还在 set 里，只是判据该变了）→ 直接 return ⇒ **deny 不重算、restriction
-          // 不重装**，于是停在「旧工具面 + 新 teamOn」的半死状态：文案说团队已开，工具却
-          // 不在，且没有任何报错（`when` 谓词变化宿主**不发** `tools/change`，这条快路径
-          // 就是唯一的自我发现点）。
-          //
-          // 现在：写 teamOn **只允许**发生在重算路径（下面主路径的 `teamOn.set`）。快路径
-          // 只**比较**团队判据 —— 没变才跳过；变了就继续往下走，把 deny / guard
-          // 一起重装。接受口径：**切开关后，下一次工具调用之前工具面必须是新的**。
+      const nowVisible = readVisibleToolNames(ctx, agent)
+      if (nowVisible !== undefined) {
+        const accumulatedNow = denySeen.get(agent)
+        const freshLeaks = nowVisible.filter(
+          (name) => !isCoordinatorTool(name, agent) && !(accumulatedNow?.has(name) === true),
+        )
+        if (freshLeaks.length === 0) {
           const nextTeamOn = teamEnabledOf(agent, new Set(nowVisible))
           const prevTeamOn = teamOn.get(agent) === true
           if (nextTeamOn === prevTeamOn) {
-            // 可见面恰好等于保留集、团队判据也没变 → 限制仍然正确，无需重装（避免装/卸振荡）。
+            // 可见面里没有新面孔、团队判据也没变 → 限制仍然正确，无需重装（避免装/卸振荡）。
             return
           }
           logInfo(
@@ -2706,65 +2511,67 @@ export function apply(ctx, config) {
               '); recomputing the restriction so the team control tools appear/disappear with the switch',
           )
           // 落到下面重算；`teamOn` 由主路径的 `teamOn.set(agent, ...)` 统一刷新。
-        }
-        if (leaked !== null) {
-          logInfo(
-            `blackpig-guard: the visible surface changed since the last restriction (${leaked.length} unexpected tool(s): ${leaked.slice(0, 8).join(', ')}); recomputing`,
-          )
         } else {
-          // 读不到 restrictableNames = 无法证明可见面仍然正确 → 落到下面重算（安全方向），
-          // 且保留一条诊断，避免「每次都重算」看起来像无原因的空转。
           logInfo(
-            'blackpig-guard: could not read restrictableNames to verify the visible surface; recomputing (fail-safe)',
+            `blackpig-guard: the visible surface changed since the last restriction (${freshLeaks.length} new non-keep tool(s): ${freshLeaks.slice(0, 8).join(', ')}); recomputing`,
           )
         }
+      } else {
+        // 读不到可见面 = 无法证明可见面仍然正确 → 落到下面重算（安全方向）。
+        logInfo(
+          'blackpig-guard: could not read the tool surface (tools.getAll) to verify the visible surface; recomputing (fail-safe)',
+        )
       }
-      // 读不到可见面时不能证明「仍然正确」，落到下面重算（安全方向）。
     }
 
-    // 计算 deny 必须用**未过滤的完整继承集**（restrictableNames），不能用 agent 的
-    // 可见集（已被过滤），也不能用全局层 schemas()（会漏掉 preset 祖先层的 pwsh/write/edit）。
-    const visible = fullToolNames(ctx, agent)
+    // 当前可见面（rc.5 **公开** API）：`tools.getAll(agent)` 的 `.name`（滤掉 run_code）。
+    // 读不到 ⇒ `undefined`（`getAll` 抛 `ToolRegistryUnavailableError`）—— **不是空数组**：
+    //   · 读到了但空（`[]`）：注册表还没组装完；本次 deny 只沿用累积表，guard 照装，下次 sync 补；
+    //   · 读不到（`undefined`）：连注册表都没有（根缺失 / 已卸载）→ 走「PROTECTION NOT ENGAGED」保守路径。
+    const visibleNow = readVisibleToolNames(ctx, agent)
+    const visible = visibleNow ?? []
 
-    // ⚠️⚠️ 判据必须用 **agent 可见集**（`visibleToolNames`），**不能用**
-    // `fullToolNames()` / `restrictableNames`。原因（2026-10-31 实测踩到）：
-    //
-    //   团队工具相关共 7 个名字：4 个 `team_task_*` 由 `tool-agent-team` 注册在 **agent
-    //   自己的 scope 层**上，3 个控制工具名（`send_message` / `list_agents` /
-    //   `interrupt_agent`）在全局层（本部署 `interrupt_agent` 因
-    //   `tool-subagent-control.config.interrupt: false` 不注册，实际可见增量 6）。`restrictableNames` 的定义是「全局层 + 祖先层，
-    //   **不含本层**」，所以 4 个 `team_task_*` **永远不在** `restrictableNames` 里 ——
-    //   用它做判据会把团队工具**永远误判成"不存在"**，团队在线时也照样剔掉，
-    //   结果大脑连 4 个 `team_task_*` 都用不了。
-    //
-    //   可见集（`schemas(agent)` → `view(agent).visible`）**包含本层**，
-    //   所以团队在不在它都能如实反映。
-    //
-    // 那为什么不能一直用可见集算 deny？因为可见集**已被上次的 restriction 过滤**，
-    // 用它算 deny 会得到「上次保留了啥」而非「现在有啥」（这是本模块另一处注释
-    // 反复强调的振荡来源）。所以这里分工：
-    //   · 判断「团队工具在不在」→ 用可见集（它含本层；团队工具共 7 个名字，能力判据看
-    //     4 个 team_task_*，3 个控制工具名另随 teamOn 显隐；本部署 interrupt_agent 不注册）
-    //   · 计算 deny 的补集       → 仍用 restrictableNames（未过滤的权威集合）
-    //
-    // 幂等窗口已经保证「可见面变了才重算」，所以可见集被过滤这件事不会让判断
-    // 停留在过期状态。
-    //
-    // ⚠️⚠️ 2026-11-01 修：这里**只观察、不改 keep**（原实现会 `keep.delete`）。
-    // 破坏性剪枝把「注册顺序竞态」放大成「团队能力的永久丢失」：本守卫与
-    // `tool-agent-team` 都挂在 `agent/created` 上，守卫先跑就看不见团队工具，
-    // 一剪就再也回不来，而团队工具随后照常注册好（系统提示里仍有
-    // `Agent Teams is available in this session`）。实测同一进程里两个黑猪会话
-    // 工具面不一致，差集集中在团队工具相关的 7 个名字（4 个 team_task_* + 3 个控制工具名；
-    // 本部署 interrupt_agent 不注册，实际差集为 6）—— 就是这个竞态。
-    //
-    // 现在：keep 里留着这 7 个名字（实际注册 6 个），缺席只记日志。缺席时它们在可见面上不存在，
-    // 谁也调不到；等团队装好后下一次 sync 自动可用。
-    let seenForFaultCheck = null
+    // ⚠️ deny 计算（2026-12-23，单调累积，替代原来的 `restrictableNames` 未过滤全集）：
+    //   · 现可见且不是协调者工具（`isCoordinatorTool`：keep ∩ ¬extraDeny ∩ 团队开）⇒ 并入
+    //     `denySeen`；限制装上后它们不再出现在 getAll 里，所以必须累积（见 denySeen 注释）；
+    //   · 团队控制工具（`TEAM_CONTROL_TOOLS`）每次现算、不进累积表：团队关 ⇒ 进 deny；
+    //     团队开 ⇒ 不在 deny（下次 sync 重装的 restrict 里就没有它们，重新可见）；
+    //   · `run_code` 不进 deny（rc.5 `restrict()` 拒绝该名字，`index.ts:287-289`），由 guard 第一判据永久拒绝。
+    // ⚠️ 2026-12-24：本 preset 的 cordis.patch.yml 现在在 preset 作用域装了
+    // `tool-registry-native`（allow = 协调者保留集全量 24 个名字）。它在 **root 层**先过滤
+    // 整张注册表（含本层注册、restrict 摘不掉的 cua_run_code），所以这里的 `visible`
+    // 只剩 allow ∩ 已注册。相互影响（已核对）：
+    //   · `denySeen` 通常为空；只有 `extraDeny` 的 subagent / subagent_fork（在 allow 里）
+    //     会进 deny ⇒ `deny` 预期缩到这 2 个名字；allow 不含它们时 `deny` 为空，走下方
+    //     `nothingToHide` 正常态（engaged / healthy=true，不是 PROTECTION LOST）；
+    //   · 自检探针 `probeName` 取 withheld[0] → 'subagent'（被 extraDeny 拒）；
+    //   · 执行层 keep 白名单兜底与 restrict 都保留：allow root 未生效或被卸载时，本文件
+    //     仍按 keep 拒绝、按 deny 隐藏，只是 cua_run_code 会重新出现在协调者工具面上。
     {
-      const seen = visibleToolNames(ctx, agent)
-      // 供下面「读不到任何工具面」的故障判定复用（见那里的注释）。
-      seenForFaultCheck = seen
+      let accumulated = denySeen.get(agent)
+      if (accumulated === undefined) {
+        accumulated = new Set()
+        denySeen.set(agent, accumulated)
+      }
+      for (const toolName of visible) {
+        if (isCoordinatorTool(toolName, agent)) continue
+        if (TEAM_CONTROL_TOOLS.has(toolName)) continue
+        accumulated.add(toolName)
+      }
+    }
+
+    // ⚠️⚠️ 判据必须用 **agent 可见集**（`tools.getAll(agent)` 的现可见名单）。团队工具
+    // （4 个 `team_task_*` 注册在 agent 自己的 scope 层、3 个控制工具在全局层）都在可见集里
+    // 如实反映；老版本的 `restrictableNames`（「全局层 + 祖先层，不含本层」）会把 4 个
+    // `team_task_*` **永远误判成「不存在」**，团队在线时也照样剔掉，结果大脑连 4 个
+    // `team_task_*` 都用不了。
+    //
+    // ⚠️⚠️ 2026-11-01 修：这里**只观察、不改 keep**（原实现会 `keep.delete`）——破坏性剪枝
+    // 把「注册顺序竞态」放大成「团队能力的永久丢失」（本守卫与 `tool-agent-team` 都挂在
+    // `agent/created` 上，守卫先跑就看不见团队工具，一剪就再也回不来）。现在 keep 里留着
+    // 这 7 个名字（本部署实际注册 6 个），缺席只记日志；团队装好后下一次 sync 自动可用。
+    {
+      const seen = visible
       const available = new Set(seen)
       // ⚠️ 这个结论要带进 guard 闭包：拒绝文案在 solo 模式下**不能**提
       // team_task_get —— 该工具不存在，文案会指引模型去调它。
@@ -2784,39 +2591,17 @@ export function apply(ctx, config) {
       }
     }
 
-    // ⚠️ 2026-11-02（简化审计发现 7）：原来这里**又调了一次** `visibleToolNames(ctx, agent)`
-    // 只为做「读不到任何工具面」的故障判定。而它与上面 L1487 那次之间**没有 await、
-    // 没有注册动作**，`visibleToolNames` 是纯读 —— 两次结果必然相同。
-    //
-    // 每次调用宿主的 `schemas()` 会把每个可见工具的 parameters **深拷贝一遍**
-    // （`schemaOf(definition, true)` → `snapshotJsonValue`），几十个工具就是几十次深拷贝，
-    // 而这段代码在**每个工具调用后**都跑（post-execute → sync）。所以复用上面那次结果。
-    //
-    // 用 `seen`（上面的数组）而不是 `available`（Set）：Set 会去重，长度可能与数组不等，
-    // 而这里的判据要的是「可见面是否为空」，数组更忠实。
-    const agentVisible = seenForFaultCheck ?? []
-    // ⚠️⚠️ 2026-11-07 修（R18a，BUG-2）：判据是「**能否读到完整工具面**」，不是「可见面是否为空」。
-    //
-    // 旧判据 `visible.length === 0 || agentVisible.length === 0` 把两件相反的事混成一件：
-    //   · 可见面被 restrict 彻底清空（`agentVisible` 为空）—— 保护**完美生效**的典型结果；
-    //   · 完整工具面也读不到（`visible` 也为空）—— 真正的故障。
-    // 纯 deny 面（如 ['pwsh','write','edit'] 全不在 keep）时 restrict 把可见面清得一个不剩，
-    // 于是每次 resync 都落进下面那条分支：追加一条 PROTECTION NOT ENGAGED error、
-    // 状态打成 degraded、healthy 恒 false —— 而限制实际一直在生效。
-    //
-    // 这正是本文件 R16 / BUG-1 那段 fail-closed 自检（`const fullSurface = fullToolNames(ctx, agent)`）用过的
-    // 同一条判据 —— 同一件事必须用同一个口径，这里把只修一半的那半补齐。
-    //
-    // 判据直接用 `visible`：它就是上面 `const visible = fullToolNames(ctx, agent)` 的结果（**未过滤**
-    // 的完整继承集 + 全局层），也正是上述自检里拿来当旁证的那个集合。所以：
-    //   · `visible` 非空 → 完整工具面读得到 ⇒ 空的 `agentVisible` 是限制清空的，保护生效，
-    //     不进故障分支（继续走下面的重算 / 安装路径）；
-    //   · `visible` 为空 → 完整工具面也读不到 → 才是真「读不到」，照旧报 PROTECTION NOT ENGAGED。
-    // 这里**不**重复调一次 `fullToolNames()`：与上方「简化审计发现 7」那段同一条理由 —— 两次读之间没有
-    // await、没有安装动作，纯读结果必然相同，再读一次只是好几十次 schema 深拷贝。
-    // 真正的保护丢失不会因此被放行：可见面非空但限制没装上时，下方的
-    // PROTECTION LOST / RE-INSTALL FAILED 判据照旧生效，且下方的 fail-closed 自检还会实测。
-    if (visible.length === 0) {
+    // 故障判据：**能否读到工具面**（不是「可见面是否为空」）。2026-12-23 口径：
+    //   · `readVisibleToolNames()` 只调公开 `getAll(agent)`；它返回 `undefined` = 读不到
+    //     （根缺失 / 已卸载 ⇒ `ToolRegistryUnavailableError`），返回 `[]` = 读到了但空
+    //     （注册表还没组装完，或全部被隐藏——都是正常态，不是故障）。
+    //   · 读不到时再用公开 `tools.get(某个 retain 名, agent)` 作旁证：**不抛**即证明注册表
+    //     可读（返回 undefined 只说明该名字没注册；`index.ts:369-375`）。
+    //   · 两路都读不到 ⇒ 才是真「读不到」，走下面 PROTECTION NOT ENGAGED 的保守路径。
+    // 可见面为空但注册表读得到时**不进**故障分支：限制把可见面清空正是保护生效的结果。
+    const surfaceUnreadable =
+      visibleNow === undefined && !toolRegistryReadable(ctx, agent, keepProbeName)
+    if (surfaceUnreadable) {
       // ⚠️⚠️ 2026-11-07 修（R9，#4）：判据不能用 `live.has(agent)`。
       // :2164 的 PROTECTION LOST 分支同样会 `live.set(agent, {…, healthy:false})` —— 那是
       // 一条**占位**记录（disposer / liftGuard 显式写成 undefined），只是为了让下一次 sync
@@ -2925,7 +2710,16 @@ export function apply(ctx, config) {
     // （这是 fail-open 的一种形态：退化时静默地什么都没装）。
     // 参数类规则与「是否还有工具可摘」无关，必须独立生效。
     // （第 1 轮审计 B 条，已核实。）
-    const deny = visible.filter((toolName) => !isCoordinatorTool(toolName, agent))
+    // deny 名单（2026-12-23 单调累积口径）：
+    //   · 累积表里的名字（以前 hid 过的非保留工具，restrict 装上后 getAll 再也看不见它们）；
+    //   · 团队控制工具每次现算（随团队开关显隐）：团队关 ⇒ 追加（已注册才写，免得状态里
+    //     声称隐藏一个不存在的工具）；团队开 ⇒ `isCoordinatorTool` 判真，不追加。
+    // rc.5 `restrict({ deny })` 接受未知名（"`deny` accepts any name"，`index.ts:267-268`）。
+    const deny = [...(denySeen.get(agent) ?? [])]
+    for (const name of TEAM_CONTROL_TOOLS) {
+      if (isCoordinatorTool(name, agent)) continue
+      if (toolRegistered(ctx, agent, name)) deny.push(name)
+    }
 
     const tools = agent?.ctx?.tools
     if (tools === undefined || typeof tools.restrict !== 'function') {
@@ -2940,27 +2734,20 @@ export function apply(ctx, config) {
     /**
      * 装上 restriction —— **任何情况下都不许抛**，也**不许假装成功**。
      *
-     * ── 改了什么（2026-11-06，通用化改造二）────────────────────────────────────
+     * ── 现行口径（2026-12-23，rc.5 公开 API）──────────────────────────────────
      *
-     * 旧实现是「照着错误信息点名剔除后重试一次」：先让 restrict() 抛，
-     * 再用正则解析 `names unknown global tool "a", "b"` 把名字抠出来、重试。
-     * 这是**依赖宿主错误文案**的耦合 —— 宿主把这句话换一种说法（加个前缀、
-     * 改成列表、本地化），正则就匹配不上，整条限制直接装不上，而日志只有一条
-     * 泛泛的 warn。
+     * 只调公开的 `tools.restrict({ deny })`：rc.5 明写 "`deny` accepts any name, so a scope
+     * can deny a tool before anything offers it"（`dsh-tools/src/index.ts:267-268`），
+     * 因此**不再**读 `tools.names().restrictable` 求交（那是 TS 私有名），也不解析宿主错误文案。
+     * 名单直接来自单调累积的 `denySeen` + 每次现算的团队控制工具。
      *
-     * 新实现是「调用前先取交集」：
-     *   ① `tools.view(scope).restrictableNames` 存在 → 与 deny 求交，只提交**已知**名字；
-     *      被剔掉的未知名单独记一条 **error**（列出全部名字），因为那是真实异常：
-     *      我们算出的 deny 里出现了宿主说它不存在的工具。
-     *   ② `view()` 或 `restrictableNames` 不存在（旧宿主 / 未来版本改名）→ 走降级路径：
-     *      不提交（提交了必然抛），记 error 说明降级原因，仍返回结构化失败。
-     *   ③ 整个 restrict() 包 try/catch：catch 住**任何**异常，logger.error 带
-     *      scope / deny 列表 / 原始报错全部原文，然后返回结构化失败 ——
-     *      绝不让插件构造失败（历史上「改个 deny 列表插件就不启动」就是它）。
+     * 唯一的安全网是 try/catch：catch 住**任何**异常，logger.error 带 scope / deny 列表 /
+     * 原始报错全部原文，然后返回结构化失败 —— 绝不让插件构造失败（历史上「改个 deny 列表
+     * 插件就不启动」就是它）。
      *
      * 返回值语义：
      *   · `{ dispose, applied }` —— 成功，applied 是**真正下发**的 deny 集。
-     *   · `{ applied: [], error, unknownNames, scope }` —— 失败或降级；
+     *   · `{ applied: [], error, unknownNames, scope }` —— 失败；
      *     调用方据此把「守卫未安装」写进 GUARD_INSTALL_STATUS 并在上下文里提示。
      *
      * @param names - 期望下发的 deny 列表。
@@ -2989,9 +2776,8 @@ export function apply(ctx, config) {
         return { applied: [], unknownNames: [], scope: scopeLabel, nothingToHide: true }
       }
 
-      // 0.3.0：`tools.restrict({ deny })` 允许提交尚未注册的名字（宿主源码注释明写），
-      // 因此不再与 restrictableNames 预求交 —— 少一次 names() 读取，也不会因
-      // 「可见集」与「可限制集合」瞬时不一致而整层不装。
+      // rc.5：`tools.restrict({ deny })` 接受未知名（宿主注释明写），直接提交；
+      // 不读 `tools.names()`（TS 私有），也不做预求交。
       const known = requested
 
       // restrict 与它的 disposer 都同步发 tools/change，必须吞回声。
@@ -3059,8 +2845,8 @@ export function apply(ctx, config) {
           // ① 不在工具面上 → 拒。
           //
           // ⚠️ 外加一个**永远拒绝 run_code** 的硬判据：它是 PTC 保留传输名，
-          // `restrict()` 明确拒绝它（宿主注释：per-agent restrictions must not remove it），
-          // 而 `visibleToolNames` / `fullToolNames` 又把它滤出了 deny 计算，
+          // `restrict()` 明确拒绝它（`index.ts:287-289`：`restrict() cannot name reserved PTC program entry`），
+          // 而 `readVisibleToolNames()` / deny 计算又把它滤掉了，
           // 所以它既不在 deny 也不在 withheld —— **两层都管不到它**。
           // 一旦 PTC 模式把它放进可见面，大脑就能执行任意代码，整条「不能自己干活」失效。
           // （第 1 轮代码审计 2026-10-30 B-4，已核实：代码里没有任何一层会拦它。）
@@ -3227,10 +3013,10 @@ export function apply(ctx, config) {
     //   · 有东西要隐藏、两层都没装上 → 仍是真正的 PROTECTION LOST（下方原分支，不放行）；
     //   · 没东西要隐藏、只是 guard 层没装上 → 走专用分支，如实说「执行层未装配」，
     //     绝不宣称「能看到并执行全部工具」，也不写 unprotected。
-    // 「没东西要隐藏」不能只看 deny 为空：本层注册的工具不在 restrictableNames 里、
-    // 因而进不了 deny。所以再用**实测可见面**复核一次 —— 只要可见面上真有 keep 外的
+    // 「没东西要隐藏」不能只看 deny 为空：本层注册的工具不在 `getAll` 传播的 restrict 面上、
+    // 仍然可见。所以再用**实测可见面**复核一次 —— 只要可见面上真有 keep 外的
     // 工具，就仍然按真保护丢失处理，绝不放行。
-    const visibleOutsiders = agentVisible.filter((name) => !isCoordinatorTool(name, agent))
+    const visibleOutsiders = visible.filter((name) => !isCoordinatorTool(name, agent))
     const nothingToHide = attempt.nothingToHide === true && deny.length === 0 && visibleOutsiders.length === 0
     const protectionExpected = deny.length > 0 || hardDeny
     if (!restrictProtectionEngaged && !guardProtectionEngaged && protectionExpected && !nothingToHide) {
@@ -3367,29 +3153,54 @@ export function apply(ctx, config) {
       // 保护越彻底越报错，而且与上面 `attempt.nothingToHide === true` 那档的语义
       // （**空集 = 命题为真**）正好相反 —— 同一件事必须用同一个口径。
       //
-      // 现在分三种情况，都不放行真失败：
-      //   · leaked 非空 → 真泄漏（restrict 返回了 disposer，但 withheld 仍可见）→ 失败；
-      //   · after 非空 → 读到了可见面且 withheld 一个都不在 → 直接证据，成功；
-      //   · after 为空 → 两种可能：「限制把可见面清空」（成功）或「工具面读不到」（失败）。
-      //     用 `fullToolNames()`（未过滤的完整继承集）作旁证：它读得到 → 可见面确实被
-      //     清空 = 成功；它也读不到 → 无法证明 = 失败。
+      // 现在分情况判定（2026-12-23 改用公开 API + 区分本层豁免与真回归）：
+      //   · 读不到可见面（`getAll` 抛 = undefined）→ 用公开 `tools.get(keep 名, agent)` 作旁证：
+      //     不抛即证明注册表可读；也抛 → 无法证明 = 失败；
+      //   · 有 withheld 名字「以前藏住过、现在又可见」→ 真回归 = 失败；
+      //   · restrict 一个都没藏住（withheld 全部仍可见）→ 隐藏层没生效 = 失败；
+      //   · 其余（部分 withheld 仍可见 = 本层注册的豁免）→ 成功，并把「被真藏住」的名字记账。
       // 注意：restrict 抛错 / 没有 disposer 根本进不到本分支，仍走上面的失败档。
-      const after = visibleToolNames(ctx, agent)
-      const leaked = after.filter((name) => withheld.has(name))
-      if (leaked.length > 0) {
-        restrictVerified = false
-        logError(
-          `blackpig-guard: FAIL-CLOSED CHECK FAILED — restrict() returned a disposer but ${leaked.length} withheld tool(s) are STILL visible (${leaked.slice(0, 8).join(', ')}). The schema layer is not enforcing.`,
-        )
-      } else if (after.length > 0) {
-        restrictVerified = true
-      } else {
-        const fullSurface = fullToolNames(ctx, agent)
-        restrictVerified = fullSurface.length > 0
+      const after = readVisibleToolNames(ctx, agent)
+      const afterNames = after ?? []
+      const leaked = afterNames.filter((name) => withheld.has(name))
+      const hiddenNow = [...withheld].filter((name) => !afterNames.includes(name))
+      const previouslyHidden = hiddenByRestrict.get(agent)
+      const regressions = leaked.filter((name) => previouslyHidden?.has(name) === true)
+      if (after === undefined) {
+        restrictVerified = toolRegistryReadable(ctx, agent, keepProbeName)
         if (!restrictVerified) {
           logError(
             'blackpig-guard: FAIL-CLOSED CHECK FAILED — restrict() returned a disposer but the tool surface is unreadable ' +
-              '(both the visible set and the full inherited set came back empty). Cannot prove the restriction is hiding anything.',
+              '(tools.getAll(agent) threw and tools.get(<keep name>, agent) also failed). Cannot prove the restriction is hiding anything.',
+          )
+        }
+      } else if (regressions.length > 0) {
+        restrictVerified = false
+        logError(
+          `blackpig-guard: FAIL-CLOSED CHECK FAILED — restrict() returned a disposer but ${regressions.length} withheld tool(s) that were hidden before are visible again (${regressions.slice(0, 8).join(', ')}). The schema layer is not enforcing.`,
+        )
+      } else if (withheld.size > 0 && hiddenNow.length === 0) {
+        restrictVerified = false
+        logError(
+          `blackpig-guard: FAIL-CLOSED CHECK FAILED — restrict() returned a disposer but NONE of the ${withheld.size} withheld tool(s) disappeared from the visible surface. The schema layer is not enforcing.`,
+        )
+      } else {
+        restrictVerified = true
+        if (hiddenNow.length > 0) {
+          let hiddenSet = hiddenByRestrict.get(agent)
+          if (hiddenSet === undefined) {
+            hiddenSet = new Set()
+            hiddenByRestrict.set(agent, hiddenSet)
+          }
+          for (const name of hiddenNow) hiddenSet.add(name)
+        }
+        if (leaked.length > 0) {
+          // rc.5 只隐藏继承层工具：本层注册（如后注册的 cua_run_code）摘不掉，属于宿主明文豁免；
+          // 执行层的 keep 判据仍然拒它。只 warn 一次（同因同 agent 不刷屏），不算 restrict 失败。
+          warn(
+            `${leaked.length} withheld name(s) stay visible after restrict() because rc.5 keeps the scope's own registrations exempt ` +
+              `(${leaked.slice(0, 8).join(', ')}); the execution guard still denies them.`,
+            agentScopeKeyOf(agent),
           )
         }
       }
@@ -3415,8 +3226,17 @@ export function apply(ctx, config) {
           [...withheld][0] ??
           deny.find((name) => typeof name === 'string' && name !== '') ??
           'pwsh'
-        const reason = tools.checkGuards({ agent, callId: 'blackpig-guard-selfcheck', name: probeName, arguments: {} })
-        guardVerified = typeof reason === 'string' && reason !== ''
+        // ⚠️ 2026-12-23（宿主 0.3.0-rc.5）：`tools.checkGuards(exec)` 的返回类型是
+        // `ToolGuardDenial | undefined` —— `{ reason: string, info?: ToolErrorInfo }`
+        // （`dsh-tools/src/index.ts:592-600`：`if (denial !== undefined) return typeof denial === 'string'
+        // ? { reason: denial } : denial`；`contracts.ts:520-525`）。旧代码把返回值当 string 用，
+        // rc.5 上恒 `false` ⇒ 每次 sync 都误报 FAIL-CLOSED CHECK FAILED。
+        // 这里同时认 string（旧宿主 / 原始 guard 返回值）与对象（取 `reason`）。
+        const denial = tools.checkGuards({ agent, callId: 'blackpig-guard-selfcheck', name: probeName, arguments: {} })
+        guardVerified = typeof denial === 'string'
+          ? denial !== ''
+          : denial !== undefined && denial !== null &&
+            (typeof denial.reason !== 'string' || denial.reason !== '')
         if (!guardVerified) {
           logError(
             `blackpig-guard: FAIL-CLOSED CHECK FAILED — the hard-deny guard is installed but did NOT deny the probe "${probeName}". Execution layer is not enforcing.`,
@@ -3571,16 +3391,12 @@ export function apply(ctx, config) {
       const agent = tracked.get(id) ?? agentById(ctx, id)
       if (agent !== undefined) {
         sync(agent)
-        // 切回黑猪时重新装回过滤 root（根只在 agent/created 装一次；切走时已释放）。
-        // installCoordinatorRoot 自己检查委派子会话与 owner；不归本 preset 时是 no-op。
-        installCoordinatorRoot(agent)
       }
       return
     }
     for (const agent of [...tracked.values()]) {
       try {
         sync(agent)
-        installCoordinatorRoot(agent)
       } catch (error) {
         // ⚠️ 2026-11-07 修（R10，#1）：批量重算必须逐项吞错。
         // tracked 里可能有多个大脑；一个 agent 的 sync 抛错（宿主 API 变化、
@@ -3682,142 +3498,6 @@ export function apply(ctx, config) {
     // effect 不可用时不清（进程退出即消失，且 agent/disposed 仍会逐个回收）。
   }
 
-  /**
-   * 过滤 root：把协调者的工具面收窄到 `ROOT_KEEP`（= `DEFAULT_KEEP` 24 项）。
-   *
-   * 为什么需要它（2026-12-15 实测前提）：`restrict()` 对注册在 agent **自层**的
-   * 工具无效，所以 `cua_run_code` 一旦由桌面层在 `agent/created` 之后注册，就
-   * 既不在 deny、也进不了 withheld，模型照样看得到。`setRoot()` 换掉的是
-   * 「这个 scope 有哪些工具」的那一层，且宿主把 registrations 以**活视图**
-   * 交给 root（`include(this.registrations)`），所以 setRoot **之后**才注册的
-   * 工具也会在每次查询时被这里按白名单丢掉；被丢掉的名字调 `tools.execute`
-   * 会得到 `UNKNOWN_TOOL`。
-   *
-   * 必须是「透传 + 过滤」而不是快照：`include()` 只存来源，每次 `get` /
-   * `getAll` 现读来源，后注册的工具因此仍会被收集、再被过滤。
-   *
-   * 手写而不继承宿主 `NativeToolRegistry`：宿主对 root 只调用
-   * `include` / `get` / `getAll`（`register` 只在本层注册时用），不 import
-   * 也能跑；同时避免给这个已经很大的同步模块加一条顶层 await。
-   */
-  const createFilteredRoot = () => {
-    const own = new Map()
-    const sources = []
-    const visible = (scope) => {
-      const found = new Map()
-      for (const tool of own.values()) {
-        if (ROOT_KEEP.has(tool.name)) found.set(tool.name, tool)
-      }
-      for (const source of sources) {
-        let listed
-        try {
-          listed = source.getAll(scope)
-        } catch {
-          // 来源读不到时不能把整个工具面清空：跳过这一源，其余照常过滤。
-          continue
-        }
-        for (const tool of listed) {
-          if (ROOT_KEEP.has(tool.name) && !found.has(tool.name)) found.set(tool.name, tool)
-        }
-      }
-      return found
-    }
-    return {
-      register(tool) {
-        own.set(tool.name, tool)
-        return () => {
-          if (own.get(tool.name) === tool) own.delete(tool.name)
-        }
-      },
-      include(source) {
-        sources.push(source)
-        let live = true
-        return () => {
-          if (!live) return
-          live = false
-          const at = sources.indexOf(source)
-          if (at >= 0) sources.splice(at, 1)
-        }
-      },
-      get(name, scope) {
-        if (!ROOT_KEEP.has(name)) return undefined
-        const mine = own.get(name)
-        if (mine !== undefined) return mine
-        for (let i = sources.length - 1; i >= 0; i -= 1) {
-          const found = sources[i].get(name, scope)
-          if (found !== undefined) return found
-        }
-        return undefined
-      },
-      getAll(scope) {
-        return [...visible(scope).values()]
-      },
-      visible,
-      names(scope) {
-        const names = new Set(visible(scope).keys())
-        return { restrictable: names, known: new Set(names) }
-      },
-    }
-  }
-
-  /**
-   * 给「根会话 / 黑猪协调者」装过滤 root。
-   *
-   * **fail-open 硬红线**：整段 try/catch，任何异常（`setRoot` 抛错、scope 没有
-   * `setRoot`、判定用的 getter 抛错）都只是**不装** —— 宿主默认 registry 原样
-   * 保留，只 warn 一次；绝不允许因为这里失败让大脑失去工具。
-   *
-   * 判定与 `sync()` 同源（不另造判据）：不是被委派子会话，且 preset 活绑定
-   * 命中本 preset（读不出归属时按本 preset 处理，与 guard 的 fail-closed 一致）。
-   *
-   * 幂等：每个 agent 只尝试一次（`rootState`），失败也不重试。
-   */
-  const installCoordinatorRoot = (agent) => {
-    if (agent === undefined || agent === null) return
-    let state = rootState.get(agent)
-    if (state === undefined) {
-      state = { root: undefined }
-      rootState.set(agent, state)
-    }
-    if (state.root !== undefined) return
-
-    try {
-      if (isDelegatedChild(agent)) return
-      const owner = ownerPresetId(ctx, agent, warn)
-      if (owner !== undefined && owner !== presetId) return
-
-      const tools = agent?.ctx?.tools
-      if (tools === undefined || tools === null || typeof tools.setRoot !== 'function') {
-        state.root = null
-        warn(
-          'this coordinator scope exposes no tools.setRoot(); the tool surface stays on the host default (fail-open). ' +
-            `Expected ${ROOT_KEEP.size} names with no cua_run_code.`,
-          agentScopeKeyOf(agent),
-        )
-        return
-      }
-
-      // 与 restrict 一样吞回自己的 tools/change 回声，避免安装窗口里重入 sync。
-      const hadRootSelection = toolRootsOf(agent) !== undefined
-      state.root = quietly(() => tools.setRoot(createFilteredRoot()))
-      // 标记宿主是否存在 RC4 的 roots 选择表：只有这时才需要额外清记录；旧宿主没有
-      // 这个字段，disposer 自己负责恢复，releaseRoot 走原路径。
-      state.rc4Roots = hadRootSelection
-      logInfo(
-        `blackpig-guard: filtered tool root installed for coordinator ${agent?.id ?? '<unknown id>'} — ` +
-          `${ROOT_KEEP.size} names allowed; anything outside the keep-list is not offered to the model.`,
-      )
-    } catch (error) {
-      // Fail-open：不留下半装状态，宿主继续用它自己的 registry。
-      state.root = null
-      warn(
-        `tools.setRoot() threw; the coordinator keeps the host's default tool surface (fail-open): ` +
-          `${error instanceof Error ? error.message : String(error)}`,
-        agentScopeKeyOf(agent),
-      )
-    }
-  }
-
   // ── 主路径：agent 一出现就装，赶在首次 prompt 组装之前 ──
   // payload 是对象，必须从 payload 里取 agent（把第一个参数当 agent 读会静默跳过）。
   //
@@ -3867,20 +3547,6 @@ export function apply(ctx, config) {
           'Contained here on purpose: agent/created is dispatched with ctx.serial(), which has no per-listener ' +
           'try/catch, so letting this escape would also skip every later listener (including legacy persona modules). ' +
           'Underlying error: ' + detail,
-      )
-    }
-    // ⚠️ 过滤 root 必须在 `sync()` **之后**：`sync()` 计算 deny 用的是「未过滤」
-    // 的完整工具面，先换 root 会让后续 deny 从被过滤的 24 项里反推、把 restrict
-    // 层悄悄架空（纵深防御就少一层）。
-    //
-    // 单独一段 try/catch（不复用上面那段）：即使 sync 抛错，root 仍值得尝试 ——
-    // 它只放行白名单，不会让大脑失去工具；而它自己的失败已在内部吞掉并 warn。
-    try {
-      installCoordinatorRoot(payload?.agent)
-    } catch (error) {
-      logError(
-        'blackpig-guard: installing the filtered tool root threw — this coordinator keeps the host default tool surface. ' +
-          'Underlying error: ' + (error instanceof Error ? (error.stack ?? error.message) : String(error)),
       )
     }
   })
@@ -4184,9 +3850,6 @@ export function apply(ctx, config) {
             'Underlying error: ' + (error instanceof Error ? (error.stack ?? error.message) : String(error)),
         )
       }
-      // 过滤 root 与 restrict 分开回收：scope key 会被复用，留着一个 24 项 root
-      // 会把下一个会话的工具面一起收窄。
-      releaseRoot(agent)
       for (const statusKey of statusKeys) GUARD_INSTALL_STATUS.delete(statusKey)
     } catch (error) {
       logError(

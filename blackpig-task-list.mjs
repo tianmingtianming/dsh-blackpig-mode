@@ -744,10 +744,13 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
 
 /**
  * 一次真正 accepted 的 `blackpig_send_to_subagent` 投递会把同一个 child 续跑：
- * 把它在所有**未结**问题下挂着的 worker 重新登记为 `running`。
+ * 把它在所有**未丢弃**问题下挂着的 worker 重新登记为 `running`。
  *
  * 这是**新一轮开工**，不是用迟到片段改写上一轮结算：同一 childSessionId 可以
- * 同时挂在多个问题下，所以必须遍历全部问题；`answered` / `dropped` 的问题不重开。
+ * 同时挂在多个问题下，所以必须遍历全部问题。`dropped` 的问题永不重开；
+ * `answered` 的条目**回退成 `checking`**（续派 = 这件事又有活人在做了，面板不能
+ * 继续显示「已完成」），上一轮答复专用的 `basis` / `reason` 一并清掉，免得旧依据
+ * 挂在一个未结条目上冒充本轮结论。
  * 与 `registerQuestionWorker` 同口径，刷新 `startedAt` / `deadlineAt`、清 settledAt /
  * settledReason；running 的 worker 也重新计时（新的 accepted 消息是新的工作）。
  * 没有挂该 child 的问题时是纯 no-op；只改进程内清单并立即重算待齐提醒。
@@ -774,7 +777,8 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
   const questionIds = []
   for (const item of bucket.items) {
     if (item === null || typeof item !== 'object') continue
-    if (item.status === 'answered' || item.status === 'dropped') continue
+    // 只有 `dropped` 永不重开；`answered` 的条目在下面真挂到这个 child 时回退成 `checking`。
+    if (item.status === 'dropped') continue
     const workers = ensureWorkersOf(item, now)
     let touched = false
     for (const worker of workers) {
@@ -789,6 +793,11 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
       delete worker.settledReason
     }
     if (touched) {
+      if (item.status === 'answered') {
+        item.status = 'checking'
+        delete item.basis
+        delete item.reason
+      }
       item.updatedAt = now
       const id = String(item.id)
       if (!questionIds.includes(id)) questionIds.push(id)
@@ -1973,7 +1982,6 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           detail: {
             type: 'boolean',
-            description: 'Pass true for the FULL list (all items, including unchanged completed ones). Default returns only changes, unfinished items and anomalies.',
           },
         },
         required: ['updates'],

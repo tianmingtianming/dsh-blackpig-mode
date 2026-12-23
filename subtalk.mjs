@@ -555,17 +555,12 @@ export function apply(ctx, config) {
       }
       return
     }
-    // ⚠️ 2026-11-06 通用化（与 guard-v10.mjs 的 restrict() 保护同一取向）：
-    // `tools.restrict()` 对**当时还没注册**的工具名会直接抛错（宿主
-    // dsh-tools/lib/index.js 的 restrict() 拿 restrictableNames 校验每个名字）。
-    // 这里虽然已经包了 try/catch，但旧写法是「先抛再吞」：抛错本身在宿主那里
-    // 可能带着副作用，而且日志只有 warn 级、不带被拒的名字列表。
-    // 现在改成「先与 restrictableNames 求交，再提交」：
-    //   · 求交后为空 → 不调用，记 error（不假装隐藏成功）；
-    //   · 有未知名 → 记 error 列全名，只提交已知的那部分；
-    //   · restrict() 本体仍包 try/catch，错误原文带 scope 与名单。
-    // 无论成败都记账（memberHides.add），否则同一 agent 会反复重试、反复报警；
-    // 失败时 execute 里的结构化拒绝仍然兜底，不会放行。
+    // ⚠️ 2026-12-23（宿主 0.3.0-rc.5）：不再依赖 `tools.names()`（TS 私有方法）。
+    // rc.5 的 `tools.restrict({ deny })` 明写「`deny` accepts any name, so a scope can deny a
+    // tool before anything offers it」（dsh-tools/src/index.ts:267-268）⇒ 直接提交即可，
+    // 不需要先与 restrictableNames 求交。restrict() 本体仍包 try/catch：宿主未来若把校验改严，
+    // 错误原文带 scope 与名单；无论成败都记账（memberHides.add），否则同一 agent 会反复重试、
+    // 反复报警；失败时 execute 里的结构化拒绝仍然兜底，不会放行。
     const requestedDeny = [INTERRUPT_TOOL_NAME]
     // ⚠️ 2026-11-07 修（R18a2，BUG-2）：这里原来裸读 `agent.session.id`，没有兜错。
     // 它是 throwing getter 时，这一行在 tools.restrict() **之前**就抛：隐藏根本没提交
@@ -574,45 +569,8 @@ export function apply(ctx, config) {
     // agentScopeKeyOf()：两次读取各自兜错，session 抛错时退回 agent.id，
     // 保证抛错也拿得到可用 scope、restrict() 仍被提交。正常路径取值不变。
     const memberScope = agentScopeKeyOf(agent)
-    let restrictable
     try {
-      const names = typeof tools.names === 'function' ? tools.names(agent)?.restrictable : undefined
-      if (names !== undefined && names !== null && typeof names[Symbol.iterator] === 'function') {
-        restrictable = new Set()
-        for (const name of names) if (typeof name === 'string' && name !== '') restrictable.add(name)
-      }
-    } catch (error) {
-      logError(
-        ctx,
-        `blackpig-subtalk: reading restrictableNames threw for member scope=${memberScope} ` +
-          `(${error instanceof Error ? (error.stack ?? error.message) : String(error)}); ` +
-          `falling back to the unvalidated path for ${INTERRUPT_TOOL_NAME}`,
-      )
-    }
-    try {
-      if (restrictable === undefined) {
-        // 降级：当前版本没有 restrictableNames。照旧提交（旧宿主的行为），
-        // 但把「这是未校验提交」说清楚，别让日志读起来像一次正常成功。
-        logWarn(
-          ctx,
-          `blackpig-subtalk: restrictableNames is unavailable on this host; submitting the deny list for ` +
-            `${INTERRUPT_TOOL_NAME} unvalidated (scope=${memberScope}). ` +
-            'If the host rejects it, the catch below records the error and the structured refusal still applies.',
-        )
-        tools.restrict({ deny: requestedDeny })
-      } else {
-        const unknown = requestedDeny.filter((name) => !restrictable.has(name))
-        const known = requestedDeny.filter((name) => restrictable.has(name))
-        if (unknown.length > 0) {
-          logError(
-            ctx,
-            `blackpig-subtalk: ${unknown.length} name(s) are not restrictable in member scope=${memberScope} ` +
-              `and were dropped before restrict(): [${unknown.join(', ')}]; submitting [${known.join(', ') || '(none)'}]. ` +
-              'That tool stays visible to the delegated child and will refuse with a reason when called.',
-          )
-        }
-        if (known.length > 0) tools.restrict({ deny: known })
-      }
+      tools.restrict({ deny: requestedDeny })
       // disposer 由 agent.ctx 的 effect 生命周期管理（agent 释放时自动卸），
       // 本模块不需要持有它 —— 见上面 memberHides 的注释。
       memberHides.add(agent)
@@ -660,9 +618,8 @@ export function apply(ctx, config) {
           message: {
             type: 'string',
             description: 'The brief body to deliver — the follow-up instruction or correction itself, not a file path. ' +
-              'Same contract as `blackpig_subagent_preset`: `TASK:` what to do, `INPUT:` the absolute paths it should read ' +
-              '(one per line), `OUT:` what must come back — an unlabelled message cannot be executed safely because the ' +
-              'worker cannot see this conversation, so a brief missing any of the three is refused with `brief-not-structured`. ' +
+              'Same contract as `blackpig_subagent_preset`: `TASK:` what to do, `INPUT:` the absolute paths it should read, ' +
+              '`OUT:` what must come back — the worker cannot see this conversation, so a brief missing any of the three is refused with `brief-not-structured`. ' +
               'A new task must name the same durable `task` id used by the original dispatch; only supplements/corrections/close on that bound task may resume a high-context worker. ' +
               'The TASK line is the durable task identity: start it with a normalized stable slug (letters/digits/dot/underscore/hyphen), e.g. `TASK: occ-a supplement for panel`.',
           },
@@ -673,10 +630,9 @@ export function apply(ctx, config) {
           close: {
             type: 'boolean',
             description:
-              'Control call: `close: true` with `task: "<slug>"` closes that task-ledger entry (closedBy=explicit) and ' +
-              'sends NOTHING - no message, no interrupt, no model/effort change. It needs no `report_mode`, no `reasoning_effort`, ' +
-              'no structured brief and no target resolution. This boolean is the ONLY way to close from this tool: a ' +
-              '`task: <slug> CLOSE` line inside `message` is ordinary prose and closes nothing. Omit it (or false) for a real send.',
+              'Control call: same `close: true` semantics as `blackpig_subagent_preset`\'s `close` (closes the entry, ' +
+              'sends NOTHING, needs no `report_mode` / `reasoning_effort` / brief / target resolution). A `task: <slug> CLOSE` ' +
+              'line inside `message` is prose and closes nothing. Omit it (or false) for a real send.',
           },
           interrupt: {
             type: 'boolean',
@@ -693,28 +649,19 @@ export function apply(ctx, config) {
             type: 'string',
             enum: ['brief', 'evidence', 'full', 'delta'],
             description:
-              'REQUIRED for every send that starts or continues real work (an idle/finished target, a new task, or an unbound worker): ' +
-              'how the worker must report back. One of `brief` (aim ~500 characters), `evidence` (aim up to ~2000 characters), ' +
-              '`full` (as long as the task needs; never create extra files for the report), `delta` (only new findings, ' +
-              'corrections and risks since its previous report). The matching English report instruction is appended to your ' +
-              'message automatically; it always keeps RESULT / EVIDENCE / FILES plus required evidence and risks. Optional only ' +
-              'for a pure supplement/steer to a BUSY worker on its already-bound task, or a `close: true` control call.',
+              'Same enum and rules as `blackpig_subagent_preset`\'s `report_mode`: `brief` | `evidence` | `full` | `delta`. ' +
+              'REQUIRED for every send that starts or continues real work (an idle/finished target, a new task, or an unbound ' +
+              'worker); the matching English report instruction is appended to your message automatically. Optional only for a ' +
+              'pure supplement/steer to a BUSY worker on its already-bound task, or a `close: true` control call.',
           },
           reasoning_effort: {
             type: 'string',
             description:
-              'Reasoning effort for the target worker\'s actual model, as one real effort id (copy it verbatim from the ' +
-              '`efforts=` list in the candidate / query line). REQUIRED when that model exposes several efforts: no automatic ' +
-              'default, no silent downgrade; the error lists the allowed ids. Omit for a single-effort or no-effort model. ' +
-              'The effort is changed with the host selectModel (ancestor authority = you, never user) only when the worker is ' +
-              'idle with no pending input; a busy or queued worker is never re-tuned (`busy-cannot-switch-effort`). If the ' +
-              'effort is applied but the message fails, the receipt says `effort-applied-send-failed` - do not blind-resend. ' +
-              'HARD CAP: the user may set a child reasoning strength in the subagent panel (shown as `ceiling=` in the ' +
-              'candidate / query line). Never pass an effort above it - refused with `effort-ceiling-exceeded` (the error ' +
-              'lists the allowed ids); an effort that cannot be ordered against the cap (a different model, or a tier list ' +
-              'missing either id) is refused with `effort-ceiling-unverifiable` - omit it to keep the current effort. With no ' +
-              'cap selected nothing changes. ' +
-              'Optional only for a pure supplement/steer to a BUSY same-task worker or a `close: true` control call.',
+              'Same rules as `blackpig_subagent_preset`\'s `reasoning_effort` (one real id from the model\'s `efforts=` ' +
+              'list; REQUIRED when the model exposes several efforts; no auto, no silent downgrade; the user\'s `ceiling=` ' +
+              'is a hard cap; busy workers are never re-tuned). If the effort is applied but the message fails, the receipt ' +
+              'says `effort-applied-send-failed` - do not blind-resend. Optional only for a pure supplement/steer to a BUSY ' +
+              'same-task worker or a `close: true` control call.',
           },
         },
         required: ['agent_id', 'message'],
@@ -1378,8 +1325,8 @@ export function apply(ctx, config) {
 
         // ── 问题维度：accepted 投递以后，把这个 child 的 worker 重新登记为 running ───────
         // 只用 messageId 已确认接纳之后的发送事实，被拒的调用绝不重开；同一 child 可能挂在
-        // 多个问题上，helper 遍历所有未 answered/dropped 的问题。它只改进程内清单、失败
-        // 只 warn —— 重登记出错绝不能把一次已经 accepted 的发送说成失败。
+        // 多个问题上，helper 遍历所有未 dropped 的问题（answered 的条目回退成 checking）。
+        // 它只改进程内清单、失败只 warn —— 重登记出错绝不能把一次已经 accepted 的发送说成失败。
         try {
           const questionOwnerSessionId = sessionIdOfAgent(sender)
           if (questionOwnerSessionId !== undefined) {

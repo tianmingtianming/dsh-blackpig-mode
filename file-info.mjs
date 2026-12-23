@@ -69,9 +69,10 @@
  *     但仍然如实报 `status: 'directory'`；
  *   · 不存在 / 不可读**各自成类**（`missing` / `error`），绝不当成 0 字节的文件。
  *
- * 批次 1（改动 22）：`FsInfo` 没有独立的 mtime 字段，但 **`version` 字符串里含 `mtimeNs`**。
- * 宿主格式逐字是 `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`
- * （见 `dsh-fs-local/lib/index.js:146-148` 的 `versionOf()`）⇒ 取第 4 段、除以 1e6 得毫秒。
+ * 批次 1（改动 22）曾从 `FsInfo.version` 的第 4 段取 `mtimeNs` 报 mtime；**2026-12-23 撤掉**：
+ * rc.5 的 `dsh-fs/src/types.ts` 把 `FsVersion` 定为不透明 token（"consumers MUST NOT interpret
+ * this token"），`FsInfo` 只有 `version` / `type` / `size`，没有公开的 mtime 字段 ⇒
+ * 本工具不报 mtime（不拆不透明字符串，也不再声称有修改时间）。
  *
  * ── 失败要响亮（与「宁可装不上也不注册坏工具」的取向一致）─────────────────────
  *
@@ -128,10 +129,10 @@ const MAX_PATHS = 256
 
 /** 列目录模式的硬限（沿用原 ls）：条目数与文本 UTF-8 字节两个都生效，先到先截。
  *
- * ⚠️ 批次 1（改动 22）：`listingLines()` 每条多渲染一个 `mtime="…"` 属性（ISO 8601）。
- * 这会**吃掉可用条数** —— `inspectDirectory()` 的 `fits()` 循环会自动回退末尾条目，直到整段输出 ≤ 8192 B。
- * **这是预期行为变化**（宁可少列几条，也不超预算；回执里 `shown`/`truncated`/`notice` 会如实告知）。
- * 如果以后要把条数拉回来，应调这个常量或改渲染，而不是删 mtime。
+ * `listingLines()` 不再渲染 `mtime` 属性（2026-12-23：rc.5 的 `FsVersion` 是不透明 token，
+ * `FsInfo` 也没有公开 mtime 字段，已撤掉从 version 拆段取时间的做法）。`inspectDirectory()`
+ * 的 `fits()` 循环仍按整段输出 ≤ 8192 B 回退末尾条目（宁可少列几条，也不超预算；回执里
+ * `shown`/`truncated`/`notice` 如实告知）。
  */
 const MAX_ENTRIES = 200
 const MAX_BYTES = 8192
@@ -206,10 +207,6 @@ const OUTPUT_SCHEMA = {
               name: { type: 'string' },
               kind: { type: 'string', enum: ['dir', 'file'] },
               sizeBytes: { type: 'integer' },
-              // 批次 1（改动 22）：列目录也报修改时间。两个都**不在 required 里**：解不出来时整对省略，而 `additionalProperties: false` 意味着
-              // 多一个没声明的键就是 `ToolOutputError` ⇒ 这里必须与 `rows.push()` 逐字对得上。
-              mtime: { type: 'string', description: 'Modification time, ISO 8601 (e.g. 2026-11-29T10:11:12.345Z). Absent when the backend did not report it.' },
-              mtimeMs: { type: 'integer', description: 'Modification time in Unix epoch milliseconds (parsed from FsInfo.version mtimeNs).' },
             },
             required: ['name', 'kind', 'sizeBytes'],
           },
@@ -252,9 +249,6 @@ const OUTPUT_SCHEMA = {
             type: 'string',
             description: 'Why this entry is in this state, when that is not self-evident.',
           },
-          // 批次 1（改动 22）：修改时间。同样不进 required、解不出就整对省略；与 `makeEntry()` 的展开逐字一致。
-          mtime: { type: 'string', description: 'Modification time, ISO 8601. Absent when the backend did not report a parseable version.' },
-          mtimeMs: { type: 'integer', description: 'Modification time in Unix epoch milliseconds.' },
         },
         required: ['requestedPath', 'resolvedPath', 'status', 'sizeKnown'],
       },
@@ -489,38 +483,7 @@ function escapeAttribute(text) {
     })
 }
 
-/**
- * 从 `version` 字符串里取出修改时间（批次 1，改动 22）。
- *
- * 宿主 `versionOf()`（`dsh-fs-local/lib/index.js:146-148`）写的是
- * `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`，第 4 段就是 `mtimeNs`（纳秒）。
- * 不猜：不是 5 段 / 该段不是整数 / 数值超出安全区间 ⇒ 返回 `undefined`（调用方就不写这两个字段）。
- * 纳秒值在 JS `Number` 里不是精确整数（约 1.7e18），毫秒精度足够，所以转毫秒后 `Math.trunc`。
- *
- * @param version - `FsInfo.version`（对象还是字符串都不假设，先 `String()`）。
- * @returns `{ mtimeMs: number, mtime: string }` 或 `undefined`。
- */
-function mtimeOf(version) {
-  try {
-    if (version === undefined || version === null) return undefined
-    const parts = String(version).split(':')
-    if (parts.length !== 5) return undefined
-    const nsText = parts[3]
-    if (typeof nsText !== 'string' || !/^\d+$/.test(nsText)) return undefined
-    const ns = Number(nsText)
-    if (!Number.isFinite(ns) || ns <= 0) return undefined
-    const mtimeMs = Math.trunc(ns / 1e6)
-    if (!Number.isFinite(mtimeMs) || mtimeMs <= 0) return undefined
-    const date = new Date(mtimeMs)
-    if (Number.isNaN(date.getTime())) return undefined
-    return { mtimeMs, mtime: date.toISOString() }
-  } catch {
-    // 解析不了就当没有：宁可少报一个字段，也不报一个假的时间。
-    return undefined
-  }
-}
-
-function makeEntry(requestedPath, resolvedPath, status, sizeKnown, note, sizeBytes, mtimeFields) {
+function makeEntry(requestedPath, resolvedPath, status, sizeKnown, note, sizeBytes) {
   return {
     requestedPath,
     resolvedPath,
@@ -528,8 +491,6 @@ function makeEntry(requestedPath, resolvedPath, status, sizeKnown, note, sizeByt
     sizeKnown,
     ...(note === undefined ? {} : { note }),
     ...(sizeBytes === undefined ? {} : { sizeBytes }),
-    // 批次 1（改动 22）：修改时间两个字段（ISO 8601 + 毫秒），解不出就整对省略。
-    ...(mtimeFields === undefined ? {} : { mtime: mtimeFields.mtime, mtimeMs: mtimeFields.mtimeMs }),
   }
 }
 
@@ -581,8 +542,6 @@ async function inspectOne(fs, requestedPath, options, signal) {
     return makeEntry(requestedPath, resolvedPath, 'missing', false, 'no such path (absent — this is not a zero-byte file)')
   }
 
-  // 批次 1（改动 22）：修改时间对「正常文件」与「其它类型」都有意义，所以在下面两个分支里都带出。
-  const mtimeFields = mtimeOf(info.version)
   if (info.type === 'directory') {
     return makeEntry(requestedPath, resolvedPath, 'directory', false, 'a directory has no meaningful byte count')
   }
@@ -594,8 +553,6 @@ async function inspectOne(fs, requestedPath, options, signal) {
       'other',
       false,
       `the backend reports this as "${String(info.type)}", neither a regular file nor a directory`,
-      undefined,
-      mtimeFields,
     )
   }
 
@@ -608,13 +565,10 @@ async function inspectOne(fs, requestedPath, options, signal) {
       'file',
       false,
       'the filesystem backend did not report a byte size for this file — the size is UNKNOWN, not 0',
-      undefined,
-      // 批次 1（改动 22）：大小未知不影响 mtime；同一 version 串里能解析就照样带出。
-      mtimeFields,
     )
   }
 
-  return makeEntry(requestedPath, resolvedPath, 'file', true, undefined, Math.trunc(size), mtimeFields)
+  return makeEntry(requestedPath, resolvedPath, 'file', true, undefined, Math.trunc(size))
 }
 
 /**
@@ -667,10 +621,8 @@ function listingLines(listing) {
     `<blackpig_file_info mode="listing" path="${escapeAttribute(listing?.path ?? '')}" total="${listing?.total ?? entries.length}" shown="${listing?.shown ?? entries.length}" truncated="${listing?.truncated === true}">`,
   ]
   for (const entry of entries) {
-    // 批次 1（改动 22）：每条多一个 `mtime`（ISO 8601）。它会占用 {@link MAX_BYTES} 余额 ⇒ 可用条数变少（fits() 回退，见常量注释）。
-    const mtime = typeof entry?.mtime === 'string' && entry.mtime !== '' ? ` mtime="${escapeAttribute(entry.mtime)}"` : ''
     lines.push(
-      `  <entry kind="${escapeAttribute(entry?.kind ?? 'file')}" name="${escapeAttribute(entry?.name ?? '')}" bytes="${entry?.sizeBytes ?? 0}"${mtime}/>`,
+      `  <entry kind="${escapeAttribute(entry?.kind ?? 'file')}" name="${escapeAttribute(entry?.name ?? '')}" bytes="${entry?.sizeBytes ?? 0}"/>`,
     )
   }
   if (typeof listing?.notice === 'string' && listing.notice !== '') {
@@ -731,13 +683,10 @@ async function inspectDirectory(fs, requestedPath, options, signal) {
       const size = entry?.size
       if (typeof size === 'number' && Number.isFinite(size) && size >= 0) sizeBytes = Math.trunc(size)
     }
-    // 批次 1（改动 22）：条目也拿修改时间。`listDir` 的条目与 `stat` 同形（都带 `version`），解不出就不写键。
-    const mtimeFields = mtimeOf(entry?.version)
     rows.push({
       name: String(entry?.name ?? ''),
       kind: isDir ? 'dir' : 'file',
       sizeBytes,
-      ...(mtimeFields === undefined ? {} : { mtime: mtimeFields.mtime, mtimeMs: mtimeFields.mtimeMs }),
     })
   }
   rows.sort((a, b) => {
@@ -797,10 +746,8 @@ function render(_args, value) {
   for (const entry of entries) {
     const size = entry?.sizeKnown === true ? String(entry.sizeBytes) : 'unknown'
     const note = typeof entry?.note === 'string' && entry.note !== '' ? ` note="${escapeAttribute(entry.note)}"` : ''
-    // 批次 1（改动 22）：同样把 `mtime` 摊平进文本（模型只看得见 render 的输出）；没有就不出这个属性。
-    const mtime = typeof entry?.mtime === 'string' && entry.mtime !== '' ? ` mtime="${escapeAttribute(entry.mtime)}"` : ''
     lines.push(
-      `<entry path="${escapeAttribute(entry?.requestedPath ?? '')}" resolved="${escapeAttribute(entry?.resolvedPath ?? '')}" status="${escapeAttribute(entry?.status ?? 'error')}" bytes="${size}"${mtime}${note}/>`,
+      `<entry path="${escapeAttribute(entry?.requestedPath ?? '')}" resolved="${escapeAttribute(entry?.resolvedPath ?? '')}" status="${escapeAttribute(entry?.status ?? 'error')}" bytes="${size}"${note}/>`,
     )
   }
   if (totals.unknownSizes > 0) {
