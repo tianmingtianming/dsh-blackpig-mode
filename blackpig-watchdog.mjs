@@ -209,6 +209,7 @@ import {
   QUESTION_WORKER_FAILED,
   QUESTION_WORKER_READ_ERROR,
   QUESTION_WORKER_REPORTED,
+  noteReportFormat,
 } from './blackpig-task-list.mjs'
 // 问题 worker 超时扫描的间隔常量与定时器**归 `blackpig-task-list.mjs` 所有**
 // （`ensureQuestionTimeoutSweep` 是唯一 owner：扫的是它自己的状态）。本行按原名
@@ -1570,6 +1571,10 @@ async function captureLastReport(ctx, warn, parentId, childId, stopReason, at, r
   if (!last.found || last.text.trim() === '') return QUESTION_WORKER_EMPTY_REPORT
   const bytes = Buffer.byteLength(last.text, 'utf8')
   if (bytes <= 0) return QUESTION_WORKER_EMPTY_REPORT
+  // 事后格式标注（不拦截、不改写）：记录这一轮最后报告的格式/证据状态，供静态行展示。
+  try {
+    noteReportFormat({ childId, roundId, text: last.text, at })
+  } catch { /* 旁路标注，失败不影响结算 */ }
   markReported({ callerSessionId: parentId, childId, at, bytes, roundId, warn })
   return QUESTION_WORKER_REPORTED
 }

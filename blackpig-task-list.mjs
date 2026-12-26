@@ -26,7 +26,226 @@ import { createHash } from 'node:crypto'
 import { MISSIONS_ITEMS_MAX, readMissions, missionMetricsLines, settledChildRecords } from './blackpig-missions.mjs'
 // 待齐提醒的写入口（与 watchdog 同一个纯函数 / 同一份 globalThis 状态）：
 // `answered` / `dropped` 之后必须立刻重算，否则「0 running, 1 timeout」会留在快照里。
-import { setPendingReminder } from './blackpig-ctx-reminder.mjs'
+import { clearIdleCheckReminder, setIdleCheckReminder, setPendingReminder } from './blackpig-ctx-reminder.mjs'
+import { budgetDisplayLineFor } from './blackpig-budget.mjs'
+
+/**
+ * 事后报告格式标注（2026-12-25）：captureLastReport 结算时算一次，静态展示，不拦截、不改写报告。
+ *
+ * 判据只看结构（RESULT/EVIDENCE/FILES 三节是否齐全）与 EVIDENCE 是否至少含一种可核验形式：
+ * path:line、命令/退出码/输出标记、哈希、精确计数。多种形态并列接受；中文、HTML、围栏代码块与
+ * 行内代码里的示例 path:line 不参与路径证据判定（不把样例路径当真实证据），其余形态照常识别；
+ * 拿不准的一律只标 `unverified`，不判失败、不改原报告。
+ */
+const REPORT_FORMAT_KEY = Symbol.for('dsh-blackpig-mode:report-format:v1')
+const REPORT_SECTION_NAMES = ['RESULT', 'EVIDENCE', 'FILES']
+const REPORT_FORMAT_MAX = 256
+
+/** 进程内报告格式标注：`{ byChild: Map<childId, { roundId, annotation, at }> }`。 */
+function reportFormatStateOf() {
+  const bag = globalThis[REPORT_FORMAT_KEY]
+  if (!bag || typeof bag !== 'object' || !(bag.byChild instanceof Map)) {
+    const fresh = { byChild: new Map() }
+    globalThis[REPORT_FORMAT_KEY] = fresh
+    return fresh
+  }
+  return bag
+}
+
+/** 一行是否是三节标题之一（忽略 Markdown 粗体/标题符与中英文冒号；围栏代码内不算）。 */
+const REPORT_HEADING_RE = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?(RESULT|EVIDENCE|FILES)(?:\*\*|__)?\s*(?:[:：\-–—]\s*(.*)|\s*$)/i
+
+/**
+ * 拆出三节标题：只识别 fenced code 块之外的三节标题；内容行原样返回（保留围栏内文本供
+ * 命令输出/哈希/计数等证据形态识别，path:line 的代码样例由 hasVerifiableEvidence 跳过）。
+ *
+ * @param {string} text - 报告原文。
+ * @returns {{ sections: Map<string, string[]>, found: Set<string> }}。
+ */
+function splitReportSections(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
+  const content = new Map(REPORT_SECTION_NAMES.map((name) => [name, []]))
+  const found = new Set()
+  let current = ''
+  let inFence = false
+  for (const raw of lines) {
+    const line = String(raw)
+    const fence = /^\s*(?:```|~~~)/.test(line)
+    if (fence) {
+      inFence = !inFence
+      if (current !== '') content.get(current).push(line)
+      continue
+    }
+    if (!inFence) {
+      const match = REPORT_HEADING_RE.exec(line)
+      if (match) {
+        current = match[1].toUpperCase()
+        found.add(current)
+        const rest = typeof match[2] === 'string' ? match[2].trim() : ''
+        if (rest !== '') content.get(current).push(rest)
+        continue
+      }
+    }
+    if (current !== '') content.get(current).push(line)
+  }
+  return { sections: content, found }
+}
+
+/** 去掉一行里的 Markdown 行内代码片段（`...`，支持成对的多反引号）；路径证据只看代码外文本。 */
+function stripInlineCode(line) {
+  let out = ''
+  let i = 0
+  while (i < line.length) {
+    if (line[i] !== '`') {
+      out += line[i]
+      i += 1
+      continue
+    }
+    let run = 1
+    while (line[i + run] === '`') run += 1
+    const close = line.indexOf('`'.repeat(run), i + run)
+    if (close === -1) {
+      out += line.slice(i)
+      break
+    }
+    out += ' '
+    i = close + run
+  }
+  return out
+}
+
+/** 一行是不是 `path:line`（接受相对/绝对路径、带斜杠或文件扩展名；排除 URL 端口、时刻）。 */
+function looksLikePathLine(line) {
+  const pathRe = /(?:[A-Za-z]:[\\/][^\s|`"'()\[\]{}<>,;]+|[^\s|`"'()\[\]{}<>,;]*[\\/][^\s|`"'()\[\]{}<>,;]*|[^\s|`"'()\[\]{}<>,;]*\.[A-Za-z][A-Za-z0-9_-]*):\d+(?:[-–]\d+)?/g
+  let match
+  while ((match = pathRe.exec(line)) !== null) {
+    const token = match[0]
+    if (token.includes('://')) continue
+    // 只接受 path:line 被空白/引号/竖线等边界包住的形态；URL 已排除。
+    if (/\.[A-Za-z][A-Za-z0-9_-]*:\d+/.test(token) ||
+        /[\\/][^:]*:\d+/.test(token) ||
+        /^[A-Za-z]:\\/.test(token)) return true
+  }
+  return false
+}
+
+/** EVIDENCE 内容里是否有可核验形式（多形态接受；宁可不命中，不把普通文字误判成证据）。 */
+function hasVerifiableEvidence(parts) {
+  const source = Array.isArray(parts) ? parts : []
+  const text = source.join('\n')
+  if (text.trim() === '') return false
+  // path:line 只认围栏代码块与行内代码之外的文本；命令输出/哈希/计数等仍按原文识别，
+  // 避免把 EVIDENCE 里展示的代码样例路径误报成真实证据。
+  let inFenceCode = false
+  const outsideCode = []
+  for (const raw of source) {
+    const line = String(raw)
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFenceCode = !inFenceCode
+      continue
+    }
+    if (inFenceCode) continue
+    outsideCode.push(stripInlineCode(line))
+  }
+  if (outsideCode.some(looksLikePathLine)) return true
+  if (/\b[0-9a-fA-F]{32,128}\b/.test(text)) return true
+  // 命令 / 输出 / 退出码：shell 提示行、exit status、明确的 output/command 标注、测试汇总。
+  if (/(?:^|\n)\s*(?:\$|>|PS [^>\n]*>)\s+\S/.test(text)) return true
+  if (/\bexit(?:\s*code)?\s*[:=]?\s*\d+\b/i.test(text)) return true
+  if (/\b(?:stdout|stderr|output|command)\s*[:=]\s*\S/i.test(text)) return true
+  if (/(?:^|\n)\s*(?:node|npm|pnpm|pwsh|powershell|git|gh|rg|grep|Select-String|Get-Content|Test-Path|python|python3|curl|cmd)\b[^\n]*/i.test(text)) return true
+  if (/\b(?:PASS|FAIL|OK|WARN)\b[^\n]{0,30}\b\d+\b/i.test(text)) return true
+  if (/\b\d+\s*\/\s*\d+\s+(?:PASS|passed|FAIL|failed|checks?|tests?)\b/i.test(text)) return true
+  // 精确计数 / 字节数（带单位或 key=value），以及带单位的字节。
+  if (/\b\d+\s+(?:files?|bytes?|lines?|checks?|tests?|entries?|items?|rows?|paths?|models?|tools?|calls?)\b/i.test(text)) return true
+  if (/\b\d+\s*(?:B|KB|MB|GB)\b/.test(text)) return true
+  if (/\b(?:count|total|bytes?|rows?|items?|entries?|lines?)\s*[:=]\s*\d+\b/i.test(text)) return true
+  return false
+}
+
+/**
+ * 分析一份报告文本；不读盘、不抛错。
+ *
+ * @param {string} text - worker 最后一份 assistant 正文。
+ * @returns {{ sectionsOk: boolean, missing: string[], evidenceOk: boolean, annotation: string }}。
+ */
+export function analyzeReportFormat(text) {
+  let sectionsOk = false
+  let missing = REPORT_SECTION_NAMES.slice()
+  let evidenceOk = false
+  try {
+    const { sections, found } = splitReportSections(text)
+    missing = REPORT_SECTION_NAMES.filter((name) => !found.has(name))
+    sectionsOk = missing.length === 0
+    evidenceOk = hasVerifiableEvidence(sections.get('EVIDENCE') ?? [])
+  } catch {
+    // 分析失败只当不完整的静态标注，绝不影响报告本身。
+    evidenceOk = false
+    sectionsOk = false
+    missing = REPORT_SECTION_NAMES.slice()
+  }
+  const annotation = sectionsOk && evidenceOk
+    ? 'report format: ok (RESULT/EVIDENCE/FILES; evidence=verifiable)'
+    : sectionsOk
+      ? 'report format: ok; evidence=unverified'
+      : `report format: incomplete (missing ${missing.join(', ')}); evidence=${evidenceOk ? 'verifiable' : 'unverified'}`
+  return { sectionsOk, missing, evidenceOk, annotation }
+}
+
+/** 从报告正文得到静态标注（空正文返回空串，不伪造一个标注）。 */
+export function reportFormatLine(text) {
+  if (typeof text !== 'string' || text.trim() === '') return ''
+  return analyzeReportFormat(text).annotation
+}
+
+/**
+ * 报告结算时记下格式标注（由 watchdog 的 captureLastReport 调用；进程内，不落盘、不改报告）。
+ *
+ * @param {{ childId?: string, roundId?: string, text?: string, at?: number }} input
+ * @returns {string} 标注文本（拿不到 childId 时返回 ''）。
+ */
+export function noteReportFormat({ childId, roundId, text, at } = {}) {
+  try {
+    if (typeof childId !== 'string' || childId === '') return ''
+    const annotation = reportFormatLine(text)
+    if (annotation === '') return ''
+    const state = reportFormatStateOf()
+    state.byChild.delete(childId)
+    state.byChild.set(childId, {
+      roundId: typeof roundId === 'string' ? roundId : '',
+      annotation,
+      at: Number.isFinite(at) ? at : Date.now(),
+    })
+    while (state.byChild.size > REPORT_FORMAT_MAX) {
+      const oldest = state.byChild.keys().next().value
+      if (oldest === undefined) break
+      state.byChild.delete(oldest)
+    }
+    return annotation
+  } catch {
+    return ''
+  }
+}
+
+/** 取某个 worker 当前轮的静态格式标注；roundId 不一致（旧报告）时返回空串。 */
+export function reportFormatOf(childId, roundId) {
+  try {
+    if (typeof childId !== 'string' || childId === '') return ''
+    const record = reportFormatStateOf().byChild.get(childId)
+    if (record === undefined) return ''
+    if (typeof roundId === 'string' && roundId !== '' && record.roundId !== '' && record.roundId !== roundId) return ''
+    return typeof record.annotation === 'string' ? record.annotation : ''
+  } catch {
+    return ''
+  }
+}
+
+/** 清掉一个 worker 的格式标注（新一轮/清理）。 */
+export function clearReportFormat(childId) {
+  try {
+    if (typeof childId === 'string' && childId !== '') reportFormatStateOf().byChild.delete(childId)
+  } catch { /* ignore */ }
+}
 
 /** 问题清单表的进程内键（与 `DISPATCH_CLAIMS_KEY` 同型：`Symbol.for` 不进 JSON、不与别家撞键）。 */
 export const TASK_LIST_KEY = Symbol.for('dsh-blackpig-mode:task-list:v1')
@@ -282,11 +501,17 @@ export function taskListReceiptLines(value) {
         if (workerId === '') return line
         const id8 = workerId.slice(0, 8)
         const workerStatus = typeof worker?.status === 'string' ? worker.status : QUESTION_WORKER_RUNNING
+        const budgetLine = budgetDisplayLineFor(workerId)
+        const formatLine = reportFormatOf(workerId, roundIdOfChild(workerId))
         // 条目结案（CLOSE）会把它从台账里删掉，此后 worker 只剩一个历史 id；
         // 此时再印「报告未到」是误导（那件事已经结束了，不是还没来）。
         // 只有「台账可读且该 childId 仍在」才显示报告状态；读不到同样按「不知道」处理，宁可不印。
         if (!workerState.readable || !workerState.byChild.has(workerId)) {
-          return `${line} worker ${id8} [${workerStatus}]`
+          return [
+            `${line} worker ${id8} [${workerStatus}]`,
+            ...(budgetLine === '' ? [] : ['  ' + budgetLine]),
+            ...(formatLine === '' ? [] : ['  ' + formatLine]),
+          ].join('\n')
         }
         const entry = workerState.byChild.get(workerId)
         // 2026-12-16：报告是否到达只看该问题下这个 worker 自己的结算状态，不再按 childId
@@ -303,6 +528,8 @@ export function taskListReceiptLines(value) {
         return [
           `${line} worker ${id8} [${workerStatus}] ${reported ? 'reported' : 'no report yet'}`,
           ...metricLines.map((m) => '  ' + m),
+          ...(budgetLine === '' ? [] : ['  ' + budgetLine]),
+          ...(formatLine === '' ? [] : ['  ' + formatLine]),
         ].join('\n')
       }).join('\n')
     }).join('\n'))
@@ -2032,6 +2259,8 @@ export function applyNewItems(sessionId, items, turn, options = {}) {
   const merged = mergeItems(existing, items, options)
   const bucket = ensureBucket(sessionId, turn)
   bucket.items = merged.items
+  // 清单已经变化：旧的 [IDLE-CHECK] 快照不再代表现状，立即撤下（新的会在下一轮再判）。
+  clearIdleCheckReminder(sessionId)
   // 首次出现回合：`open` 超时判据的起点（老状态缺这个字段时，`staleOpenLine` 会补记）。
   const seenTurn = typeof turn === 'number' && Number.isFinite(turn) ? turn : turnOfSession(sessionId)
   if (typeof turn === 'number' && Number.isFinite(turn)) noteSessionTurn(sessionId, turn)
@@ -2091,6 +2320,11 @@ export const name = 'blackpig-task-list'
 // `idleWakeState: Map<sessionId, { sig, at, turn }>`。
 const idleWakeState = new Map()
 export const IDLE_CHECK_MARKER = '[IDLE-CHECK]'
+/** 短唤醒正文（状态与下一步动作放在 `blackpig:idle-check` runtime-context 快照里，不留在永久 followup）。 */
+export const IDLE_CHECK_WAKE_TEXT =
+  `${IDLE_CHECK_MARKER} Unfinished task items remain and no real waiting object exists. ` +
+  'Read the runtime-context snapshot (blackpig:idle-check) for the pending items and allowed next actions; act in this turn. ' +
+  'Do not end your turn waiting in prose.'
 /** sessionId -> 最近一个正常 completed 的回合号（等待 status 回落 idle 后判）。 */
 const pendingIdleCheck = new Map()
 /** 哪些条目算「未结」：不是 answered / dropped。 */
@@ -2243,10 +2477,10 @@ function attemptIdleWake(ctx, warn, sessionId) {
   const turn = pendingIdleCheck.get(sessionId)
   // 没挂起就只按 status idle（由 agent/status 触发）继续。
   const bucket = taskListOf(sessionId)
-  if (bucket === undefined) { idleWakeState.delete(sessionId); return false }
+  if (bucket === undefined) { idleWakeState.delete(sessionId); clearIdleCheckReminder(sessionId); return false }
   const items = Array.isArray(bucket.items) ? bucket.items : []
-  if (!items.some(itemUnfinished)) { idleWakeState.delete(sessionId); return false }
-  if (items.some(itemExplicitlyWaiting)) return false
+  if (!items.some(itemUnfinished)) { idleWakeState.delete(sessionId); clearIdleCheckReminder(sessionId); return false }
+  if (items.some(itemExplicitlyWaiting)) { clearIdleCheckReminder(sessionId); return false }
   const agent = (() => { try { return ctx?.reflect?.get?.('agents', false)?.get?.(sessionId) } catch { return undefined } })()
   if (agent === null || agent === undefined || typeof agent.followup !== 'function') return false
   if (agent.status !== 'idle') return false   // 还在跑：留给 agent/status=idle 或下一次定时重试
@@ -2256,19 +2490,25 @@ function attemptIdleWake(ctx, warn, sessionId) {
   // 同一未决签名只发一次。
   if (idleWakeState.get(sessionId)?.sig === sig) return false
   const waiting = waitingObjectsOf(ctx, sessionId, agent)
-  if (waiting.length > 0) return false
+  if (waiting.length > 0) { clearIdleCheckReminder(sessionId); return false }
   const at = Date.now()
   idleWakeState.set(sessionId, { sig, at, turn: turn ?? turnOfSession(sessionId) })
   const pending = items.filter(itemUnfinished).map((it) => `${String(it.id)} [${String(it.status)}]`).join(', ')
   try {
+    setIdleCheckReminder(sessionId,
+      `${IDLE_CHECK_MARKER} Unfinished task items: ${pending}. No real waiting object exists ` +
+      '(no running worker, job, approval, pending message, or goal). Next actions: dispatch a worker; ' +
+      'mark an item answered with evidence (basis + reason); set needs_user with the reason; set deferred with the named dependency; ' +
+      'or drop it. Do not end your turn waiting in prose. This reminder is sent once for this unchanged state.')
     agent.followup({
       id: `bp-idle-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
       role: 'user',
-      content: [{ type: 'text', text: `${IDLE_CHECK_MARKER} This turn ended with unfinished task items (${pending}) and no real waiting object (no running worker, job, approval, pending message, or goal). Act now: dispatch a worker, mark the item answered with evidence, set needs_user with the reason, or deferred with the named dependency. Do not end your turn waiting in prose. This reminder is sent once for this unchanged state.` }],
+      content: [{ type: 'text', text: IDLE_CHECK_WAKE_TEXT }],
       source: { kind: 'user' },
     })
   } catch (error) {
     idleWakeState.delete(sessionId)
+    clearIdleCheckReminder(sessionId)
     warn(`idle-check followup failed: ${error instanceof Error ? error.message : String(error)}`)
     return false
   }
@@ -2468,6 +2708,7 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
     }
   }
   const bucket = ensureBucket(sessionId, turn)
+  clearIdleCheckReminder(sessionId)
   const at = new Map(bucket.items.map((item, index) => [item.id, index]))
   const mutatedAt = Date.now()
   let movedCount = 0

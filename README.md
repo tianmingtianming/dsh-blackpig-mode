@@ -42,7 +42,16 @@
 
 ### 已发布的能力
 
-1.2.5 在 1.2.4 之上修掉一处系统提示泄漏：协调者 preset 的 `tool-fs` 改成 `config: { read: false, readImage: true, write: false, edit: false }`、`tool-fs-search` 挂载行整行删除——宿主 0.3.0-rc.5 的 `tool:<name>` guidance 只看工具在本 scope 是否 `registered()`（不看 root `allow`），原先无 config 的挂载会把 read / write / edit / apply_patch / glob / grep 的 6 条 guidance 漏进系统提示（协调者工具面里始终没有这些工具）。1.2.4 在 1.2.3 之上对齐宿主 0.3.0-rc.5 的公开工具面 API：工具面读取全部走公开 `tools.getAll`，守卫不再自建过滤根（改 `restrict` + `guard`，协调者 14 项由 preset 级 `tool-registry-native` 允许名单加 `restrict` 摘层共同保障），`blackpig_file_info` 不再报 mtime，人格再精简（11,009 → 9,106 字符），面板续派把上一轮的「已完成」回退成「进行中」并清掉旧依据/理由。1.2.3 在 1.2.2 之上修正工具优先匹配三处：技能标签 `[s01]` 可传整数 `1` 或字符串 `"s01"`（工具/技能 `indices` 同样接受 `sNN` 标签）；`names` 大小写不敏感、写错会以 `unknown-index` 拒绝并在回执里点名；grant 的 need 改为规范化比较（键序、索引顺序、`1` 与 `"s01"`、空 `skills` 对象均等价，grant 存在但派活不带 `match` 仍拒 `match-need-changed`）。1.2.2 在 1.2.1 之上加入**显式关闭、思考强度上限与面板 / 超时 / 恢复**：关闭任务台账只认结构化 `close: true` + `task: "<slug>"`（正文里写 `task: <slug> CLOSE` 不再被猜成关闭，旧写法直接拒 `close-requires-flag`）；用户在子代理面板选定的推理等级成为子代理思考强度的硬上限（越顶拒 `effort-ceiling-exceeded`，不同模型或档位表排不上时拒 `effort-ceiling-unverifiable`，不静默降档）；面板计数重做为未结 / 进行中任务 / 运行中 worker / 超时标记 worker / 已完成 / 已放弃，超时不再伪装成失败或已停止，每个 worker 行可直接打开子会话；任务清单在重启后按派活台账最小恢复在飞的 worker，超时扫描定时器归任务清单自己所有（看门狗不在也不会丢）；台账到 50 条上限时先淘汰已回报记录、仍 open 的最旧记录会逐个具名提示，绝不静默丢弃。1.2.1 的 `report_mode` 与按实际模型动态校验的 `reasoning_effort` 必填口径、跨入口同 worker 互斥保护、inbox/模型状态未知 fail-closed，以及 1.2.0 的只记已派任务清单、`answered` 独立 `basis`/`reason`、原始人类请求绑定、上下文复用闸、报告结算与唤醒、子代理模型选择、任务面板**未决优先显示分组**与 header 工具槽「会话」入口全部保留。安装以 npm 为主源（`dsh-blackpig-mode@1.2.5`），GitHub Release 资产为备用；两者内容同源。
+1.2.6 在 1.2.5 之上加入**软预算 v1**与**报告格式标注**：`blackpig_subagent_preset` 可选 `budget: { model_calls?, tool_calls? }`（默认 8 次模型调用 / 24 次工具调用；到 80% 给 worker 一次可撤回提醒；**无硬停、无自动中断**），`blackpig_send_to_subagent` 可选 `budget_add` 追加额度且不清零；回执、任务清单与 `blackpig_query({detail})` 展示 used/limit 与 `under-limit` / `near-limit` / `over-limit`，计数仅在进程内（重启不继承已用计数），token 仅在 usage 可见时展示，非法值拒 `budget-invalid`。汇报契约改为结论先行 + 证据索引（`claim/fact | path:line | short quote or measurement`），去掉字数目标；`analyzeReportFormat` 结算时静态标注 `RESULT/EVIDENCE/FILES` 与可核验证据（仅展示，不拦截、不改正文）；`[IDLE-CHECK]` 改为短唤醒 + `blackpig:idle-check` 快照。**0.4.0 兼容性未纳入本版**：官方目前只有 `0.4.0-alpha.1`，后续升级另行适配；`engines.dsh` 保持 `>=0.3.0-rc.1 <0.4.0`。
+
+1.2.5 在 1.2.4 之上修掉一处系统提示泄漏：协调者 preset 的 `tool-fs` 改成 `config: { read: false, readImage: true, write: false, edit: false }`、`tool-fs-search` 挂载行整行删除——宿主 0.3.0-rc.5 的 `tool:<name>` guidance 只看工具在本 scope 是否 `registered()`（不看 root `allow`），原先无 config 的挂载会把 read / write / edit / apply_patch / glob / grep 的 6 条 guidance 漏进系统提示（协调者工具面里始终没有这些工具）。1.2.4 在 1.2.3 之上对齐宿主 0.3.0-rc.5 的公开工具面 API：工具面读取全部走公开 `tools.getAll`，守卫不再自建过滤根（改 `restrict` + `guard`，协调者 14 项由 preset 级 `tool-registry-native` 允许名单加 `restrict` 摘层共同保障），`blackpig_file_info` 不再报 mtime，人格再精简（11,009 → 9,106 字符），面板续派把上一轮的「已完成」回退成「进行中」并清掉旧依据/理由。1.2.3 在 1.2.2 之上修正工具优先匹配三处：技能标签 `[s01]` 可传整数 `1` 或字符串 `"s01"`（工具/技能 `indices` 同样接受 `sNN` 标签）；`names` 大小写不敏感、写错会以 `unknown-index` 拒绝并在回执里点名；grant 的 need 改为规范化比较（键序、索引顺序、`1` 与 `"s01"`、空 `skills` 对象均等价，grant 存在但派活不带 `match` 仍拒 `match-need-changed`）。1.2.2 在 1.2.1 之上加入**显式关闭、思考强度上限与面板 / 超时 / 恢复**：关闭任务台账只认结构化 `close: true` + `task: "<slug>"`（正文里写 `task: <slug> CLOSE` 不再被猜成关闭，旧写法直接拒 `close-requires-flag`）；用户在子代理面板选定的推理等级成为子代理思考强度的硬上限（越顶拒 `effort-ceiling-exceeded`，不同模型或档位表排不上时拒 `effort-ceiling-unverifiable`，不静默降档）；面板计数重做为未结 / 进行中任务 / 运行中 worker / 超时标记 worker / 已完成 / 已放弃，超时不再伪装成失败或已停止，每个 worker 行可直接打开子会话；任务清单在重启后按派活台账最小恢复在飞的 worker，超时扫描定时器归任务清单自己所有（看门狗不在也不会丢）；台账到 50 条上限时先淘汰已回报记录、仍 open 的最旧记录会逐个具名提示，绝不静默丢弃。1.2.1 的 `report_mode` 与按实际模型动态校验的 `reasoning_effort` 必填口径、跨入口同 worker 互斥保护、inbox/模型状态未知 fail-closed，以及 1.2.0 的只记已派任务清单、`answered` 独立 `basis`/`reason`、原始人类请求绑定、上下文复用闸、报告结算与唤醒、子代理模型选择、任务面板**未决优先显示分组**与 header 工具槽「会话」入口全部保留。安装以 npm 为主源（`dsh-blackpig-mode@1.2.6`），GitHub Release 资产为备用；两者内容同源。
+
+### 1.2.6 软预算 v1 与报告格式标注
+
+- **软预算 v1**：`blackpig_subagent_preset` 可选 `budget: { model_calls?, tool_calls? }`（默认 8 次模型调用 / 24 次工具调用）；达到 80% 时给该 worker 注册一次可撤回的 runtime-context 提醒。**软引导，不是硬上限**：不停止、不截断、不中断任何调用，也不自动中断 worker。`blackpig_send_to_subagent` 可带 `budget_add` 追加额度（只追加、不清零已用计数；写入成功才生效）。派活/续派回执、任务清单 worker 行与 `blackpig_query({detail})` 展示 used/limit 和 status；计数只在进程内、只统计模型/工具调用，token 仅在事件带 usage 时展示，重启不继承已用计数；非法预算返回 `budget-invalid`。
+- **汇报契约与静态标注**：`report_mode` 的英文指引改为结论先行 + 证据索引（`claim/fact | path:line | short quote or measurement`），去掉旧的约 500/2000 字符目标；`analyzeReportFormat` 在结算时标注三节是否齐全与证据是否可核验，只在任务清单 / `blackpig_query({detail})` 展示，不拦截、不改写原报告；围栏/行内代码里的示例 `path:line` 不算真实证据（命令输出、哈希、精确计数仍识别）。
+- **IDLE-CHECK 与说明修正**：协调者回合结束且清单仍有未决、又无真实等待对象时，改用短唤醒正文 + `blackpig:idle-check` runtime-context 快照（状态与下一步动作放快照，不留在永久消息里）；修正两处过期描述。
+- **兼容性范围**：本版未纳入 DSH `0.4.0` 兼容性；官方目前只有 `0.4.0-alpha.1`，后续升级宿主时另行适配；`engines.dsh` 仍为 `>=0.3.0-rc.1 <0.4.0`。
 
 ### 1.2.5 堵掉 `tool:*` guidance 泄漏
 
@@ -82,13 +91,13 @@
 
 ## 开始使用
 
-环境：DeepSeek Harness（DSH）桌面版，0.3 系列；版本号 `1.2.5`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
+环境：DeepSeek Harness（DSH）桌面版，0.3 系列；版本号 `1.2.6`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
 
 ```powershell
 # 主源（npm）
-dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.5
-# 备用（GitHub Release v1.2.5）
-dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.5/dsh-blackpig-mode-1.2.5.tgz
+dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.6
+# 备用（GitHub Release v1.2.6）
+dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.6/dsh-blackpig-mode-1.2.6.tgz
 ```
 
 安装后从 DSH 窗口选择「黑猪模式」根会话。第一次使用建议先问一个普通问题确认对话正常，再让它派一个只读核对任务，观察面板中的任务状态、worker 状态和报告。更新包后通常需要关闭并重开 DSH 窗口；重启由用户自行决定，升级前先备份 profile 与旧包。

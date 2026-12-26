@@ -121,37 +121,38 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-24 对齐 1.2.5）：package.json 的 files[] 共 28 项（1.2.2 起含 blackpig-effort-ceiling.mjs），
-    # **全部**在这张表里；表内共 29 项（files[] 28 + package.json）。
+    # 覆盖口径（2026-12-26 对齐 1.2.6）：package.json 的 files[] 共 29 项（含 blackpig-budget.mjs），
+    # **全部**在这张表里；表内共 30 项（files[] 29 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    =  55528  # 2026-12-24 实测（1.2.5：preset 的 tool-fs 加 config read/readImage/write/edit=false,true,false,false + 删掉 tool-fs-search 挂载行 —— rc.5 的 tool:* guidance 只看本 scope registered()，无 config 会把 6 条漏进系统提示；原 54705 含 preset 级 allow 行；skipSizeCheck：以 5/5 段数+needle+allow+tool-fs 断言为准）
+    'cordis.patch.yml'    =  56012  # 2026-12-25 实测（soft budget：profile 层新增 blackpig-budget 挂载行；skipSizeCheck：以 5/5 段数+needle+allow+tool-fs 断言为准）
     'blackpig-subagent-model.mjs' = 37591  # 2026-12-21 实测（1.2.2：readCallerEffortCeiling + rootSessionIdOf 提取；provider/model opaque 值不变）
     'client.js'           = 86834  # 2026-12-21 实测（1.2.2：panelSummaryOf 六项计数/超时独立标签/打开会话按钮/panelOpenChildSession；不渲染原始请求不变）
     'guard-v10.mjs'       =  217692  # 2026-12-24 实测（仅注释：preset 级 allow root 之后 deny 预期缩为 extraDeny 2 名 / 为空走 nothingToHide 正常态；逻辑未改；字节以本表为准）
-    'blackpig-roster.mjs' = 287955  # 2026-12-23 实测（collectLive 能力门与注册面读法从 tools.visible() 改公开 tools.getAll(scope)，preset scope 抛错当不可用并 warn；字节以本表为准）
+    'blackpig-roster.mjs' = 292269  # 2026-12-25 实测（汇报瘦身：四档格式指引+两处过期描述修正；soft budget 保留；字节以本表为准）
     'tool-first-match.mjs' =   10204  # 2026-12-21 实测（1.2.3：parseIndex 收 sNN + 未知名字入 unknown + canonicalNeed 规范化比较；字节以本表为准）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 46358  # 2026-12-21 实测（1.2.2：结构化 close:true 解析；writeMissions 先淘汰已回报记录并返回 evictedSlugs/evictedReported/evictedOpen）
     'blackpig-effort-ceiling.mjs' = 11712  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
-    'blackpig-ctx-reminder.mjs' =  27961  # 2026-12-23 实测（工具面探测只留公开 tools.getAll(agent)，读不到=undefined 不当空集；skipSizeCheck）
+    'blackpig-ctx-reminder.mjs' =  30141  # 2026-12-25 实测（新增 blackpig:idle-check 快照位；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4488  # 2026-12-21 实测（1.2.2：CLOSE 只认结构化；正文 task:<slug> CLOSE 不再抽成任务 id；hasCloseDirective 删除）
-    'blackpig-task-list.mjs' = 123906  # 2026-12-23 实测（续派 accepted 命中 answered 条目时回退 checking + worker running（dropped 仍跳过）；detail 参数描述删；字节以本表为准）
+    'blackpig-task-list.mjs' = 134472  # 2026-12-26 实测（报告格式静态标注：path 证据跳过围栏/行内代码样例；IDLE-CHECK 短唤醒与快照；字节以本表为准）
+    'blackpig-budget.mjs' = 22733  # 2026-12-26 实测（阈值计算实际使用 BUDGET_WARN_RATIO，行为仍 0.8；字节以本表为准）
     'blackpig-coverage-gate.mjs' = 14558  # 2026-12-23 实测（工具面探测只留公开 tools.getAll(agent)，读不到=undefined 不当空集；字节以本表为准）
     'blackpig-msg-ack.mjs' =  34303  # 2026-12-16 实测（timeout 后可被真实 claimed/discarded 确认）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
     'blackpig-file-guard.mjs' =   213814  # 2026-12-23 实测（rc.5 静默点：删 tools.schemas() 死分支、subagentIdentity 改 sessionProjections.getProjections(session,['subagent'])、FsVersion 不再拆段；toolSurfaceHas 只留公开 getAll；blackpig_scope 示例块缩短；字节以本表为准）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
-    'blackpig-watchdog.mjs'   =   144529  # 2026-12-21 实测（1.2.2：超时定时器交给 task-list 单槽，按原名 re-export 常量；字节以本表为准）
-    'subtalk.mjs'         = 91007  # 2026-12-23 实测（去 tools.names().restrictable 求交：delegated child 隐藏 interrupt 工具直接 restrict({deny})；字节以本表为准）
+    'blackpig-watchdog.mjs'   =   144805  # 2026-12-25 实测（captureLastReport 记入报告格式标注；字节以本表为准）
+    'subtalk.mjs'         = 95130  # 2026-12-25 实测（soft budget：budget_add 追加参数/拒绝/brief 提示/回执展示；字节以本表为准）
     'file-info.mjs'       = 40696  # 2026-12-23 实测（撤掉从 FsVersion 拆段取 mtime：rc.5 FsInfo 无公开 mtime 字段；MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限不变）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
     'compat.mjs'          = 76029   # 2026-12-23 实测：detectControlApi 的 wait_agent 探测从 tools.definitions()（rc.5 已删）改读 tools.getAll(undefined)；字节以本表为准
-    'package.json'        = 1651  # 2026-12-24 实测（LF 入库口径）：version 1.2.5，files[] 28 项；无 BOM
-    'README.md'           =  18725  # 2026-12-24 实测（1.2.5 现状；skipSizeCheck）
-    'CHANGELOG.md'        = 175693  # 2026-12-24 实测（含 1.2.5 条；skipSizeCheck）
+    'package.json'        = 1678  # 2026-12-26 实测（LF 入库口径）：version 1.2.6，files[] 29 项（含 blackpig-budget.mjs）；无 BOM
+    'README.md'           =  21523  # 2026-12-26 实测（1.2.6 现状；skipSizeCheck）
+    'CHANGELOG.md'        = 178295  # 2026-12-26 实测（含 1.2.6 条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28022  # 记录值（2026-12-21 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -1589,7 +1590,25 @@ process.exit(failures === 0 ? 0 : 1)
             'reuseCeilingState',
             'ceiling=${ceiling.ceiling.effort}',
             'ledgerEvictedLine',
-            'evictedSlugs'
+            'evictedSlugs',
+            # 2026-12-25 soft budget：起步额度校验/预览/成功后建账/回执展示（全部走固定默认额度）。
+            'normalizeBudget(args?.budget)',
+            'budget-invalid',
+            'appendBudgetHint(withReportMode(prompt, reportMode), budgetPreview)',
+            'beginWorkerBudget({',
+            'budgetDisplayLine(',
+            'budgetDisplayLineFor(childId)',
+            'reportFormatLine(last.text)',
+            'budget: {',
+            # 2026-12-25 汇报瘦身：四档共用格式指引（无字数上限）；两处过期描述按实现修正。
+            'REPORT_FORMAT_GUIDE',
+            'RESULT: conclusion first, the key numbers, and any unverified points or risks.',
+            'EVIDENCE: one line per evidence index, shaped `claim/fact | path:line | short quote or measurement`',
+            'do not paste whole logs, long quotes or big tables - keep the decisive evidence in the report',
+            'FILES: only the paths later work needs, with bytes or hashes when applicable',
+            'no character limit on any mode',
+            'lists candidates as id8 + hit path + kind',
+            'pass `detail: true` to include up to 3 `UNCLOSED:` lines'
         )) {
             if (-not $bpRosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
         }
@@ -1601,6 +1620,17 @@ process.exit(failures === 0 ? 0 : 1)
             'parseCloseDirective(args?.prompt'
         )) {
             if ($bpRosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍把 inbox 读取失败当空队列: $legacy") }
+        }
+        foreach ($legacy in @(
+            'Aim for about 500 characters',
+            'Aim for up to about 2000 characters',
+            'aim ~500 characters',
+            'aim up to ~2000 characters',
+            'Never drop required evidence or risks just to fit the target.',
+            'does NOT list them',
+            'the receipt ends with `UNCLOSED:` lines'
+        )) {
+            if ($bpRosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含已删除/过期的汇报或描述旧串: $legacy") }
         }
     }
     if (Test-Path -LiteralPath $subtalkPath -PathType Leaf) {
@@ -1632,7 +1662,16 @@ process.exit(failures === 0 ? 0 : 1)
             'Control call: same `close: true` semantics as `blackpig_subagent_preset`',
             'Same enum and rules as `blackpig_subagent_preset`',
             'Same rules as `blackpig_subagent_preset`',
-            'says `effort-applied-send-failed` - do not blind-resend.'
+            'says `effort-applied-send-failed` - do not blind-resend.',
+            # 2026-12-25 soft budget：budget_add 追加（不清零计数）/ 非法先拒 / 回执展示。
+            'normalizeBudgetAdd(args?.budget_add)',
+            'budget-invalid',
+            'budget_add: {',
+            'appendBudgetHint(',
+            'beginWorkerBudget({',
+            'addWorkerBudget(',
+            'budgetDisplayLine(',
+            'sentBudgetLine'
         )) {
             if (-not $bpSubtalkText.Contains($needle)) { [void]$worklogProblems.Add("subtalk.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
         }
@@ -1924,7 +1963,9 @@ process.exit(failures === 0 ? 0 : 1)
             "STALE_OPEN_MARKER = '[STALE-OPEN]'",
             "ANSWERED_WITHOUT_DISPATCH = 'answered-without-dispatch'",
             "REPORT_WAITING_MARKER = '[REPORT-WAITING]'",
-            "IDLE_CHECK_MARKER = '[IDLE-CHECK]'",
+"IDLE_CHECK_MARKER = '[IDLE-CHECK]'",
+            "from './blackpig-budget.mjs'",
+            'budgetDisplayLineFor(workerId)',
             '[STALE-OPEN]; dispatch a worker for it or drop it',
             '`answered-without-dispatch`): dispatch a worker for it or drop it',
             'all ${workers.length} worker(s) reported but this item is still checking. ${REPORT_WAITING_NEXT}',
@@ -1939,6 +1980,25 @@ process.exit(failures === 0 ? 0 : 1)
             'inbox-unknown',
             'idleWakeSignature(sessionId, items)',
             'This reminder is sent once for this unchanged state.',
+            # 2026-12-25：短唤醒 + idle-check 快照；报告格式事后静态标注（多形态证据、不拦截）。
+            'IDLE_CHECK_WAKE_TEXT',
+            'Read the runtime-context snapshot (blackpig:idle-check) for the pending items and allowed next actions',
+            'setIdleCheckReminder(',
+            'clearIdleCheckReminder(',
+            'export function analyzeReportFormat(text)',
+            'export function noteReportFormat(',
+            'export function reportFormatOf(childId, roundId)',
+            'report format: ok (RESULT/EVIDENCE/FILES; evidence=verifiable)',
+            'report format: incomplete (missing ',
+            'evidence=unverified',
+            'reportFormatOf(workerId, roundIdOfChild(workerId))',
+            'function hasVerifiableEvidence(parts)',
+            'function looksLikePathLine(line)',
+            'function stripInlineCode(line)',
+            'const outsideCode = []',
+            'if (inFenceCode) continue',
+            'outsideCode.some(looksLikePathLine)',
+            'function splitReportSections(text)',
             "deferred-needs-note",
             'const detail = options?.detail === true',
             # 2026-12-19 dispatch-only task-list: consultation removed; separate basis/reason properties required on answered.
@@ -2064,6 +2124,7 @@ process.exit(failures === 0 ? 0 : 1)
             'ensureQuestionTimeoutSweep(questionSweepMs, { warn, owner: ''watchdog'' })',
             'stopQuestionTimeoutSweep(''watchdog'')',
             'refreshPendingReminder(sessionId, at, warn)',
+            'noteReportFormat({ childId, roundId, text: last.text, at })',
             'export { DEFAULT_QUESTION_SWEEP_MS, QUESTION_SWEEP_ENV }'
         )) {
             if (-not $wdText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-watchdog.mjs 缺 1.2.2 超时扫描归 task-list 契约 $needle") }
@@ -2249,11 +2310,14 @@ process.exit(failures === 0 ? 0 : 1)
             if ($filesList -notcontains 'blackpig-effort-ceiling.mjs') {
                 [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-effort-ceiling.mjs')
             }
-            if ($filesList.Count -ne 28) {
-                [void]$worklogProblems.Add("包 package.json 的 files[] 应为 28 项，实际 $($filesList.Count) 项")
+            if ($filesList -notcontains 'blackpig-budget.mjs') {
+                [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-budget.mjs')
             }
-            if ($expected.Count -ne 29) {
-                [void]$worklogProblems.Add("verify.ps1 字节表应为 29 项（files[] 28 + package.json），实际 $($expected.Count) 项")
+            if ($filesList.Count -ne 29) {
+                [void]$worklogProblems.Add("包 package.json 的 files[] 应为 29 项，实际 $($filesList.Count) 项")
+            }
+            if ($expected.Count -ne 30) {
+                [void]$worklogProblems.Add("verify.ps1 字节表应为 30 项（files[] 29 + package.json），实际 $($expected.Count) 项")
             }
             $occPath = Join-Path $pkgDir 'blackpig-task-occupancy.mjs'
             if (-not (Test-Path -LiteralPath $occPath -PathType Leaf)) {
@@ -2278,7 +2342,7 @@ process.exit(failures === 0 ? 0 : 1)
         [void]$worklogProblems.Add('缺 blackpig-ctx-reminder.mjs')
     } else {
         $ctxText = Get-Content -LiteralPath $ctxReminderPath -Raw -Encoding UTF8
-        foreach ($needle in @("event?.type !== 'compaction/summary'", "'agent/pre-step'", 'export function effectiveThresholdRatio', "ctx.get('sessionProjections')", 'snapshot(session, [PRESSURE_KEY])', 'agent.inject(', 'systemPrompt.context({', 'return next()', 'projectedTokens')) {
+        foreach ($needle in @("event?.type !== 'compaction/summary'", "'agent/pre-step'", 'export function effectiveThresholdRatio', "ctx.get('sessionProjections')", 'snapshot(session, [PRESSURE_KEY])', 'agent.inject(', 'systemPrompt.context({', 'return next()', 'projectedTokens', "IDLE_CHECK_CONTEXT_NAME = 'blackpig:idle-check'", 'setIdleCheckReminder', 'idleCheckReminderOf')) {
             if (-not $ctxText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-ctx-reminder.mjs 缺 $needle") }
         }
         if ($ctxText.Contains('tokenMeter.contextPressure')) { [void]$worklogProblems.Add('blackpig-ctx-reminder.mjs 用了 tokenMeter.contextPressure()（应为 sessionProjections 的 projectedTokens）') }
@@ -2298,11 +2362,62 @@ process.exit(failures === 0 ? 0 : 1)
         }
     }
 
+    # (d2) 软预算（2026-12-25）：模块在、profile 层挂载、只计数 + 一次提醒、绝不硬停；
+    #      budget_add 是追加（不清零）/ 非法值在副作用前拒。
+    $budgetPath = Join-Path $pkgDir 'blackpig-budget.mjs'
+    if (-not (Test-Path -LiteralPath $budgetPath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 blackpig-budget.mjs（软预算计数/提醒模块）')
+    } else {
+        $budgetText = Get-Content -LiteralPath $budgetPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            'export const DEFAULT_BUDGET_MODEL_CALLS = 8',
+            'export const DEFAULT_BUDGET_TOOL_CALLS = 24',
+            'export const BUDGET_WARN_RATIO = 0.8',
+            'record.modelUsed >= record.modelLimit * BUDGET_WARN_RATIO',
+            'record.toolUsed >= record.toolLimit * BUDGET_WARN_RATIO',
+            'export const BUDGET_INVALID = ''budget-invalid''',
+            '[BUDGET] Soft budget:',
+            '[BUDGET] Soft budget warning:',
+            'export function normalizeBudget(raw)',
+            'export function normalizeBudgetAdd(raw)',
+            'export function beginWorkerBudget(',
+            'export function addWorkerBudget(',
+            'export function budgetDisplayLine(',
+            'export function budgetHintText(',
+            'export function budgetReminderText(',
+            'export function handleBudgetSessionEvent(',
+            'systemPrompt.context({',
+            'return typeof next === ''function'' ? await next() : undefined'
+        )) {
+            if (-not $budgetText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-budget.mjs 缺 $needle") }
+        }
+        foreach ($banned in @('subagents.interrupt(', 'agent.stop(', '.followup(', 'fs.writeFileSync(', 'ctx.tools')) {
+            if ($budgetText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-budget.mjs 不许硬停/发消息/注册工具/落盘: $banned") }
+        }
+        if ($budgetText.Contains('C:\Users\')) { [void]$worklogProblems.Add('blackpig-budget.mjs 硬编码了 C:\Users\ 路径') }
+        if ($budgetText.Contains('record.modelUsed * 5 >= record.modelLimit * 4')) {
+            [void]$worklogProblems.Add('blackpig-budget.mjs 仍把阈值硬编码为 modelUsed * 5 >= modelLimit * 4（应使用 BUDGET_WARN_RATIO）')
+        }
+    }
+    if (Test-Path -LiteralPath $cordisIdlePath -PathType Leaf) {
+        $budgetMountLines = @(Get-Content -LiteralPath $cordisIdlePath -Encoding UTF8)
+        $budgetMountLine = -1
+        $budgetMountIndent = -1
+        for ($i = 0; $i -lt $budgetMountLines.Count; $i++) {
+            if ($budgetMountLines[$i] -match '^(\s*)- id: blackpig-budget\s*$') { $budgetMountIndent = $Matches[1].Length; $budgetMountLine = $i }
+        }
+        if ($budgetMountLine -lt 0) {
+            [void]$worklogProblems.Add('cordis.patch.yml 缺 blackpig-budget 挂载行')
+        } elseif ($budgetMountIndent -ne 4) {
+            [void]$worklogProblems.Add("blackpig-budget 挂载缩进 $budgetMountIndent（应为 4 = profile 层，8 = 被塞进 preset）")
+        }
+    }
+
     if ($worklogProblems.Count -gt 0) {
         Report 'FAIL' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' ($worklogProblems -join '; ')
         [void]$script:verdicts.Add('记账员/契约/瀑布/统一清理/任务台账断言未过')
     } else {
-        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ 结构化 close:true 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树级 shell 锁整段已删除（断言随代码一并删除）+ [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加；q20 只读 shell 命令免票/影子（SCOPE_EXEMPT 六工具入表、pwsh/cmd 仍不豁免、判定在取票前、写锁/审批不变、分类器不执行命令）断言已加；1.2.2 候选：close:true 结构化关闭 + 正文 CLOSE 猜测反断言 + 子代理思考强度硬上限（blackpig-effort-ceiling.mjs 纯叶子 + 新派/reuseId/send 三入口）+ 面板六项计数/超时未停止文案/打开会话按钮 + 超时扫描归 task-list 单槽与重启最小恢复 + 台账上限先淘汰已回报并具名回执（evictedSlugs）+ files[] 28 项 / 字节表 29 项'
+        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ 结构化 close:true 先于 duplicate-task + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树级 shell 锁整段已删除（断言随代码一并删除）+ [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加；q20 只读 shell 命令免票/影子（SCOPE_EXEMPT 六工具入表、pwsh/cmd 仍不豁免、判定在取票前、写锁/审批不变、分类器不执行命令）断言已加；1.2.2 候选：close:true 结构化关闭 + 正文 CLOSE 猜测反断言 + 子代理思考强度硬上限（blackpig-effort-ceiling.mjs 纯叶子 + 新派/reuseId/send 三入口）+ 面板六项计数/超时未停止文案/打开会话按钮 + 超时扫描归 task-list 单槽与重启最小恢复 + 台账上限先淘汰已回报并具名回执（evictedSlugs）+ 2026-12-25 soft budget（blackpig-budget.mjs + profile 层挂载 + 起步/追加/提醒/展示）+ files[] 29 项 / 字节表 30 项'
     }
 }
 

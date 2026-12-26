@@ -137,6 +137,18 @@ import {
 // 2026-12-03：发送成功后登记「已发出未确认」，供 blackpig-msg-ack 的 snapshot 与超时告警使用。
 // 只在**发送成功（拿到 messageId）之后**调；recordSent 自身永不抛错，不影响回执。
 import { recordSent } from './blackpig-msg-ack.mjs'
+import {
+  addWorkerBudget,
+  appendBudgetHint,
+  beginWorkerBudget,
+  BUDGET_LIMIT_MAX,
+  budgetDisplayLine,
+  budgetOf,
+  DEFAULT_BUDGET_MODEL_CALLS,
+  DEFAULT_BUDGET_TOOL_CALLS,
+  initialBudgetRecord,
+  normalizeBudgetAdd,
+} from './blackpig-budget.mjs'
 
 export const name = 'blackpig-subtalk'
 
@@ -663,6 +675,21 @@ export function apply(ctx, config) {
               'says `effort-applied-send-failed` - do not blind-resend. Optional only for a pure supplement/steer to a BUSY ' +
               'same-task worker or a `close: true` control call.',
           },
+          budget_add: {
+            type: 'object',
+            additionalProperties: false,
+            description:
+              'Optional ADDITIONAL soft budget for this worker: `{ model_calls?: integer 1..10000, tool_calls?: integer 1..10000 }`. ' +
+              'Adds to the current limits and NEVER resets the used counters; the updated balance is appended to the message ' +
+              'and shown in the receipt. Omit for no addition (current limits continue). Soft guidance only: never stops, ' +
+              'truncates or interrupts; a granted addition withdraws the old reminder and allows one new 80% reminder if the new ' +
+              'limit is crossed. Invalid values are refused with `budget-invalid` before any side effect. Not needed for a ' +
+              '`close: true` control call.',
+            properties: {
+              model_calls: { type: 'integer', minimum: 1, maximum: BUDGET_LIMIT_MAX },
+              tool_calls: { type: 'integer', minimum: 1, maximum: BUDGET_LIMIT_MAX },
+            },
+          },
         },
         required: ['agent_id', 'message'],
       }),
@@ -681,6 +708,7 @@ export function apply(ctx, config) {
             interruptRequested: { type: 'boolean' },
             interruptVerified: { type: 'boolean' },
             targetState: { type: 'string', enum: ['running', 'idle', 'finished', 'unknown'] },
+            budget: { type: 'string', description: 'Soft-budget line for this worker after this send, when tracked.' },
             // 2026-11-19（缺陷 1）：目标被解析转换过时，回执正文里的那段说明也作为结构化字段给出，
             // 便于调用方/测试直接断言（render 只负责把它摊平进文本）。
             resolvedNote: { type: 'string' },
@@ -734,7 +762,9 @@ export function apply(ctx, config) {
                   (value?.interruptRequested === true && value?.targetState === 'running'
                     ? ' | NOTE: because the child was running, this message is processed when its NEXT TURN starts — the action in flight may still finish first'
                     : '') +
-                  (typeof value?.reason === 'string' && value.reason !== '' ? ` | note=${value.reason}` : ''),
+                  (typeof value?.reason === 'string' && value.reason !== '' ? ` | note=${value.reason}` : '') +
+                  // soft budget：追加/沿用后的余额行（未跟踪时缺省不打印）。
+                  (typeof value?.budget === 'string' && value.budget !== '' ? ` | ${value.budget}` : ''),
             },
           ]
         },
@@ -837,6 +867,19 @@ export function apply(ctx, config) {
               'honoured as the structured `close: true` parameter now (never inferred from text). ' +
               'Resend with close: true and task: "<slug>" (a plain slug, no "CLOSE" suffix). ' +
               'Nothing was sent and no interrupt was issued',
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: 'unknown',
+          }
+        }
+
+        // ── soft budget：追加额度（可选；非法在任何副作用之前拒）──
+        const budgetAdd = normalizeBudgetAdd(args?.budget_add)
+        if (budgetAdd.ok !== true) {
+          return {
+            ok: false,
+            refused: true,
+            reason: `budget-invalid: ${budgetAdd.message}`,
             interruptRequested: false,
             interruptVerified: false,
             targetState: 'unknown',
@@ -1256,7 +1299,26 @@ export function apply(ctx, config) {
         // 发送失败必须响亮：让调用方拿到原因，能改派。
         // 走 compat.callSendMessage：它是**唯一**的发送入口；这里已经有解析好的 id，
         // 用 resolvedId 交过去，避免二次解析（也避免新宿主下名字被当 id 直接发出去）。
-        const deliveredMessage = reportMode === '' ? args.message : withReportMode(args.message, reportMode)
+        // soft budget：追加是**加**到现有上限（绝不清零已用计数）；没有记录时按默认起步额度 +
+        // 本次追加建立一条新的进程内跟踪（重启后旧记录不存在，无法继承，明确不伪造历史用量）。
+        const budgetStateBefore = budgetOf(targetId)
+        const addModel = budgetAdd.modelCalls
+        const addTool = budgetAdd.toolCalls
+        const budgetPreview = budgetStateBefore === undefined
+          ? initialBudgetRecord({
+            modelCalls: DEFAULT_BUDGET_MODEL_CALLS + addModel,
+            toolCalls: DEFAULT_BUDGET_TOOL_CALLS + addTool,
+          })
+          : {
+            ...budgetStateBefore,
+            modelLimit: budgetStateBefore.modelLimit + addModel,
+            toolLimit: budgetStateBefore.toolLimit + addTool,
+          }
+        const deliveredMessage = appendBudgetHint(
+          reportMode === '' ? args.message : withReportMode(args.message, reportMode),
+          budgetPreview,
+          { addedModel: addModel, addedTool: addTool },
+        )
         let sent
         try {
           sent = await callSendMessage(compatView.ctx, {
@@ -1322,6 +1384,26 @@ export function apply(ctx, config) {
         // ├─ blackpig-msg-ack：宿主接纳后立即登记「已发出未确认」。放在这里而不是
         //   render/返回值之后，是因为它是**发送事实**：claimed 事件可能比模型看到回执更早到。
         recordSent({ messageId: String(messageId), targetId: String(targetId ?? ''), senderId: String(sender.id ?? '') })
+        // soft budget：只有宿主已接纳（messageId 已确认）才提交追加/建账；被拒的发送不改余额。
+        let sentBudgetRecord = budgetStateBefore
+        try {
+          sentBudgetRecord = budgetStateBefore === undefined
+            ? beginWorkerBudget({
+              childId: targetId,
+              callerSessionId,
+              task: taskSlug,
+              roundId: roundIdOfChild(targetId),
+              modelCalls: budgetPreview.modelLimit,
+              toolCalls: budgetPreview.toolLimit,
+            })
+            : (addWorkerBudget({ childId: targetId, modelAdd: addModel, toolAdd: addTool }) ?? budgetStateBefore)
+        } catch (error) {
+          warn(
+            'committing the soft-budget addition after an accepted send failed; the send itself succeeded. ' +
+              'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+          )
+        }
+        const sentBudgetLine = budgetDisplayLine(sentBudgetRecord ?? budgetPreview)
 
         // ── 问题维度：accepted 投递以后，把这个 child 的 worker 重新登记为 running ───────
         // 只用 messageId 已确认接纳之后的发送事实，被拒的调用绝不重开；同一 child 可能挂在
@@ -1423,6 +1505,7 @@ export function apply(ctx, config) {
           // 宿主 `interrupt()` 没有返回值、对不存在目标是静默 no-op —— 永远无法验证。
           interruptVerified: false,
           targetState: target.state,
+          ...(sentBudgetLine === '' ? {} : { budget: sentBudgetLine }),
           // 结构化字段：渲染（render）用 `note` 拼正文，模型/测试也能直接读到解析结论。
           ...(typeof sent?.note === 'string' && sent.note !== ''
             ? { resolvedNote: sent.note, resolvedId: sent.targetId, resolvedHow: sent.resolvedBy }

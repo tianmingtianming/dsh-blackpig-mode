@@ -618,6 +618,13 @@
       name: "dsh-blackpig-mode/blackpig-coverage-gate.mjs"
       config:
         enabled: true
+    # ── ★ 软预算：只在 profile 层才能收到所有子会话的 session/event（assistant/message / tool/call）──
+    # 只计数 + 越过 80% 时给该 worker 一条一次的可撤回 runtime-context 快照提醒；绝不硬停/截断/中断。
+    # 状态只在进程内（不建持久台账）；失败只 warn，不影响任何派活 / 会话。
+    - id: blackpig-budget
+      name: "dsh-blackpig-mode/blackpig-budget.mjs"
+      config:
+        enabled: true
     # ── ★ 消息已读回执 + 超时告警（2026-12-03 新增，同一块 insert）──
     # 为什么在 profile 层：`agent/inbox/claimed` / `discarded` 是 **agent-scope 事件**
     #   （`agentEvents(ctx, agent).emit(...)`，dsh-agent-loop 的 `ReactLoopInbox`），

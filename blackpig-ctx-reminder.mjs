@@ -39,6 +39,46 @@ export const CTX_CONTEXT_NAME = 'blackpig:context-state'
  */
 export const PENDING_CONTEXT_NAME = 'blackpig:pending-workers'
 
+/**
+ * 空闲收尾提醒的独立快照位（2026-12-25）：把 `[IDLE-CHECK]` 的待处理状态/下一步动作放在这里，
+ * followup 只做短唤醒。文本由 task-list 在唤醒时刻写入、状态变化/不再空闲时清空。
+ */
+export const IDLE_CHECK_CONTEXT_NAME = 'blackpig:idle-check'
+
+/** 进程内空闲收尾提醒状态：`{ bySession: Map<sessionId, text> }`。 */
+const IDLE_CHECK_STATE_KEY = Symbol.for('dsh-blackpig-mode:idle-check-reminder:v1')
+
+function idleCheckStateOf() {
+  let bag = globalThis[IDLE_CHECK_STATE_KEY]
+  if (!bag || typeof bag !== 'object' || !(bag.bySession instanceof Map)) {
+    bag = { bySession: new Map() }
+    globalThis[IDLE_CHECK_STATE_KEY] = bag
+  }
+  return bag
+}
+
+/** 写入/撤下 `[IDLE-CHECK]` 快照正文（空串 = 撤下）。 */
+export function setIdleCheckReminder(sessionId, text) {
+  if (typeof sessionId !== 'string' || sessionId === '') return ''
+  const value = typeof text === 'string' ? text.trim() : ''
+  const state = idleCheckStateOf()
+  if (value === '') state.bySession.delete(sessionId)
+  else state.bySession.set(sessionId, value)
+  return value
+}
+
+/** 读 `[IDLE-CHECK]` 快照正文（没有返回 ''）。 */
+export function idleCheckReminderOf(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return ''
+  return idleCheckStateOf().bySession.get(sessionId) ?? ''
+}
+
+/** 清掉某会话的 `[IDLE-CHECK]` 快照。 */
+export function clearIdleCheckReminder(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  idleCheckStateOf().bySession.delete(sessionId)
+}
+
 /** 同一状态最多每 5 分钟重新推送一次（需求原文：状态未变化时不重复注入）。 */
 export const PENDING_MIN_INTERVAL_MS = 5 * 60 * 1000
 
@@ -124,6 +164,7 @@ export function pendingReminderOf(sessionId) {
 export function clearPendingReminder(sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') return
   pendingStateOf().bySession.delete(sessionId)
+  clearIdleCheckReminder(sessionId)
 }
 
 /** 提醒线 = 压缩线(%) − 本值。 */
@@ -382,6 +423,19 @@ function installSnapshot(ctx, agent, toolSurfaceOk) {
         if (!allowed) return ''
         const id = sessionIdOfAgent(agent)
         return id === undefined ? '' : pendingReminderOf(id)
+      },
+    })
+    // 空闲收尾提醒：独立快照位；followup 只短唤醒，状态与下一步动作在这里可见。
+    agentScope.systemPrompt.context({
+      name: IDLE_CHECK_CONTEXT_NAME,
+      order: 1012,
+      interpolate: false,
+      text: () => {
+        const preset = presetAllows(ctx, agent)
+        const allowed = preset === true || (preset === undefined && toolSurfaceOk() === true)
+        if (!allowed) return ''
+        const id = sessionIdOfAgent(agent)
+        return id === undefined ? '' : idleCheckReminderOf(id)
       },
     })
   })

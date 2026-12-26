@@ -1,6 +1,16 @@
 # Changelog — dsh-blackpig-mode
 
-本卡最近全文复核：2026-12-24
+本卡最近全文复核：2026-12-26
+
+## 2026-12-26（1.2.6：软预算 v1、报告格式标注与 IDLE-CHECK 短唤醒；未纳入 DSH 0.4.0 兼容）
+
+- **软预算 v1**：`blackpig_subagent_preset` 可选 `budget: { model_calls?, tool_calls? }`（默认 8 次模型调用 / 24 次工具调用）；达到 80%（`BUDGET_WARN_RATIO`）时给该 worker 注册一次可撤回的 runtime-context 提醒。**软引导、不是硬上限**：不停止、不截断、不中断任何调用，也不自动中断 worker；`blackpig_send_to_subagent` 可选 `budget_add` 追加额度（只追加、不清零已用计数；写入成功才生效）。派活/续派回执、任务清单 worker 行与 `blackpig_query({detail})` 展示 used/limit 和 under-limit / near-limit / over-limit；计数仅在进程内、只统计模型/工具调用；token 仅在事件带 usage 时展示；重启不继承已用计数；非法预算返回 `budget-invalid`。
+- **汇报契约与报告格式标注**：`report_mode` 英文指引改为结论先行 + 证据索引（`claim/fact | path:line | short quote or measurement`），去掉旧的约 500 / 2000 字符目标；`analyzeReportFormat` 在结算时静态标注三节是否齐全与证据是否可核验（`path:line` 路径判定跳过围栏/行内代码样例，命令输出、哈希、精确计数仍识别），只在任务清单 / `blackpig_query({detail})` 展示，不拦截、不改写原报告。`[IDLE-CHECK]` 改为短唤醒正文 + `blackpig:idle-check` runtime-context 快照，状态与下一步动作放快照；修正两处过期描述。
+- **两处独立验证问题修复**：`blackpig-budget.mjs` 的阈值计算实际使用 `BUDGET_WARN_RATIO`（默认 0.8，行为不变）；`blackpig-task-list.mjs` 的 `hasVerifiableEvidence` 不再把围栏/行内代码里的示例 `path:line` 当真实证据。
+- **兼容性范围**：本版未纳入 DSH 0.4.0 兼容性；官方目前只有 `0.4.0-alpha.1`，后续升级宿主时另行适配。`engines.dsh` 保持 `>=0.3.0-rc.1 <0.4.0`。
+- **同批同步**：`package.json` version **1.2.6**（`files[]` 仍 29 项，无新增包内文件）；`README.md` 版本号/安装命令/1.2.6 说明；`verify.ps1` 字节表与版本注释按实测更新（README / CHANGELOG / package.json 字节同步）。
+- **验证**：全部 22 个 `.mjs` `node --check` exit 0；离线 `verify.ps1 -Profile livetest -StrictSizes`（`_bp-vhome` 三 HOME 隔离）**FAIL 0 / WARN 0 / exit 0**；候选临时装入 `_bp-vhome` livetest 后已按备份逐文件还原为 1.2.5，未装生产、未重启、未提交/发布/打 tag。 〔2026-12-26 改·事实〕
+
 ## 2026-12-24（1.2.5：修 1.2.4 回归 —— 协调者 preset 的 tool-fs 只留 readImage、删掉 tool-fs-search 挂载行，堵掉 6 条 tool:<name> guidance 漏进系统提示）
 
 - **背景（宿主 0.3.0-rc.5 行为）**：`tool-fs` 注册 `read` / `write` / `edit` / `apply_patch` 时各带一段 `tool:<name>` guidance，`tool-fs-search` 注册 `glob` / `grep` 同样各带一段；这些段**只看工具在本 scope 是否 `registered()`**，不看 `tool-registry-native` 的 root `allow`（allow 只裁工具面）。1.2.4 里协调者 preset 那两行 `- id: tool-fs` / `- id: tool-fs-search` 都没写 `config`（默认全开），于是 6 条 `tool:read` / `tool:write` / `tool:edit` / `tool:apply_patch` / `tool:glob` / `tool:grep` 的 guidance 漏进了系统提示——协调者工具面（14 项）里根本没有这些工具。

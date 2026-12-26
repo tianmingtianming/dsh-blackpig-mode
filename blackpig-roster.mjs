@@ -51,6 +51,17 @@ import {
   turnEndAfterSend,
 } from './compat.mjs'
 import { closeMission, formatAgo, looksLikeCloseTaskArg, markCtxAtStart, missionMetricsLines, MISSIONS_ITEMS_MAX, parseCloseDirective, readMissions, recordDispatch, unclosedBlock } from './blackpig-missions.mjs'
+import {
+  appendBudgetHint,
+  beginWorkerBudget,
+  BUDGET_LIMIT_MAX,
+  budgetDisplayLine,
+  budgetDisplayLineFor,
+  DEFAULT_BUDGET_MODEL_CALLS,
+  DEFAULT_BUDGET_TOOL_CALLS,
+  initialBudgetRecord,
+  normalizeBudget,
+} from './blackpig-budget.mjs'
 // 批次 2（改动 11）：`blackpig_query` 的 `near` 模式直接读记账员的记录。
 // 这里 import 的是**叶子式**函数（`readWorklogOf` / `WORKLOG_TTL_MS` / `WORKLOG_ITEMS_MAX`，
 // 以及改动 14 的 `recordCtxPct` 写入口），不调用它的 `apply()` —— 本模块自己仍从
@@ -68,6 +79,7 @@ import {
   QUESTION_WORKER_RUNNING,
   roundIdOfChild,
   registerQuestionWorker,
+  reportFormatLine,
 } from './blackpig-task-list.mjs'
 // 工具优先匹配（提案，2026-12-18）：纯函数模块，无 ctx/fs/host 依赖。
 import { createGrant, matchModes, rosterFingerprint, verifyGrant } from './tool-first-match.mjs'
@@ -1456,31 +1468,31 @@ export function normalizeReportMode(raw) {
 
 /**
  * 每个模式对应的英文汇报指令（追加到 brief / message 末尾）。
- * 四条都保留 RESULT / EVIDENCE / FILES 与「必需证据 / 风险」，长度只是目标，
- * 不是硬截断；full 不强制额外文件；delta 只要新增的修正与风险、不重复。
+ * 四条都保留 RESULT / EVIDENCE / FILES 与「必需证据 / 风险」，不做字数上限；
+ * full 不强制额外文件；delta 只要新增的修正与风险、不重复。
  */
+const REPORT_FORMAT_GUIDE =
+  'Report back with the three sections RESULT / EVIDENCE / FILES. ' +
+  'RESULT: conclusion first, the key numbers, and any unverified points or risks. ' +
+  'EVIDENCE: one line per evidence index, shaped `claim/fact | path:line | short quote or measurement`; ' +
+  'do not paste whole logs, long quotes or big tables - keep the decisive evidence in the report. ' +
+  'FILES: only the paths later work needs, with bytes or hashes when applicable. '
 const REPORT_MODE_INSTRUCTIONS = {
   brief:
-    '[REPORT-MODE brief] Report back with the three sections RESULT / EVIDENCE / FILES. ' +
-    'Aim for about 500 characters or fewer in total - a target, not a hard truncation: conclusion first, ' +
-    'the decisive evidence (path:line or exact counts), and the risks or unknowns you could not resolve. ' +
-    'Never drop required evidence or risks just to fit the target.',
+    '[REPORT-MODE brief] ' + REPORT_FORMAT_GUIDE +
+    'Keep it concise: the decisive evidence index and risks; no process narration.',
   evidence:
-    '[REPORT-MODE evidence] Report back with the three sections RESULT / EVIDENCE / FILES. ' +
-    'Aim for up to about 2000 characters - a target, not a hard truncation: conclusion first, then the ' +
-    'supporting evidence (path:line, byte counts, or exact counts), the files involved, and remaining ' +
-    'risks or unknowns. Keep every piece of evidence the task requires; never drop evidence or risks ' +
-    'just to fit the target.',
+    '[REPORT-MODE evidence] ' + REPORT_FORMAT_GUIDE +
+    'Give a complete evidence index for every claim.',
   full:
-    '[REPORT-MODE full] Report back with the three sections RESULT / EVIDENCE / FILES, as complete as ' +
-    'this task needs: the conclusion, the supporting evidence (path:line, byte counts, or exact counts), ' +
-    'the files involved, and remaining risks or unknowns. Do not create extra files merely to satisfy ' +
-    'the report; deliver what the task requires and nothing padded.',
+    '[REPORT-MODE full] ' + REPORT_FORMAT_GUIDE +
+    'As complete as this task needs; deliver what the task requires and nothing padded; ' +
+    'do not create extra files merely to satisfy the report.',
   delta:
-    '[REPORT-MODE delta] Report back with the three sections RESULT / EVIDENCE / FILES, limited to what ' +
-    'is new since your previous report: new findings or corrections, changed conclusions, and remaining ' +
-    'or newly found risks. Do not repeat points you already reported; give evidence only for the new or ' +
-    'changed points.',
+    '[REPORT-MODE delta] ' + REPORT_FORMAT_GUIDE +
+    'Limit it to what is new since your previous report: new findings or corrections, changed conclusions, ' +
+    'and remaining or newly found risks; do not repeat already-reported points and give evidence only for ' +
+    'the new or changed points.',
 }
 
 /**
@@ -3057,6 +3069,7 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
   // ③ readSession() 日志现算。每级都可能返回「未知」，未知只写 unknown，绝不当 0%。
   const occupancy = ctxOccupancyForQuery(ctx, childId)
   let ctxText = describeCtx(occupancy)
+  const budgetLine = budgetDisplayLineFor(childId)
   const notes = []
   if (ctxText === 'unknown') {
     const computed = occupancyFromLog(events)
@@ -3066,11 +3079,13 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
   if (!last.found) {
     return {
       ok: true,
-      message: `${childId} — no assistant reply yet (the worker has not produced an assistant message). ctx: ${ctxText}\n${lastTurnLine}`,
+      message: `${childId} — no assistant reply yet (the worker has not produced an assistant message). ctx: ${ctxText}\n${lastTurnLine}` +
+        (budgetLine === '' ? '' : `\n${budgetLine}`),
     }
   }
   if (last.skipped > 0) notes.push(`(skipped ${last.skipped} non-text block(s) in that last message)`)
   const body = last.text.trim() === '' ? '(that last message contains no text block)' : last.text
+  const formatLine = last.text.trim() === '' ? '' : reportFormatLine(last.text)
   // 2026-12-11（C3）：台账里这条活的用量（took / wrote / read / ctx）。取不到的项不出现。
   let metricLines = []
   try {
@@ -3091,6 +3106,8 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
     `ctx: ${ctxText}`,
     lastTurnLine,
     ...metricLines,
+    ...(budgetLine === '' ? [] : [budgetLine]),
+    ...(formatLine === '' ? [] : [formatLine]),
   ]
   if (notes.length > 0) lines.push(notes.join(' '))
   return { ok: true, message: lines.join('\n') }
@@ -4205,6 +4222,20 @@ export function apply(ctx, config) {
       )
     }
 
+    // ── soft budget：起步额度（可选；缺省固定保守默认）──
+    // 位置：与 report_mode 同层 —— 任何服务调用 / 起会话 / 写台账之前；非法值零副作用。
+    const budgetChoice = normalizeBudget(args?.budget)
+    if (budgetChoice.ok !== true) {
+      return failure('budget-invalid', budgetChoice.message, {
+        stop: false,
+        presetId,
+        degraded: ['budget-invalid'],
+        nextAction:
+          'pass `budget` as an object with positive integer `model_calls` and/or `tool_calls` (1..10000), or omit it for the default soft budget',
+      })
+    }
+    const budgetPreview = initialBudgetRecord({ modelCalls: budgetChoice.modelCalls, toolCalls: budgetChoice.toolCalls })
+
     // ── 2026-11-24：可续 worker 复用硬判据（客观名册，二选一）──────────────────
     // 名册来自 durable catalog 投影，不进每轮上下文。只在检测到**存在可续 worker**时
     // 才要求显式选择；没有可续 worker 时保持原行为，零 friction。绝不判断 desc 相似
@@ -4622,7 +4653,7 @@ export function apply(ctx, config) {
             resolvedId: resolved.id,
             resolvedBy: resolved.how,
             resolutionNote: resolved.note,
-            message: withReportMode(prompt, reportMode),
+            message: appendBudgetHint(withReportMode(prompt, reportMode), budgetPreview),
             sender: parent,
             signal: exec?.signal,
             sub,
@@ -4644,6 +4675,24 @@ export function apply(ctx, config) {
               'reuse-send-failed',
               unconfirmed,
               { stop: false, presetId, degraded: ['reuse-send-unconfirmed'] },
+            )
+          }
+          // 复用派活已确认投递 ⇒ 这是一次新的起步额度（与 send 的 budget_add 追加不同：重置）。
+          let reuseBudgetLine = ''
+          try {
+            const budgetRecord = beginWorkerBudget({
+              childId: resolved.id,
+              callerSessionId,
+              task: taskSlug,
+              roundId: roundIdOfChild(resolved.id),
+              modelCalls: budgetChoice.modelCalls,
+              toolCalls: budgetChoice.toolCalls,
+            })
+            reuseBudgetLine = budgetDisplayLine(budgetRecord)
+          } catch (error) {
+            warn(
+              'starting the soft-budget record for a reused worker failed; the resume itself succeeded. ' +
+                'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
             )
           }
           // 闸②：投递已成功 —— 但「进收件箱」不等于「跑起来了」。短时窗内若本轮
@@ -4780,6 +4829,7 @@ export function apply(ctx, config) {
               (reusePendingLine === '' ? '' : '\n' + reusePendingLine) +
               // 台账到上限的淘汰明细（异常才出现；正常派活为空串）。
               reuseEvictedLine +
+              (reuseBudgetLine === '' ? '' : '\n' + reuseBudgetLine) +
               '\n' + reuseEffortLine,
             evidence: { broken: null, presetId, childSessionId: resolved.id, level: 'resumed' },
             ...(reusePathUnrelated ? { degraded: ['reuse-path-unrelated'] } : {}),
@@ -4978,7 +5028,7 @@ export function apply(ctx, config) {
     }
 
     // 与上游 `tool-subagent` 同形：可选字段只在有值时才写，避免显式 undefined 顶掉后端默认。
-    const deliveredPrompt = withReportMode(prompt, reportMode)
+    const deliveredPrompt = appendBudgetHint(withReportMode(prompt, reportMode), budgetPreview)
     const request = {
       prompt: [{ type: 'text', text: deliveredPrompt }],
       parent,
@@ -5015,6 +5065,23 @@ export function apply(ctx, config) {
       const childSessionId = typeof activation?.childId === 'string' && activation.childId !== '' ? activation.childId : null
       if (childSessionId === null) {
         return failure('no-child-id', `Dispatching to "${presetId}" returned no subagent id.`, { stop: false, presetId })
+      }
+      let dispatchBudgetLine = ''
+      try {
+        const budgetRecord = beginWorkerBudget({
+          childId: childSessionId,
+          callerSessionId,
+          task: taskSlug,
+          roundId: roundIdOfChild(childSessionId),
+          modelCalls: budgetChoice.modelCalls,
+          toolCalls: budgetChoice.toolCalls,
+        })
+        dispatchBudgetLine = budgetDisplayLine(budgetRecord)
+      } catch (error) {
+        warn(
+          'starting the soft-budget record for a dispatched worker failed; the dispatch itself succeeded. ' +
+            'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
+        )
       }
       // 1.1.0：把这个 preset 的子会话 id 记进工具面缓存（只记 childId，不覆盖已有 tools）。
       // 下一次 `list: true` 就能回看该子会话拿实测工具表，不必再派探针。写失败只 warn。
@@ -5147,6 +5214,7 @@ export function apply(ctx, config) {
           // 台账到上限的淘汰明细（异常才出现；正常派活为空串）。
           ledgerEvicted +
           (args?.detail === true && unclosed !== '' ? '\n' + unclosed : '') +
+          (dispatchBudgetLine === '' ? '' : '\n' + dispatchBudgetLine) +
           '\nreport_mode=' + reportMode + '; reasoning_effort=' +
           (newDispatchChoice.effort !== undefined
             ? newDispatchChoice.effort + ' (set via start agentOptions before the first step)'
@@ -5351,7 +5419,7 @@ export function apply(ctx, config) {
       name: TOOL_NAME,
       description:
         'Delegate a task to a worker running under one specific installed agent mode (preset). ' +
-        'The `reusable-worker-exists` refusal says how many reusable workers exist but does NOT list them; if you do not know the id, call `blackpig_query` with `near: "<path>"` first. ' +
+        'The `reusable-worker-exists` refusal reports how many reusable workers exist; when a worker touched this brief\'s INPUT path it lists candidates as id8 + hit path + kind, otherwise use `blackpig_query` with `near: "<path>"` first. ' +
         '`task` is a stable slug for this one job: reusing the same tag while a worker is still on it is refused with `duplicate-task` (send that worker a follow-up instead, or pick a different tag). ' +
         'A returned `degraded` field is absent when nothing degraded; `stop: true` means do not retry. The ' +
         'worker does not see this conversation. It starts in the background and this call returns its ' +
@@ -5392,7 +5460,7 @@ export function apply(ctx, config) {
               // 2026-12-20 改：CLOSE 只认结构化 `close: true`（见 close 参数）。正文里写 `task: <slug> CLOSE`
               // 不算控制调用，`task: "<slug> CLOSE"` 不带 close 也不派活、直接拒 `close-requires-flag`。
               'To close an unclosed entry pass `close: true` with this same `task` slug (plus `close: true` - the call then dispatches nothing and needs no `preset` / structured brief). CLOSE is never inferred from brief text: a `task: <slug> CLOSE` line inside a brief is ordinary prose.' +
-              'Every dispatch is recorded in a task ledger: the receipt ends with `UNCLOSED:` lines (at most 3; zero output when nothing is owed) for jobs nobody has confirmed done - a worker settling is NOT completion, and entries never expire, so close one explicitly by dispatching the same label again or with `close: true`.',
+              'Every dispatch is recorded in a task ledger; pass `detail: true` to include up to 3 `UNCLOSED:` lines for jobs nobody has confirmed done (zero output when nothing is owed) - a worker settling is NOT completion, and entries never expire, so close one explicitly by dispatching the same label again or with `close: true`.',
           },
           close: {
             type: 'boolean',
@@ -5439,14 +5507,33 @@ export function apply(ctx, config) {
               'longer values are truncated to 40 and the receipt says so). Omitting it still dispatches, and the ' +
               'receipt carries `degraded: ["fresh-needs-reason"]` so the bypass stays visible.',
           },
+          budget: {
+            type: 'object',
+            additionalProperties: false,
+            description:
+              'Optional SOFT budget for this worker: `{ model_calls?: integer 1..10000, tool_calls?: integer 1..10000 }`. ' +
+              `Omitted fields use the fixed defaults (${DEFAULT_BUDGET_MODEL_CALLS} model calls / ${DEFAULT_BUDGET_TOOL_CALLS} tool calls). ` +
+              'This is soft guidance, not a hard cap: the worker is never stopped, truncated or interrupted; it is only ' +
+              'told the numbers in its brief and gets one reminder around 80%, and it must ask for more in its report. ' +
+              'Grant more with `blackpig_send_to_subagent`\'s `budget_add` (an addition, never a reset). ' +
+              'Invalid values are refused with `budget-invalid` before any side effect. Not needed for a `close: true` control call.',
+            properties: {
+              model_calls: { type: 'integer', minimum: 1, maximum: BUDGET_LIMIT_MAX },
+              tool_calls: { type: 'integer', minimum: 1, maximum: BUDGET_LIMIT_MAX },
+            },
+          },
           report_mode: {
             type: 'string',
             enum: ['brief', 'evidence', 'full', 'delta'],
             description:
               'REQUIRED on every real dispatch (new worker or reuseId): how the worker must report back. ' +
-              'One of `brief` (aim ~500 characters), `evidence` (aim up to ~2000 characters), ' +
-              '`full` (as long as the task needs; never create extra files for the report), ' +
-              '`delta` (only new findings, corrections and risks since its previous report). ' +
+              'One of `brief`, `evidence`, `full`, `delta` (no character limit on any mode). ' +
+              'All modes require RESULT (conclusion first, key numbers, unverified points/risks), EVIDENCE (one line ' +
+              'per evidence index shaped `claim/fact | path:line | short quote or measurement`; no whole logs, long ' +
+              'quotes or big tables; keep the decisive evidence in the report), and FILES (only paths later work ' +
+              'needs, with bytes/hashes when applicable). `brief` keeps it concise; `evidence` gives a complete ' +
+              'evidence index; `full` is as complete as the task needs (never create extra files for the report); ' +
+              '`delta` covers only new findings, corrections and risks since the previous report. ' +
               'The matching English report instruction is appended to your brief automatically; it always keeps ' +
               'RESULT / EVIDENCE / FILES plus required evidence and risks. Omitted/invalid is refused with ' +
               '`report-mode-required` / `report-mode-invalid` and dispatches nothing. Not needed for a `close: true` control call.',
