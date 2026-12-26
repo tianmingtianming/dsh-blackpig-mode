@@ -121,7 +121,7 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-26 对齐 1.2.6）：package.json 的 files[] 共 29 项（含 blackpig-budget.mjs），
+    # 覆盖口径（2026-12-26 对齐 1.2.7）：package.json 的 files[] 共 29 项（含 blackpig-budget.mjs），
     # **全部**在这张表里；表内共 30 项（files[] 29 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
@@ -130,8 +130,8 @@ $expected = [ordered]@{
     'blackpig-subagent-model.mjs' = 37591  # 2026-12-21 实测（1.2.2：readCallerEffortCeiling + rootSessionIdOf 提取；provider/model opaque 值不变）
     'client.js'           = 86834  # 2026-12-21 实测（1.2.2：panelSummaryOf 六项计数/超时独立标签/打开会话按钮/panelOpenChildSession；不渲染原始请求不变）
     'guard-v10.mjs'       =  217692  # 2026-12-24 实测（仅注释：preset 级 allow root 之后 deny 预期缩为 extraDeny 2 名 / 为空走 nothingToHide 正常态；逻辑未改；字节以本表为准）
-    'blackpig-roster.mjs' = 292269  # 2026-12-25 实测（汇报瘦身：四档格式指引+两处过期描述修正；soft budget 保留；字节以本表为准）
-    'tool-first-match.mjs' =   10204  # 2026-12-21 实测（1.2.3：parseIndex 收 sNN + 未知名字入 unknown + canonicalNeed 规范化比较；字节以本表为准）
+    'blackpig-roster.mjs' = 294512  # 2026-12-26 实测（1.2.7：queryAnswer 空 match 视为未提供并回退；字节以本表为准）
+    'tool-first-match.mjs' =   10361  # 2026-12-26 实测（1.2.7：no-tool-or-skill-selected 补 nextAction；字节以本表为准）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 46358  # 2026-12-21 实测（1.2.2：结构化 close:true 解析；writeMissions 先淘汰已回报记录并返回 evictedSlugs/evictedReported/evictedOpen）
     'blackpig-effort-ceiling.mjs' = 11712  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
@@ -150,9 +150,9 @@ $expected = [ordered]@{
     'file-info.mjs'       = 40696  # 2026-12-23 实测（撤掉从 FsVersion 拆段取 mtime：rc.5 FsInfo 无公开 mtime 字段；MAX_ENTRIES / MAX_BYTES / MAX_PATHS 三上限不变）
     'section-mute.mjs'    =  18365  # 2026-12-18 实测（coordinator 全部 skill 影子；section 异常兜底保留）
     'compat.mjs'          = 76029   # 2026-12-23 实测：detectControlApi 的 wait_agent 探测从 tools.definitions()（rc.5 已删）改读 tools.getAll(undefined)；字节以本表为准
-    'package.json'        = 1678  # 2026-12-26 实测（LF 入库口径）：version 1.2.6，files[] 29 项（含 blackpig-budget.mjs）；无 BOM
-    'README.md'           =  21523  # 2026-12-26 实测（1.2.6 现状；skipSizeCheck）
-    'CHANGELOG.md'        = 178295  # 2026-12-26 实测（含 1.2.6 条；skipSizeCheck）
+    'package.json'        = 1678  # 2026-12-26 实测（LF 入库口径）：version 1.2.7，files[] 29 项（含 blackpig-budget.mjs）；无 BOM
+    'README.md'           =  23365  # 2026-12-26 实测（1.2.7 现状；skipSizeCheck）
+    'CHANGELOG.md'        = 180838  # 2026-12-26 实测（含 1.2.7 条；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28022  # 记录值（2026-12-21 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -1113,7 +1113,7 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'if (args?.match !== undefined && args.match !== null && typeof args.match === ''object'')',
             'const basic = verifyGrant(grant, {',
             'match-preset-not-minimal',
-            '`no arguments` → global tool/skill index; before first dispatch or if lost/stale.',
+            '`no arguments` or `{}` → global tool/skill index; before first dispatch or if lost/stale.',
             '`match: {tools:{indices|names},skills?:{indices|names},task}`',
             '`near: <absolute path>`',
             '`near: *`',
@@ -1139,6 +1139,17 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'The task slug this match is for; required; binds the dispatch grant to that task.',
             'The exact {tools,skills?,task} match from the blackpig_query({match}) receipt; required for EVERY dispatch, including first and reuseId; binds the grant to this task.',
             'stale/expired/restart values are refused, never silently re-matched.',
+            # 2026-12-26 1.2.7：空 match 回退 + 空 tools/skills 不发 match 文案。
+            'function matchHasSelection(match)',
+            'if (matchHasSelection(args.match))',
+            'const hasEntry = (list) => Array.isArray(list) && list.some((raw) => (',
+            "typeof raw === 'string' ? raw.trim() !== '' : raw !== undefined && raw !== null",
+            'const result = matchModes(snapshot, args.match)',
+            'Never send `match` with no tools/skills selected; an empty `match` (empty indices/names or only task) is ignored and falls back as no match.',
+            'an empty `match` is ignored and falls back to the remaining lookup modes.',
+            'A roster lookup (no arguments, `{}`, or an empty `match`) touches disk (`capture: true`, writes tools cache); the rest is read-only.',
+            'an empty `match` (empty indices/names or only task) is ignored and falls back to detail/search/near/roster as if omitted.',
+            "result.nextAction || ''",
             'return { ...result, message: formatMatchReceipt(result, sessionId) }' # 这条应已被移除：下面做反断言
         )) {
             if ($needle -eq 'return { ...result, message: formatMatchReceipt(result, sessionId) }') {
@@ -1214,12 +1225,93 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
                 'unknownToolNames: tools.unknownNames, unknownSkillNames: skills.unknownNames,',
                 'export function canonicalNeed(need)',
                 'need: canonicalNeed(need)',
-                'grant.need !== canonicalNeed(need)'
+                'grant.need !== canonicalNeed(need)',
+                # 2026-12-26 1.2.7: no-tool-or-skill-selected gets an explicit nextAction.
+                'no-tool-or-skill-selected',
+                'call blackpig_query with no arguments or {} to get the current tool/skill index, then resend `match` with the tools/skills you need'
             )) {
                 if (-not $tfmText.Contains($needle)) { [void]$worklogProblems.Add("tool-first-match.mjs 缺 1.2.3 断言 $needle") }
             }
             foreach ($legacy in @('const idx = Number(raw)', 'need: JSON.stringify(need || {})', 'grant.need !== JSON.stringify(need || {})')) {
                 if ($tfmText.Contains($legacy)) { [void]$worklogProblems.Add("tool-first-match.mjs 仍含 1.2.3 已删旧实现: $legacy") }
+            }
+        }
+        # 2026-12-26 1.2.7：空 match 回归探针（不落盘、不改 profile；纯模块 + 假 ctx）。
+        # 覆盖 {} / 无参 / match:null / 空 match / 空数组 / 仅 task / 空 match+near:* /
+        # 有效 match / unknown-index nextAction，以及 matchModes 的 no-tool-or-skill-selected nextAction。
+        $queryProbe = @'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const [rosterPath, tfmPath] = process.argv.slice(2)
+const tfm = await import(pathToFileURL(tfmPath).href)
+const roster = await import(pathToFileURL(rosterPath).href)
+const snap = { toolIndex: [{ index: 1, name: 'read' }, { index: 2, name: 'write' }], skillIndex: [{ index: 1, name: 'skill-a' }], modes: [{ short: 'mode-aaaaaaaa', tools: ['read', 'write'], skills: [{ name: 'skill-a', modelInvocable: true }], hasSkillTool: true, selectable: true }] }
+const empty = tfm.matchModes(snap, { tools: { indices: [], names: [] }, skills: { indices: [], names: [] } })
+assert.equal(empty.reason, 'no-tool-or-skill-selected')
+assert.ok(typeof empty.nextAction === 'string' && empty.nextAction.includes('no arguments or {}'))
+const defs = []
+const cacheText = JSON.stringify({ version: 1, presets: { standard: { tools: ['read', 'write'], capturedAt: Date.now() } } })
+const ctx = {
+  on() { return () => {} },
+  reflect: { get(name) { return ctx.get(name) } },
+  get(name) {
+    if (name === 'agentPresets') return { list: async () => [{ id: 'blackpigmodel' }, { id: 'standard' }], acquireScope: async (id) => ({ key: id, [Symbol.asyncDispose]: async () => {} }), compositionInventory: async () => [] }
+    if (name === 'tools') return { getAll: () => [{ name: 'read' }, { name: 'write' }] }
+    if (name === 'skills') return { list: async () => [{ name: 'skill-a' }] }
+    if (name === 'fs') return { resolve: async (p) => p, readText: async () => cacheText, stat: async () => ({ version: 'v1' }), writeText: async () => {} }
+    if (name === 'subagents') return { rootOf: () => 'root-1', listDescendants: async () => [] }
+    return undefined
+  },
+  logger: { warn() {}, info() {}, error() {}, debug() {} },
+  tools: { register(def) { defs.push(def) } },
+}
+roster.apply(ctx, { enabled: true, selfPresetId: 'blackpigmodel', toolsCachePath: '/tmp/bp-impl127-cache.json' })
+const query = defs.find((d) => d.name === 'blackpig_query')
+assert.ok(query && query.description.includes('Never send `match` with no tools/skills selected'))
+const exec = { agent: null, signal: undefined, callId: 'probe' }
+const ask = (args) => query.execute(args, exec)
+const isRoster = (m) => typeof m === 'string' && m.includes('read') && m.includes('write') && m.includes('skill-a') && !m.includes('matchFingerprint:')
+assert.ok(isRoster((await ask({})).message), '{} roster')
+assert.ok(isRoster((await ask(undefined)).message), 'no args roster')
+assert.ok(isRoster((await ask({ match: null })).message), 'match:null roster')
+assert.ok(isRoster((await ask({ detail: '', match: { tools: { indices: [], names: [] }, skills: { indices: [], names: [] }, task: 't' }, near: '', search: '' })).message), 'full empty match roster')
+assert.ok(isRoster((await ask({ match: { tools: { indices: [] }, skills: { names: [] } } })).message), 'empty arrays roster')
+assert.ok(isRoster((await ask({ match: { task: 't' } })).message), 'task-only roster')
+const near = await ask({ detail: '', match: { tools: { indices: [], names: [] }, skills: { indices: [], names: [] }, task: 't' }, near: '*', search: '' })
+assert.ok(near.ok === true && near.message.startsWith('No worker is currently recorded for this tree (the tree query succeeded'), 'empty match + near:* worker list')
+const valid = await ask({ match: { tools: { indices: [1] }, task: 't' } })
+assert.ok(valid.ok === true && valid.message.includes('Minimal mode(s)') && valid.message.includes('matchFingerprint: '), 'valid match')
+const unknown = await ask({ match: { tools: { indices: [999] }, task: 't' } })
+assert.ok(unknown.ok === false && unknown.reason === 'unknown-index' && typeof unknown.nextAction === 'string' && unknown.message.includes('Unknown tools: index 999'), 'unknown-index nextAction')
+console.log('RESULT: PASS (9/9)')
+'@
+        $queryNode = Get-Command node -ErrorAction SilentlyContinue
+        if (-not $queryNode) {
+            [void]$worklogProblems.Add('blackpig_query 空 match 回归探针无法执行：找不到 node')
+        } else {
+            $qOut = New-Object System.Collections.ArrayList
+            $qExit = -1
+            $oldQEap = $ErrorActionPreference
+            $oldQEnc = $OutputEncoding
+            try {
+                $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+                $ErrorActionPreference = 'Continue'
+                $queryProbe | & $queryNode.Source --input-type=module - $rosterPath $tfmPath 2>&1 | ForEach-Object {
+                    if ($null -eq $_) { return }
+                    if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$qOut.Add([string]$_.Exception.Message) }
+                    else { [void]$qOut.Add([string]$_) }
+                }
+                $qExit = $LASTEXITCODE
+            } catch {
+                [void]$qOut.Add('调用异常: ' + $_.Exception.Message)
+            } finally {
+                $ErrorActionPreference = $oldQEap
+                $OutputEncoding = $oldQEnc
+            }
+            $qPass = @($qOut | Where-Object { $_ -match '^RESULT: PASS' }).Count
+            if ($qExit -ne 0 -or $qPass -eq 0) {
+                $qTail = (@($qOut | Select-Object -Last 3) -join ' | ')
+                [void]$worklogProblems.Add("blackpig_query 空 match 回归探针失败（node exit $qExit）: $qTail")
             }
         }
     }

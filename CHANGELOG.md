@@ -2,6 +2,15 @@
 
 本卡最近全文复核：2026-12-26
 
+## 2026-12-26（1.2.7：`blackpig_query` 空 `match` 回退修复 + `no-tool-or-skill-selected` 下一步）
+
+- **背景**：运行时/模型把 `blackpig_query` 可选参数补成 `{"match":{"tools":{"indices":[],"names":[]},"skills":{"indices":[],"names":[]},"task":"..."},"detail":"","near":"","search":""}`；旧实现看到 `match` 是对象就进 `matchModes`，空选择返回 `no-tool-or-skill-selected` 且无 `nextAction`，会话 19/19 次卡死；`{}` / 无参 / `match:null` 正常回名册。
+- **修法**：`blackpig-roster.mjs` 的 `queryAnswer` 入口新增 `matchHasSelection(match)`：`match` 是对象但 `tools` / `skills` 的 `indices` / `names` 没有任何非空条目（空数组/空字符串/缺失；仅 `task` 非空不算选择）时视为未提供 `match`，继续 `detail` → `search` → `near` 回退；全空时走 `renderRosterReceipt` 回全局名册/工具索引。非空但非法的条目仍交给 `matchModes`，`unknown-index` 等拒绝码与 `nextAction` 不变；有效 tools/skills 的最小覆盖匹配、fingerprint 与 grant 未改。
+- **`no-tool-or-skill-selected` 下一步**：`tool-first-match.mjs` 该分支补 `nextAction: call blackpig_query with no arguments or {} to get the current tool/skill index, then resend ...`；`formatMatchReceipt` 失败回执原有 `result.nextAction || ''` 行会输出它，已在 `verify.ps1` 加断言锁定。
+- **工具文案/schema**：`blackpig_query` 描述与 `match`/`tools`/`skills` 说明明确 `no arguments` 或 `{}` 回全局工具/技能索引、不要发送空 `tools`/`skills` 的 `match`、空 `match`（空 indices/names 或只有 task）会被忽略并按未提供回退；未加 DSH 不支持的 JSON Schema 关键字，`match:null` 仍等价无参。
+- **同批同步**：`package.json` version **1.2.7**（`files[]` 仍 29 项，无新增文件）；`README.md` 版本号/安装命令/1.2.7 说明；`verify.ps1` 字节表与断言更新（空 match/空数组/仅 task/空 match+near/有效 match/unknown-index/`no-tool-or-skill-selected` nextAction）。未纳入 DSH 0.4.0 兼容，`engines.dsh` 仍 `>=0.3.0-rc.1 <0.4.0`。
+- **验证**：`node --check` 全部 22 个 `.mjs` 通过；临时 mock 探针覆盖 `{}`/无参/`match:null`/空 match/空数组/仅 task/空 match+`near:"*"`/有效 match/`unknown-index`/`no-tool-or-skill-selected` nextAction；离线 `verify.ps1 -Profile verify -StrictSizes`（临时 DSH_HOME）**FAIL 0 / WARN 0 / exit 0**；未提交/未发布/未装生产/未重启。 〔2026-12-26 改·事实〕
+
 ## 2026-12-26（1.2.6：软预算 v1、报告格式标注与 IDLE-CHECK 短唤醒；未纳入 DSH 0.4.0 兼容）
 
 - **软预算 v1**：`blackpig_subagent_preset` 可选 `budget: { model_calls?, tool_calls? }`（默认 8 次模型调用 / 24 次工具调用）；达到 80%（`BUDGET_WARN_RATIO`）时给该 worker 注册一次可撤回的 runtime-context 提醒。**软引导、不是硬上限**：不停止、不截断、不中断任何调用，也不自动中断 worker；`blackpig_send_to_subagent` 可选 `budget_add` 追加额度（只追加、不清零已用计数；写入成功才生效）。派活/续派回执、任务清单 worker 行与 `blackpig_query({detail})` 展示 used/limit 和 under-limit / near-limit / over-limit；计数仅在进程内、只统计模型/工具调用；token 仅在事件带 usage 时展示；重启不继承已用计数；非法预算返回 `budget-invalid`。

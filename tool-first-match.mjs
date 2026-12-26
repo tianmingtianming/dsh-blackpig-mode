@@ -156,7 +156,10 @@ export function matchModes(snapshot, need) {
   if (tools.names.length === 0 && skills.names.length === 0 &&
       tools.unknown.length === 0 && skills.unknown.length === 0 &&
       tools.unknownNames.length === 0 && skills.unknownNames.length === 0) {
-    return { ...{ ok: false, reason: 'no-tool-or-skill-selected', fingerprint: fp } }
+    return {
+      ok: false, reason: 'no-tool-or-skill-selected', fingerprint: fp,
+      nextAction: 'call blackpig_query with no arguments or {} to get the current tool/skill index, then resend `match` with the tools/skills you need',
+    }
   }
   if (tools.unknown.length > 0 || skills.unknown.length > 0 ||
       tools.unknownNames.length > 0 || skills.unknownNames.length > 0) {

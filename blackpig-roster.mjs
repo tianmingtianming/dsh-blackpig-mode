@@ -3538,6 +3538,29 @@ export function apply(ctx, config) {
   }
 
   /**
+   * 2026-12-26（1.2.7）：`match` 是否携带**有效选择**。
+   *
+   * 运行时/模型会把可选参数补成 `tools:{indices:[],names:[]}`、`skills:{...}`、
+   * 只有 `task` 或空 `detail`/`near`/`search` 的对象。这样的「空 match」不是要按
+   * 空集合匹配（`matchModes` 只会回 `no-tool-or-skill-selected` 且无下一步），
+   * 而是等价于没传 match：退回 detail → search → near → 全局名册。
+   * 仅把非空数组元素/非空白字符串算作选择；`task` 单独出现不算（它只绑定 grant）。
+   * 任何非空但非法的条目仍交给 `matchModes`：保留 `unknown-index` 的原有拒绝与 nextAction。
+   */
+  function matchHasSelection(match) {
+    if (!match || typeof match !== 'object') return false
+    const hasEntry = (list) => Array.isArray(list) && list.some((raw) => (
+      typeof raw === 'string' ? raw.trim() !== '' : raw !== undefined && raw !== null
+    ))
+    for (const key of ['tools', 'skills']) {
+      const part = match[key]
+      if (!part || typeof part !== 'object') continue
+      if (hasEntry(part.indices) || hasEntry(part.names)) return true
+    }
+    return false
+  }
+
+  /**
    * 工具优先：从与 renderRows 同源的 live 行构造**结构化**快照（不解析展示文本）。
    * - 全局工具编号：rows 顺序 × 每模式 tools 顺序，首现发号（与 renderRows 同规则）。
    * - 全局技能编号：同上，但技能带真实 modelInvocable 元数据（不可调用 = 不能加载）。
@@ -3620,32 +3643,36 @@ export function apply(ctx, config) {
     const sender = exec?.agent ?? null
     // ── 工具优先匹配（最高优先级）：{match:{tools:{indices|names},skills?,task}} ──
     // 只匹配、不派活；成功时把 grant 写入进程内表（绑 session + task + need + 名册指纹 + bootId）。
+    // 2026-12-26（1.2.7）：match 是对象但没有任何有效 tools/skills 选择时视为未提供，
+    // 继续下面的 detail → search → near → 名册回退（不再落入 no-tool-or-skill-selected）。
     if (args?.match !== undefined && args.match !== null && typeof args.match === 'object') {
-      const snapshot = await buildMatchSnapshot(exec)
-      if (snapshot === null) {
-        return { ok: false, reason: 'live-roster-unavailable', stop: false, message: 'live roster unavailable; cannot match tools to a mode.' }
-      }
-      const result = matchModes(snapshot, args.match)
-      const sessionId = callerSessionIdsOf(sender)[0] ?? ''
-      if (result.ok === true && sessionId !== '') {
-        const task = typeof args.match.task === 'string' ? args.match.task.trim() : ''
-        const grant = createGrant({
-          sessionId, task, need: args.match, fingerprint: result.fingerprint,
-          matched: result.matched.map((m) => m.short), bootId: TOOL_FIRST_BOOT_ID,
-        })
-        if (grant !== null) toolFirstGrantsState().grants.set(sessionId, grant)
-      }
-      // 离线真宿主实测修（2026-12-18）：OUTPUT_SCHEMA 是 additionalProperties:false，
-      // 不能把 matchModes 的 fingerprint/neededTools/neededSkills/minToolCount/matched/tied
-      // 原样摊进返回值（宿主报 INVALID_TOOL_OUTPUT）。这些值全部已由 formatMatchReceipt
-      // 写进 message 正文（大脑照抄即可），这里只回 schema 声明的 ok/message/reason/nextAction。
-      let matchEffortBrief = ''
-      try { matchEffortBrief = await describeCallerEffortBrief(ctx, sender, exec?.signal) } catch { matchEffortBrief = '' }
-      return {
-        ok: result.ok === true,
-        message: formatMatchReceipt(result, sessionId, matchEffortBrief),
-        ...result.ok !== true && typeof result.reason === 'string' ? { reason: result.reason } : {},
-        ...typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {},
+      if (matchHasSelection(args.match)) {
+        const snapshot = await buildMatchSnapshot(exec)
+        if (snapshot === null) {
+          return { ok: false, reason: 'live-roster-unavailable', stop: false, message: 'live roster unavailable; cannot match tools to a mode.' }
+        }
+        const result = matchModes(snapshot, args.match)
+        const sessionId = callerSessionIdsOf(sender)[0] ?? ''
+        if (result.ok === true && sessionId !== '') {
+          const task = typeof args.match.task === 'string' ? args.match.task.trim() : ''
+          const grant = createGrant({
+            sessionId, task, need: args.match, fingerprint: result.fingerprint,
+            matched: result.matched.map((m) => m.short), bootId: TOOL_FIRST_BOOT_ID,
+          })
+          if (grant !== null) toolFirstGrantsState().grants.set(sessionId, grant)
+        }
+        // 离线真宿主实测修（2026-12-18）：OUTPUT_SCHEMA 是 additionalProperties:false，
+        // 不能把 matchModes 的 fingerprint/neededTools/neededSkills/minToolCount/matched/tied
+        // 原样摊进返回值（宿主报 INVALID_TOOL_OUTPUT）。这些值全部已由 formatMatchReceipt
+        // 写进 message 正文（大脑照抄即可），这里只回 schema 声明的 ok/message/reason/nextAction。
+        let matchEffortBrief = ''
+        try { matchEffortBrief = await describeCallerEffortBrief(ctx, sender, exec?.signal) } catch { matchEffortBrief = '' }
+        return {
+          ok: result.ok === true,
+          message: formatMatchReceipt(result, sessionId, matchEffortBrief),
+          ...result.ok !== true && typeof result.reason === 'string' ? { reason: result.reason } : {},
+          ...typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {},
+        }
       }
     }
     const detail = typeof args?.detail === 'string' ? args.detail.trim() : ''
@@ -5597,16 +5624,17 @@ export function apply(ctx, config) {
         // 2026-12-01：原 never writes 不实——无参名册会 capture 探针并写 tools 缓存，据实描述该唯一副作用。
         'Read-only; never dispatches tasks/messages/interrupts or changes agent/task state. ' +
         '`match: {tools:{indices|names},skills?:{indices|names},task}` → minimal modes covering tools/skills + `matchFingerprint`. ' +
-        '`no arguments` → global tool/skill index; before first dispatch or if lost/stale. ' +
+        '`no arguments` or `{}` → global tool/skill index; before first dispatch or if lost/stale. ' +
+        'Never send `match` with no tools/skills selected; an empty `match` (empty indices/names or only task) is ignored and falls back as no match. ' +
         '`near: <absolute path>` → workers whose work touched it; before dispatch or after `reusable-worker-exists`. ' +
         // 2026-12-01：near:* 实际过滤 ctx >= 65% 的 worker，不再声称 FULL worker list。
         '`near: *` → workers below 65% context with label/status/ctx; who\'s working/stuck; cheap, read-only. ' +
         // 2026-12-01：detail 超过 64 KB 会截断为头 32 KB + 尾 4 KB，不再声称 full。
         '`detail: <id>` → worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, `[truncated: ...]`), ctx usage; never re-dispatch to re-read. ' +
         '`search: <keyword>` → hits in your own history; not files. ' +
-        'Precedence: match → detail → search → near → tool index (ignored named). ' +
+        'Precedence: match → detail → search → near → tool index (ignored named); an empty `match` is ignored and falls back to the remaining lookup modes. ' +
         // 2026-12-01：no-arg 名册是唯一会碰盘的模式（实测工具面 + 写缓存），收尾句据实修正。
-        'Only `no arguments` touches disk (`capture: true`, writes tools cache); rest read-only.',
+        'A roster lookup (no arguments, `{}`, or an empty `match`) touches disk (`capture: true`, writes tools cache); the rest is read-only.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -5631,11 +5659,11 @@ export function apply(ctx, config) {
           // 工具优先匹配：只匹配、不派活；成功回执给全部最小模式短码 + matchFingerprint。
           match: {
             type: 'object',
-            description: 'Tool-first matching for the numbered tools (and optional skills) this job needs. Returns EVERY minimal fully-covering mode and a matchFingerprint; picks no mode and dispatches nothing.',
+            description: 'Tool-first matching for the numbered tools (and optional skills) this job needs. Returns EVERY minimal fully-covering mode and a matchFingerprint; picks no mode and dispatches nothing. Never send `match` with empty tools/skills; an empty `match` (empty indices/names or only task) is ignored and falls back to detail/search/near/roster as if omitted.',
             additionalProperties: false,
             properties: {
-              tools: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
-              skills: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
+              tools: { type: 'object', description: 'The numbered tools this job needs: at least one non-empty index or name; empty indices/names do not count as a selection.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
+              skills: { type: 'object', description: 'Optional numbered skills: at least one non-empty index or name when present; empty indices/names do not count as a selection.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
               task: { type: 'string', description: 'The task slug this match is for; required; binds the dispatch grant to that task.' },
             },
           },
