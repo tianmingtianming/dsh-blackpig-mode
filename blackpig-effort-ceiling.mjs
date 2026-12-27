@@ -121,7 +121,7 @@ export function effortTierIndexOf(catalog, effortId) {
 }
 
 /**
- * 上限判定 —— 两个入口（`blackpig_subagent_preset` 的新派 / 复用、`blackpig_send_to_subagent`
+ * 上限判定 —— 两个入口（`blackpig_start_task` 的新派 / 复用、`blackpig_send_to_subagent`
  * 的续派 / 调档）共用的**唯一**一份。
  *
  * @param {object} input

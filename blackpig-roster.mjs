@@ -54,11 +54,9 @@ import { closeMission, formatAgo, looksLikeCloseTaskArg, markCtxAtStart, mission
 import {
   appendBudgetHint,
   beginWorkerBudget,
-  BUDGET_LIMIT_MAX,
+  BUDGET_TOKEN_LIMIT_MAX,
   budgetDisplayLine,
   budgetDisplayLineFor,
-  DEFAULT_BUDGET_MODEL_CALLS,
-  DEFAULT_BUDGET_TOOL_CALLS,
   initialBudgetRecord,
   normalizeBudget,
 } from './blackpig-budget.mjs'
@@ -80,6 +78,7 @@ import {
   roundIdOfChild,
   registerQuestionWorker,
   reportFormatLine,
+  resolveQuestionDeadlineMs,
 } from './blackpig-task-list.mjs'
 // 工具优先匹配（提案，2026-12-18）：纯函数模块，无 ctx/fs/host 依赖。
 import { createGrant, matchModes, rosterFingerprint, verifyGrant } from './tool-first-match.mjs'
@@ -93,6 +92,7 @@ import {
   bindDispatchSelection,
   effectiveNewDelegateSelection,
   readCallerEffortCeiling,
+  readRootModelPool,
   releaseDispatchSelection,
 } from './blackpig-subagent-model.mjs'
 // 用户选定的「子代理思考强度上限」判据（纯叶子模块，见该文件头）。preset 层 import
@@ -105,7 +105,7 @@ import { judgeEffortCeiling } from './blackpig-effort-ceiling.mjs'
  *
  * 口径（2026-12-21）：到 `MISSIONS_ITEMS_MAX` 条时先淘汰已回报 / 已关闭的记录，还超才动
  * 仍 open 的最旧记录；**还 open 的记录绝不静默丢弃** —— 被淘汰的 slug 逐个点名在回执里
- * （`evictedReported` / `evictedOpen` 分开计数），让协调者能重派或 `close: true` 还欠的活。
+ * （`evictedReported` / `evictedOpen` 分开计数），让协调者能重派还欠的活。
  * 没有淘汰（正常派活）时返回空串，回执逐字不变。
  *
  * @param recorded - `recordDispatch()` 的返回值。
@@ -122,7 +122,7 @@ function ledgerEvictedLine(recorded) {
     `\nLEDGER: evicted ${slugs.length} task-ledger entr${slugs.length === 1 ? 'y' : 'ies'} at the ${MISSIONS_ITEMS_MAX}-entry cap: ` +
     `${slugs.join(', ')} (${reported} reported, ${open} still open/unreported; reported/closed entries are evicted first, ` +
     'open ones only when nothing reported was left and they are listed here - nothing was dropped silently). ' +
-    'Re-dispatch or `close: true` anything still owed.'
+    'Re-dispatch anything still owed.'
   )
 }
 
@@ -171,17 +171,39 @@ function shortCode(presetId) {
 export const name = 'blackpig-roster'
 
 /**
- * 工具名 —— **单一权威来源**。
+ * 首次派活的安全入口：`blackpig_start_task`（由 `blackpig-task-list` 注册）内部调用。
  *
- * `guard-v10.mjs` 的保留集必须含这个名字，否则工具注册成功也会被执行层拒绝
- * （模型连看都看不到）。两处硬编码过一次就会漂，所以从本模块导出。
+ * 本模块不再注册旧派活工具：模型只看到 `blackpig_start_task`，名册匹配 / grant /
+ * fingerprint 全部在内部完成，不回传给模型。
  */
-export const TOOL_NAME = 'blackpig_subagent_preset'
+let startTaskDispatcher = null
+
+/** 安装当前 apply 的 start_task 派发器（HMR 重新 apply 时覆盖）。 */
+export function installStartTaskDispatcher(fn) {
+  if (typeof fn === 'function') startTaskDispatcher = fn
+}
+
+/**
+ * 安全 helper：`blackpig_start_task` 的派活执行入口。
+ * 内部读 live 名册、匹配 indices、固定取首个最小模式、创建 grant/fingerprint 并调用现有
+ * `delegate`。不向模型暴露 fingerprint / match / preset。
+ */
+export async function startTaskThroughRoster(args, exec) {
+  if (typeof startTaskDispatcher !== 'function') {
+    return {
+      ok: false,
+      reason: 'roster-unavailable',
+      stop: false,
+      message: '`blackpig_start_task` cannot dispatch right now: the roster dispatcher is unavailable. Nothing was dispatched.',
+    }
+  }
+  return startTaskDispatcher(args, exec)
+}
 
 /**
  * 只读查询工具名（批次 2，改动 11）—— **单一权威来源**。
  *
- * 与 `TOOL_NAME` 同理：`guard-v10.mjs` 的 `DEFAULT_KEEP` 与 `cordis.patch.yml` 的
+ * `guard-v10.mjs` 的 `DEFAULT_KEEP` 与 `cordis.patch.yml` 的
  * `keep` 必须含这个名字，否则工具注册成功也会被执行层拒绝（模型连看都看不到）。
  *
  * 为什么单独一个工具，而不塞进别的工具的参数：读了就写、写了就读的混用，是这一轮
@@ -219,8 +241,6 @@ const OUTPUT_SCHEMA = {
   additionalProperties: false,
   properties: {
     ok: { type: 'boolean', description: 'False when the call was refused; `reason` says why.' },
-    // 2026-12-20：结构化 `close: true` 控制调用（零派活、零起会话、零调档）的显式标记。
-    control: { type: 'boolean', description: 'True only on a `close: true` control call: one task-ledger entry was closed and NOTHING was dispatched.' },
     presetId: { type: 'string', description: 'The preset actually requested, present when known.' },
     childSessionId: { type: 'string', description: 'Durable child session id, present only on a successful delegation.' },
     message: { type: 'string', description: 'The roster, the declaration, the confirmation, or the exact refusal.' },
@@ -1298,7 +1318,7 @@ function applyMaxDepth(request, subagents) {
 
 // ── 批二①：brief 三段校验 ─────────────────────────────────────────────────────
 //
-// 为什么在工具入参处拦：`blackpig_subagent_preset` 的 description 自己就写着「worker 看不到
+// 为什么在工具入参处拦：`blackpig_start_task` 的 description 自己就写着「worker 看不到
 // 本对话」，但模型仍会把「见上」「接着做」这种 brief 派出去 —— worker 拿一句无法执行
 // 的话空烧一整轮，而大脑那边只看到「已派活」。三行标签的成本远低于一次白烧。
 //
@@ -1317,7 +1337,7 @@ const BRIEF_LABELS = [
 /**
  * 缺哪几段。
  *
- * 纯函数、不读 ctx：`blackpig_subagent_preset`（prompt）与 `blackpig_send_to_subagent`（message）
+ * 纯函数、不读 ctx：`blackpig_start_task`（prompt）与 `blackpig_send_to_subagent`（message）
  * 共用这一份判据，两处各写一个正则必然会漂。
  *
  * @param text - 要派出去的正文。
@@ -1444,77 +1464,8 @@ export function briefRefusal(missing) {
   }
 }
 
-// ── bp-schedule：report_mode 与 reasoning_effort 的共享判据（两个派活工具共用）──
-//
-// 判据只此一份：`blackpig_subagent_preset`（新派 / reuseId）与
-// `blackpig_send_to_subagent`（续派）都从这里取，避免两处各写一套漂移。
-// 校验一律发生在任何副作用之前（不改模型、不起会话、不发消息、不中断）。
-
-/** 允许的汇报模式（只这四个值）。 */
-export const REPORT_MODES = ['brief', 'evidence', 'full', 'delta']
-
-/**
- * 归一一个 report_mode 入参。只接受四个字面值（去首尾空白、大小写不敏感）；
- * 其它一律回空串，由调用方拒绝并列出可选值。
- *
- * @param raw - 原始参数。
- * @returns `'brief' | 'evidence' | 'full' | 'delta' | ''`。
- */
-export function normalizeReportMode(raw) {
-  if (typeof raw !== 'string') return ''
-  const value = raw.trim().toLowerCase()
-  return REPORT_MODES.includes(value) ? value : ''
-}
-
-/**
- * 每个模式对应的英文汇报指令（追加到 brief / message 末尾）。
- * 四条都保留 RESULT / EVIDENCE / FILES 与「必需证据 / 风险」，不做字数上限；
- * full 不强制额外文件；delta 只要新增的修正与风险、不重复。
- */
-const REPORT_FORMAT_GUIDE =
-  'Report back with the three sections RESULT / EVIDENCE / FILES. ' +
-  'RESULT: conclusion first, the key numbers, and any unverified points or risks. ' +
-  'EVIDENCE: one line per evidence index, shaped `claim/fact | path:line | short quote or measurement`; ' +
-  'do not paste whole logs, long quotes or big tables - keep the decisive evidence in the report. ' +
-  'FILES: only the paths later work needs, with bytes or hashes when applicable. '
-const REPORT_MODE_INSTRUCTIONS = {
-  brief:
-    '[REPORT-MODE brief] ' + REPORT_FORMAT_GUIDE +
-    'Keep it concise: the decisive evidence index and risks; no process narration.',
-  evidence:
-    '[REPORT-MODE evidence] ' + REPORT_FORMAT_GUIDE +
-    'Give a complete evidence index for every claim.',
-  full:
-    '[REPORT-MODE full] ' + REPORT_FORMAT_GUIDE +
-    'As complete as this task needs; deliver what the task requires and nothing padded; ' +
-    'do not create extra files merely to satisfy the report.',
-  delta:
-    '[REPORT-MODE delta] ' + REPORT_FORMAT_GUIDE +
-    'Limit it to what is new since your previous report: new findings or corrections, changed conclusions, ' +
-    'and remaining or newly found risks; do not repeat already-reported points and give evidence only for ' +
-    'the new or changed points.',
-}
-
-/**
- * @param mode - 归一后的 report_mode。
- * @returns 英文指令正文（非法模式回空串）。
- */
-export function reportModeInstruction(mode) {
-  return REPORT_MODE_INSTRUCTIONS[mode] ?? ''
-}
-
-/**
- * 把对应模式的英文指令追加到正文末尾（不改原文、不截断）。
- *
- * @param text - 原始 brief / message。
- * @param mode - 归一后的 report_mode（空串 = 不追加）。
- * @returns 实际发给 worker 的正文。
- */
-export function withReportMode(text, mode) {
-  const instruction = reportModeInstruction(mode)
-  if (instruction === '') return text
-  return `${text}\n\n${instruction}`
-}
+// ── bp-schedule：reasoning_effort 的共享判据（两个派活工具共用）──
+// report_mode 已按契约删除：首次派活与 blackpig_send_to_subagent 都不再暴露该参数。
 
 /**
  * 宽松取可选服务：`ctx.get(name)` 对未 inject 的服务会抛错，compat 里同样的
@@ -1865,7 +1816,7 @@ export async function inspectChildModel(ctx, childId, signal) {
 
 // ── bp-schedule 修（队列）：按完整 childId 的跨入口互斥（inspect → select → send）──
 //
-// 同一个 child 会被两条入口并存地操作：`blackpig_subagent_preset` 的 reuseId 分支
+// 同一个 child 会被两条入口并存地操作：`blackpig_start_task` 的 reuseId 分支
 // 与 `blackpig_send_to_subagent`。两入口都做「读最新状态 → 需要时 selectModel →
 // send」，并发时后到者可能按旧状态选档（对同一 worker 错档）。这里用一张进程内、
 // 以**完整 childId** 为键的占位表（Symbol.for 让两个模块实例共享同一张表），在
@@ -2249,7 +2200,7 @@ function releaseDispatchClaimsOf(stateBag, childSessionId) {
 // 或「某个 worker 最后说了什么」，走只读工具 `blackpig_query`（near / near:"*" / detail）。
 // 下面留下的只有：派发台账（谁派的 / 什么活，供 `agent/disposed` 释放）。
 //
-// 复用省的是**时间**：实测 `blackpig_subagent_preset` 回执到子会话第一次 write/edit 中位
+// 复用省的是**时间**：实测 `blackpig_start_task` 回执到子会话第一次 write/edit 中位
 // 108.6 秒，而把同一个工人唤醒继续干省掉这段「重新认路」。**文案不许写「省 X 秒」**
 // —— 那是估算，不是实测于这一次。也不许写「省 token」（复用上下文更大，等效更贵）。
 //
@@ -2514,7 +2465,7 @@ function ctxOccupancyForQuery(ctx, childId, record) {
 // ── 批次 2（改动 11）：`blackpig_query` —— 纯只读查询 ─────────────────────────
 //
 // 四个模式靠**参数**区分（不靠子命令字符串），判定顺序写死：detail → search → near → 空对象。
-//   · `{}`                       → 模式名册（与 `blackpig_subagent_preset({list:true})` 同一份渲染）
+//   · `{}`                       → 模式名册（与 `blackpig_start_task({list:true})` 同一份渲染）
 //   · `{near: "<绝对路径>"}`      → worker 名单，按 worklog 里的路径过滤（精确相同 / 目录前缀）
 //   · `{near: "*"}`              → 全量名单（**不显示任何路径**）
 //   · `{detail: "<id>"}`         → 该 worker 最后一份 `assistant/message` 的全部 text 块 + ctx
@@ -3512,7 +3463,7 @@ export function apply(ctx, config) {
   /**
    * 模式名册的**唯一**渲染入口（批次 2，改动 11）。
    *
-   * `blackpig_subagent_preset({list: true})` 与 `blackpig_query({})` 都走这里 —— 两份名册
+   * `blackpig_start_task({list: true})` 与 `blackpig_query({})` 都走这里 —— 两份名册
    * 各写一遍渲染必然漂。`{list:true}` 保留为**转发**（兼容旧调用与 guard 的 `list` 粘滞
    * 豁免判断 `exec.arguments.list === true`），实现只有这一份。
    *
@@ -3971,75 +3922,8 @@ export function apply(ctx, config) {
     const presetIdRaw = typeof args?.preset === 'string' ? args.preset.trim() : ''
     let presetId = presetIdRaw
 
-    // ── 批次三① / 2026-12-20 改：**结构化** CLOSE —— `close: true`（不派活）─────
-    // 位置：`delegate()` 里**最早**的一步，在 preset / brief 三段 / duplicate-task 之前。
-    // 三条理由都是判据，不是偏好：
-    //   · CLOSE 不是一次派活 —— 它不需要 `preset`，也不需要 TASK/INPUT/OUT 三段
-    //     （关账指令本身就没有活可派，拿 brief 校验去拒它等于永远关不掉）；
-    //   · 它必须排在 `duplicate-task` 之前 —— 那条闸的**人工出路**正是「重派或关掉」，
-    //     让闸拦住关账，欠账就只能等 TTL 自然消失（而台账没有 TTL）；
-    //   · 它必须排在 `normalizeTaskSlug()` 之前 —— `t-a CLOSE` 归一化后是 `t-a-close`，
-    //     那是另一个 slug，会关错东西并顺手多记一条假欠账。
-    // **触发只看布尔入参 `close: true`**（`parseCloseDirective(args)` 一眼都不看正文）：
-    // 旧实现从 `task` 参数与 brief 正文里用正则「认」`<slug> CLOSE`，那是拿自由文本猜控制
-    // 意图（brief 里引一行旧指令就能悄悄关账）。两条关闭路径之一（另一条是重派同一 slug
-    // 的隐式关），这里**不新增工具**。
-    {
-      const closeRaw = parseCloseDirective(args)
-      if (args?.close === true && closeRaw === '') {
-        return failure(
-          'close-task-required',
-          '`close: true` needs `task: "<slug>"`: the task-ledger entry to close. `dispatched: false` - no worker was dispatched.',
-          { stop: false, nextAction: 'resend with close: true and task: "<slug>"' },
-        )
-      }
-      if (closeRaw !== '') {
-        const closeSlug = normalizeTaskSlug(closeRaw)
-        if (closeSlug === '') {
-          return failure(
-            'close-task-required',
-            `\`close: true\` needs a usable \`task\` slug (received ${JSON.stringify(args?.task ?? null)}, empty after normalization). ` +
-              '`dispatched: false` - no worker was dispatched.',
-            { stop: false, nextAction: 'resend with close: true and task: "<slug>"' },
-          )
-        }
-        const closeCaller = callerSessionIdsOf(exec?.agent ?? null)[0] ?? ''
-        if (closeCaller === '') {
-          return failure('no-caller', NO_CALLER_MESSAGE, { stop: true })
-        }
-        const removed = closeMission(closeCaller, closeSlug, warn)
-        if (removed === undefined) {
-          // 没有这条记录 ≠ 关账失败：很可能它早就被重派接手或被关过了。
-          return {
-            ok: true,
-            control: true,
-            message:
-              `the task ledger has no unclosed entry \`${closeSlug}\` (it may have been re-dispatched or already closed).` +
-              ' `dispatched: false` - no worker was dispatched.',
-            evidence: { broken: null, presetId: null, childSessionId: null, level: null },
-          }
-        }
-        return {
-          ok: true,
-          control: true,
-          message:
-            `closed ${closeSlug} (closedBy=explicit).` +
-            ` it no longer appears in the unclosed list. \`dispatched: false\` - no worker was dispatched.` +
-            (removed.childId === '' ? '' : ` the original worker ${removed.childId} is unaffected: if it is still running you can follow up with \`blackpig_send_to_subagent\`.`),
-          evidence: { broken: null, presetId: null, childSessionId: null, level: null },
-        }
-      }
-      // 旧的 `<slug> CLOSE` 写法（没带 close: true）：不猜意图、不派活，直接说怎么改。
-      // 没有这条闸，`t-a CLOSE` 会归一成 `t-a-close` 派出去并多记一条假欠账。
-      if (looksLikeCloseTaskArg(args?.task)) {
-        return failure(
-          'close-requires-flag',
-          `task ${JSON.stringify(args.task)} looks like the old CLOSE shorthand, but CLOSE is only honoured as the ` +
-            'structured `close: true` parameter now (never inferred from text). `dispatched: false` - no worker was dispatched.',
-          { stop: false, nextAction: 'resend with close: true and task: "<slug>" (a plain slug, no "CLOSE" suffix)' },
-        )
-      }
-    }
+    // `close` / `report_mode` 已按契约从模型可见参数中删除：台账由
+    // `blackpig_progress_update` 结项，补证走普通 `blackpig_send_to_subagent`。
 
     // ── 工具优先派活闸（用户要求，2026-12-18）───────────────────────────────
     // 首次派活也必须先匹配；无 grant / 过期 / 重启 / 跨任务 / 需求变更 / 名册漂移 /
@@ -4197,8 +4081,8 @@ export function apply(ctx, config) {
       if (callerIsRoot(parent)) {
         return failure(
           'question-required',
-          'A `question` id is required: the task-list entry this worker answers (an id from `blackpig_new_task_list`, e.g. `q3`). ' +
-            'Call `blackpig_new_task_list` first if the list is empty, then resend with `question`.',
+          'A `question` id is required: the task-list entry this worker answers (an id from `blackpig_start_task`, e.g. `q3`). ' +
+            'Call `blackpig_start_task` first if the list is empty, then resend with `question`.',
           { stop: true },
         )
       }
@@ -4217,40 +4101,18 @@ export function apply(ctx, config) {
           'question-unknown',
           `Unknown question id ${JSON.stringify(questionId)}: it is not in this session's task list` +
             (known.length > 0 ? ` (existing ids: ${known.join(', ')})` : ' (the list is empty)') +
-            '. Call `blackpig_new_task_list` with one `{ id, text }` per question, then dispatch with that id.',
+            '. Call `blackpig_start_task` with one `{ id, text }` per question, then dispatch with that id.',
           {
             stop: false,
-            nextAction: 'call blackpig_new_task_list to add this question, then resend this dispatch with its id in `question`',
+            nextAction: 'call blackpig_start_task to add this question, then resend this dispatch with its id in `question`',
             degraded: ['question-unknown'],
           },
         )
       }
     }
 
-    // ── bp-schedule：report_mode（真实派活必填；CLOSE 已在上面早退）────────────
-    // 位置：既有闸（TASK/INPUT/OUT、task、question）之后、任何副作用之前。
-    // 原始 brief 先过三段校验；这里只把英文汇报指令追加到实际发送的正文，绝不回填非法 brief。
-    const reportMode = normalizeReportMode(args?.report_mode)
-    if (args?.report_mode !== undefined && reportMode === '') {
-      return failure(
-        'report-mode-invalid',
-        `report_mode ${JSON.stringify(args?.report_mode)} is not supported; allowed values: ${REPORT_MODES.join(', ')}. ` +
-          'No worker was dispatched and nothing was sent.',
-        { stop: false, presetId, degraded: ['report-mode-invalid'] },
-      )
-    }
-    if (reportMode === '') {
-      return failure(
-        'report-mode-required',
-        `report_mode is required on every dispatch: pass one of ${REPORT_MODES.join(', ')}. ` +
-          'The matching English report instruction is appended to your brief automatically and keeps ' +
-          'RESULT / EVIDENCE / FILES plus required evidence and risks. No worker was dispatched and nothing was sent.',
-        { stop: false, presetId, degraded: ['report-mode-required'] },
-      )
-    }
-
-    // ── soft budget：起步额度（可选；缺省固定保守默认）──
-    // 位置：与 report_mode 同层 —— 任何服务调用 / 起会话 / 写台账之前；非法值零副作用。
+    // ── soft budget：起步 token 额度（显式必填、无默认）──
+    // 位置：与 report_mode 同层 —— 任何服务调用 / 起会话 / 写台账之前；缺失/非法零副作用。
     const budgetChoice = normalizeBudget(args?.budget)
     if (budgetChoice.ok !== true) {
       return failure('budget-invalid', budgetChoice.message, {
@@ -4258,10 +4120,25 @@ export function apply(ctx, config) {
         presetId,
         degraded: ['budget-invalid'],
         nextAction:
-          'pass `budget` as an object with positive integer `model_calls` and/or `tool_calls` (1..10000), or omit it for the default soft budget',
+          `pass \`budget\` as \`{ token_limit: <positive integer 1..${BUDGET_TOKEN_LIMIT_MAX}> }\`; ` +
+          'the token limit is explicit and has no default',
       })
     }
-    const budgetPreview = initialBudgetRecord({ modelCalls: budgetChoice.modelCalls, toolCalls: budgetChoice.toolCalls })
+    const budgetPreview = initialBudgetRecord({ tokenLimit: budgetChoice.tokenLimit })
+
+    // ── deadlineMs：模型显式输入，无默认（不允许回退 10 分钟）──
+    const deadlineMs = args?.deadlineMs
+    if (typeof deadlineMs !== 'number' || !Number.isFinite(deadlineMs) || deadlineMs <= 0) {
+      return failure(
+        'deadline-required',
+        'deadlineMs is required on every dispatch: pass an explicit positive number of milliseconds. It has no default. Nothing was dispatched.',
+        { stop: false, presetId, degraded: ['deadline-required'], nextAction: 'pass `deadlineMs` (positive milliseconds) and resend' },
+      )
+    }
+    // 2026-12-26：截止时长只在派发时刻换算一次，绝对 deadlineAt 同时交给
+    // registerQuestionWorker 与 recordDispatch —— 内存 worker、任务台账、恢复读回是同一个数。
+    // 与 task-list 共用 resolveQuestionDeadlineMs（取整、60000 下限），不另设默认值。
+    const resolvedDeadlineMs = resolveQuestionDeadlineMs(deadlineMs)
 
     // ── 2026-11-24：可续 worker 复用硬判据（客观名册，二选一）──────────────────
     // 名册来自 durable catalog 投影，不进每轮上下文。只在检测到**存在可续 worker**时
@@ -4680,7 +4557,7 @@ export function apply(ctx, config) {
             resolvedId: resolved.id,
             resolvedBy: resolved.how,
             resolutionNote: resolved.note,
-            message: appendBudgetHint(withReportMode(prompt, reportMode), budgetPreview),
+            message: appendBudgetHint(prompt, budgetPreview),
             sender: parent,
             signal: exec?.signal,
             sub,
@@ -4712,8 +4589,7 @@ export function apply(ctx, config) {
               callerSessionId,
               task: taskSlug,
               roundId: roundIdOfChild(resolved.id),
-              modelCalls: budgetChoice.modelCalls,
-              toolCalls: budgetChoice.toolCalls,
+              tokenLimit: budgetChoice.tokenLimit,
             })
             reuseBudgetLine = budgetDisplayLine(budgetRecord)
           } catch (error) {
@@ -4806,9 +4682,12 @@ export function apply(ctx, config) {
           // 问题维度②：复用也是一次派活 —— 把该 child 登记到问题下（同一 child 不重复）。
           // `questionId === ''` = 非 root 没继承到父问题：允许复用，只是不登记。
           let reusePendingLine = ''
+          // 复用也是新一轮：显式 deadlineMs 以本次派发时刻为基准刷新截止；两处共用同一时刻与同一 deadlineAt。
+          const reuseDispatchedAt = Date.now()
+          const reuseDeadlineAt = reuseDispatchedAt + resolvedDeadlineMs
           if (questionId !== '') {
             try {
-              const registered = registerQuestionWorker(questionOwnerSessionId, questionId, resolved.id, { deadlineMs: args?.deadlineMs, roundId: roundIdOfChild(resolved.id) })
+              const registered = registerQuestionWorker(questionOwnerSessionId, questionId, resolved.id, { deadlineMs, deadlineAt: reuseDeadlineAt, now: reuseDispatchedAt, roundId: roundIdOfChild(resolved.id) })
               if (registered.ok === true) reusePendingLine = registered.line
               else warn(`registering the reused worker against question ${questionId} failed: ${registered.reason}`)
             } catch (error) {
@@ -4824,7 +4703,8 @@ export function apply(ctx, config) {
           if (callerSessionId !== '') {
             try {
               const reuseRecorded = recordDispatch({
-                callerSessionId, task: taskSlug, childId: resolved.id, brief: prompt, now: Date.now(),
+                callerSessionId, task: taskSlug, childId: resolved.id, brief: prompt, now: reuseDispatchedAt,
+                deadlineAt: reuseDeadlineAt,
                 roundId: roundIdOfChild(resolved.id), warn,
                 note: reuseCtxLine === '' ? undefined : 'cold resume',
               })
@@ -4839,8 +4719,7 @@ export function apply(ctx, config) {
           const reuseEffortNow = reuseSwitched ? reuseChoice.effort : reuseEffortBefore
           const reuseEffortLine =
             `reasoning_effort=${reuseEffortNow ?? 'unspecified'} ` +
-            `(${reuseSwitched ? 'switched from ' + (reuseEffortBefore ?? 'model default') + ' via host selectModel before send' : 'unchanged'})` +
-            `; report_mode=${reportMode}`
+            `(${reuseSwitched ? 'switched from ' + (reuseEffortBefore ?? 'model default') + ' via host selectModel before send' : 'unchanged'})`
           return {
             ok: true,
             presetId,
@@ -4971,21 +4850,29 @@ export function apply(ctx, config) {
       }
     }
 
-    // ── bp-schedule：reasoning_effort（新派；校验完才起会话）────────────────────
-    // 实际模型 = 根下拉覆盖（仅该根的直接子代理生效）否则父的当前选择（正常继承）。
-    // 多档模型必须显式选真实 id；单档可省略；无档必须省略；目录读不到 ≠ 无档。
-    const newDispatchEffective = await effectiveNewDelegateSelection(ctx, {
-      parent,
-      callerSessionId,
-      callerIsRoot: callerIsRoot(parent),
-      signal: exec?.signal,
-    })
-    if (newDispatchEffective.ok !== true) {
+    // ── 模型池：每次 start_task 从全局已选模型池里选一个（序号 = 池顺序，1-based）──
+    // 缺池 / 缺序号 / 越界都在任何副作用（绑定 / 起会话）之前拒绝。
+    const modelPool = await readRootModelPool(ctx, callerSessionId)
+    if (!Array.isArray(modelPool) || modelPool.length === 0) {
       return failure(
-        'model-unknown',
-        `${newDispatchEffective.message}. No worker was dispatched.`,
-        { stop: false, presetId, degraded: ['model-unknown'] },
+        'model-pool-empty',
+        'the user-selected model pool is empty or unreadable, so no model can be chosen from it. Nothing was dispatched.',
+        { stop: false, presetId, degraded: ['model-pool-empty'], nextAction: 'ask the user to select at least one model in the Black Pig subagent panel, then dispatch again' },
       )
+    }
+    const modelIndex = args?.model_index
+    if (!Number.isInteger(modelIndex) || modelIndex < 1 || modelIndex > modelPool.length) {
+      return failure(
+        'model-index-invalid',
+        `model_index must be an integer from 1 to ${modelPool.length} (1 = the first model in the selected pool); received ${JSON.stringify(modelIndex ?? null)}. Nothing was dispatched.`,
+        { stop: false, presetId, degraded: ['model-index-invalid'], nextAction: `pick one model from the selected pool and pass model_index (1..${modelPool.length})` },
+      )
+    }
+    const poolSelection = modelPool[modelIndex - 1]
+    const newDispatchEffective = {
+      ok: true,
+      source: 'pool',
+      selection: { provider: poolSelection.provider, model: poolSelection.model },
     }
     const newDispatchCatalog = await modelEffortCatalogOf(
       ctx,
@@ -5013,6 +4900,8 @@ export function apply(ctx, config) {
       agent: parent,
       sessionId: callerSessionId,
       signal: exec?.signal,
+      provider: newDispatchEffective.selection.provider,
+      model: newDispatchEffective.selection.model,
     })
     const newDispatchCeiling = judgeEffortCeiling({
       ceiling: newDispatchCeilingState.ceiling,
@@ -5028,26 +4917,22 @@ export function apply(ctx, config) {
         degraded: [newDispatchCeiling.code],
       })
     }
-    // 本次派活显式选了档位 ⇒ 用官方 start `agentOptions` 设完整选择（首个 preStep 前生效），
-    // 并以「保留的 childId」做一次性绑定，让根下拉覆盖不能盖掉这次新档。
-    let reservedChildId = ''
-    let dispatchAgentOptions
-    if (newDispatchChoice.effort !== undefined) {
-      const boundSelection = {
-        provider: newDispatchEffective.selection.provider,
-        model: newDispatchEffective.selection.model,
-        reasoningEffort: newDispatchChoice.effort,
-      }
-      reservedChildId = randomUUID()
-      if (!bindDispatchSelection(reservedChildId, boundSelection)) {
-        return failure(
-          'model-switch-unavailable',
-          'the per-dispatch reasoning_effort could not be bound to a fresh child id; no worker was dispatched.',
-          { stop: false, presetId, degraded: ['model-switch-unavailable'] },
-        )
-      }
-      dispatchAgentOptions = boundSelection
+    // 选中的模型（+ 显式档位）经官方 start `agentOptions` 生效，并以「保留的 childId」
+    // 做一次性 per-dispatch 绑定，让根下拉覆盖不能盖掉这次选择。
+    const boundSelection = {
+      provider: newDispatchEffective.selection.provider,
+      model: newDispatchEffective.selection.model,
+      ...(newDispatchChoice.effort !== undefined ? { reasoningEffort: newDispatchChoice.effort } : {}),
     }
+    const reservedChildId = randomUUID()
+    if (!bindDispatchSelection(reservedChildId, boundSelection)) {
+      return failure(
+        'model-switch-unavailable',
+        'the per-dispatch model selection could not be bound to a fresh child id; no worker was dispatched.',
+        { stop: false, presetId, degraded: ['model-switch-unavailable'] },
+      )
+    }
+    const dispatchAgentOptions = boundSelection
 
     const subagents = serviceOf('subagents')
     if (subagents === undefined || typeof subagents.startActivation !== 'function') {
@@ -5055,7 +4940,7 @@ export function apply(ctx, config) {
     }
 
     // 与上游 `tool-subagent` 同形：可选字段只在有值时才写，避免显式 undefined 顶掉后端默认。
-    const deliveredPrompt = appendBudgetHint(withReportMode(prompt, reportMode), budgetPreview)
+    const deliveredPrompt = appendBudgetHint(prompt, budgetPreview)
     const request = {
       prompt: [{ type: 'text', text: deliveredPrompt }],
       parent,
@@ -5100,8 +4985,7 @@ export function apply(ctx, config) {
           callerSessionId,
           task: taskSlug,
           roundId: roundIdOfChild(childSessionId),
-          modelCalls: budgetChoice.modelCalls,
-          toolCalls: budgetChoice.toolCalls,
+          tokenLimit: budgetChoice.tokenLimit,
         })
         dispatchBudgetLine = budgetDisplayLine(budgetRecord)
       } catch (error) {
@@ -5119,10 +5003,13 @@ export function apply(ctx, config) {
       // `questionId === ''` = 非 root 没继承到父问题：允许派活，只是不登记。
       // 登记失败不回滚派活（worker 已经在跑）：走 `lastDispatch` 旁路留痕，回执里仍不会出现 [PENDING] 行。
       let questionPendingLine = ''
+      // 派发时刻只取一次：登记到问题下的 worker 与 missions 台账写同一个 deadlineAt / dispatchedAt。
+      const dispatchNow = Date.now()
+      const dispatchDeadlineAt = dispatchNow + resolvedDeadlineMs
       if (questionId !== '') {
         let registerFailed = ''
         try {
-          const registered = registerQuestionWorker(questionOwnerSessionId, questionId, childSessionId, { deadlineMs: args?.deadlineMs, roundId: roundIdOfChild(childSessionId) })
+          const registered = registerQuestionWorker(questionOwnerSessionId, questionId, childSessionId, { deadlineMs, deadlineAt: dispatchDeadlineAt, now: dispatchNow, roundId: roundIdOfChild(childSessionId) })
           if (registered.ok === true) questionPendingLine = registered.line
           else registerFailed = String(registered.reason ?? 'unknown')
         } catch (error) {
@@ -5196,7 +5083,8 @@ export function apply(ctx, config) {
       if (callerSessionId !== '') {
         try {
           const recorded = recordDispatch({
-            callerSessionId, task: taskSlug, childId: childSessionId, brief: prompt, now: Date.now(),
+            callerSessionId, task: taskSlug, childId: childSessionId, brief: prompt, now: dispatchNow,
+            deadlineAt: dispatchDeadlineAt,
             roundId: roundIdOfChild(childSessionId), warn,
             // 2026-12-11：把「为什么必须新开」写进**现有**派活台账（missions）的 note 字段，不新建第二份。
             ...(freshReasonEcho === '' ? {} : { note: 'freshReason: ' + freshReasonEcho }),
@@ -5242,7 +5130,7 @@ export function apply(ctx, config) {
           ledgerEvicted +
           (args?.detail === true && unclosed !== '' ? '\n' + unclosed : '') +
           (dispatchBudgetLine === '' ? '' : '\n' + dispatchBudgetLine) +
-          '\nreport_mode=' + reportMode + '; reasoning_effort=' +
+          '\nreasoning_effort=' +
           (newDispatchChoice.effort !== undefined
             ? newDispatchChoice.effort + ' (set via start agentOptions before the first step)'
             : (newDispatchCatalog.efforts.length === 0
@@ -5264,6 +5152,71 @@ export function apply(ctx, config) {
       return failure('start-failed', `Dispatching to "${presetId}" failed: ${message}`, { stop: false, presetId })
     }
   }
+
+  /**
+   * `blackpig_start_task` 的安全派发实现：模型只给 tools/skills indices + brief 等
+   * 模型可见参数；本函数内部读 live 名册、匹配 indices、固定选首个最小模式、
+   * 写 grant/fingerprint，再调用现有 `delegate`。
+   */
+  const startTaskSafe = async (args, exec) => {
+    const sender = exec?.agent ?? null
+    const sessionId = callerSessionIdsOf(sender)[0] ?? ''
+    const task = typeof args?.task === 'string' ? args.task.trim() : ''
+    const toolsSel = args?.tools
+    const skillsSel = args?.skills
+    const hasEntries = (part) => {
+      if (!part || typeof part !== 'object') return false
+      return ['indices', 'names'].some((key) => Array.isArray(part[key]) && part[key].some((raw) => (
+        typeof raw === 'string' ? raw.trim() !== '' : raw !== undefined && raw !== null
+      )))
+    }
+    if (!hasEntries(toolsSel) && !hasEntries(skillsSel)) {
+      return {
+        ok: false,
+        reason: 'tool-selection-required',
+        stop: false,
+        message: 'Pass `tools.indices` (and/or `skills.indices`) from the numbered roster plus a structured `brief`; no mode was matched and nothing was dispatched.',
+        nextAction: 'call blackpig_query() for the numbered tool/skill index, then resend with tools.indices and the brief',
+      }
+    }
+    const need = { tools: toolsSel, ...(skillsSel === undefined ? {} : { skills: skillsSel }), task }
+    const snapshot = await buildMatchSnapshot(exec)
+    if (snapshot === null) {
+      return { ok: false, reason: 'live-roster-unavailable', stop: false, message: 'live roster unavailable; nothing was dispatched.' }
+    }
+    const result = matchModes(snapshot, need)
+    if (result.ok !== true) {
+      return {
+        ok: false,
+        reason: result.reason,
+        stop: false,
+        message: formatMatchReceipt(result, sessionId, ''),
+        ...(typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {}),
+      }
+    }
+    const chosen = result.matched[0]
+    const grant = createGrant({
+      sessionId, task, need, fingerprint: result.fingerprint,
+      matched: [chosen.short], bootId: TOOL_FIRST_BOOT_ID,
+    })
+    if (grant !== null) toolFirstGrantsState().grants.set(sessionId, grant)
+    return delegate({
+      preset: chosen.short,
+      prompt: args?.brief,
+      description: args?.description,
+      task: args?.task,
+      question: args?.question,
+      deadlineMs: args?.deadlineMs,
+      budget: args?.budget,
+      reasoning_effort: args?.reasoning_effort,
+      model_index: args?.model_index,
+      fresh: true,
+      freshReason: 'new worker via blackpig_start_task; follow-ups reuse via blackpig_send_to_subagent',
+      match: need,
+      matchFingerprint: result.fingerprint,
+    }, exec)
+  }
+  installStartTaskDispatcher(startTaskSafe)
 
   /**
    * 读名册。成功返回 { ok: true, rows }；失败返回 { ok: false, rows: [], error }（不抛）。
@@ -5441,179 +5394,8 @@ export function apply(ctx, config) {
       )
   }
 
-  try {
-    ctx.tools.register({
-      name: TOOL_NAME,
-      description:
-        'Delegate a task to a worker running under one specific installed agent mode (preset). ' +
-        'The `reusable-worker-exists` refusal reports how many reusable workers exist; when a worker touched this brief\'s INPUT path it lists candidates as id8 + hit path + kind, otherwise use `blackpig_query` with `near: "<path>"` first. ' +
-        '`task` is a stable slug for this one job: reusing the same tag while a worker is still on it is refused with `duplicate-task` (send that worker a follow-up instead, or pick a different tag). ' +
-        'A returned `degraded` field is absent when nothing degraded; `stop: true` means do not retry. The ' +
-        'worker does not see this conversation. It starts in the background and this call returns its ' +
-        'id immediately. ' +
-        // 2026-12-05 改三：可机检的「未派」判据。事故背景：拒文被读成无关通知，协调者报「已派」而实际 0 个 worker。
-        'HARD CHECK on every receipt: a successful dispatch ALWAYS contains `childSessionId`. ' +
-        'A receipt with NO `childSessionId` means this dispatch was refused and NO worker was created (0 workers) — ' +
-        'never report it as dispatched/sent. Read `ok` / `reason` and follow the refusal instead.',
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          preset: {
-            type: 'string',
-            description: 'A `mode-xxxxxxxx` entry copied verbatim from the roster (prefix included). Required. The numbered tool ranges in the roster are what tell you a mode\'s capability. If you do not know it, call `blackpig_query({})` first — do not guess.',
-          },
-          prompt: {
-            type: 'string',
-            description:
-              'The complete, self-contained task, labelled `TASK:` / `INPUT:` / `OUT:`. ' +
-              'A brief is three labelled parts and none is optional: `TASK:` what to do, `INPUT:` which files to read (absolute paths), `OUT:` what to return (say `RESULT / EVIDENCE / FILES`; EVIDENCE needs `path:line` or byte counts). A brief missing any part is refused with `brief-not-structured`. ' +
-              'The worker runs under a DIFFERENT mode and cannot see this conversation. ' +
-              'Absolute paths, one per line. When two or more workers will touch the same code, dispatch one inventory worker first and pass its notes file (paths + line ranges) here instead of re-listing source dirs. ' +
-              'If a worker reports lacking a tool it needs, require it to name that EXACT tool in RESULT.',
-              // 批次 1 改动 16：删掉了这里逐字重复的 3 行样板（原 461 B：路径样板 / `none` / 不要写泛化父目录）——
-              // `INPUT:` 的口径已在上一句与工具描述里说清，重复一遍只占字节。
-              // 保留此句 inventory worker 纪律：只有 prompt 侧有它。
-          },
-          description: {
-            type: 'string',
-            description: 'A short (3-5 word) label for display.',
-          },
-          task: {
-            type: 'string',
-            description:
-              'the job\'s unique label: one label per job (do not rename after dispatching); a different job needs a different label.' +
-              'lowercase letters/digits/dot/underscore/hyphen, at most 64 chars, e.g. `fix-parser`. One live worker per label per caller.' +
-              // 2026-12-20 改：CLOSE 只认结构化 `close: true`（见 close 参数）。正文里写 `task: <slug> CLOSE`
-              // 不算控制调用，`task: "<slug> CLOSE"` 不带 close 也不派活、直接拒 `close-requires-flag`。
-              'To close an unclosed entry pass `close: true` with this same `task` slug (plus `close: true` - the call then dispatches nothing and needs no `preset` / structured brief). CLOSE is never inferred from brief text: a `task: <slug> CLOSE` line inside a brief is ordinary prose.' +
-              'Every dispatch is recorded in a task ledger; pass `detail: true` to include up to 3 `UNCLOSED:` lines for jobs nobody has confirmed done (zero output when nothing is owed) - a worker settling is NOT completion, and entries never expire, so close one explicitly by dispatching the same label again or with `close: true`.',
-          },
-          close: {
-            type: 'boolean',
-            description:
-              'Control call: `close: true` with `task: "<slug>"` closes that task-ledger entry (closedBy=explicit) and ' +
-              'dispatches NOTHING - it starts no worker, needs no `preset`, no TASK/INPUT/OUT brief, no `match`/`matchFingerprint`, ' +
-              'no `question`, no `report_mode`, no `reasoning_effort`, and it never touches a running worker. ' +
-              'This boolean is the ONLY way to close a ledger entry: text in the brief never does. Omit it (or false) for every real dispatch.',
-          },
-          // 2026-12-01：删除 blackpig_subagent_preset 的 list 兼容参数；模式名册唯一入口是 blackpig_query({})。
-          question: {
-            type: 'string',
-            description:
-              'The task-list entry this worker answers: an id from `blackpig_new_task_list` (e.g. `q3`). REQUIRED for the ' +
-              'coordinator (root session, `delegationDepth === 0`): a root caller that omits it is refused with `question-required`. A non-root worker may omit it: it inherits the nearest ' +
-              'ancestor question that already has workers, and if none exists the dispatch still succeeds without being ' +
-              'registered. The dispatch is registered against that entry, the receipt ends with `[PENDING] <id>: N running`. ' +
-              'An id not in the caller\'s list is refused with `question-unknown`. ' +
-              'A `close: true` control call dispatches nothing and does not need it.',
-          },
-          deadlineMs: {
-            type: 'number',
-            description:
-              'Optional worker deadline in milliseconds (default 600000 = 10 minutes; values below 60000 are raised ' +
-              'to 60000). When it passes while the worker is still running, the scanner marks it `timeout` and drops ' +
-              'it from pending - a timeout never blocks answering.',
-          },
-          reuseId: {
-            type: 'string',
-            description:
-              'Cold-resume an existing reusable worker instead of starting a new one: a full childSessionId ' +
-              'or an unambiguous prefix. Only workers below 65% context are offered for new tasks; a high-context worker may continue only work already bound to its task. Required (or `fresh: true`) when other reusable workers exist.',
-          },
-          fresh: {
-            type: 'boolean',
-            description:
-              'Explicitly start a new worker even when reusable ones exist. Mutually exclusive with `reuseId`.',
-          },
-          freshReason: {
-            type: 'string',
-            description:
-              'Only when `fresh: true` and a reusable worker has actually touched one of this brief\'s INPUT paths: ' +
-              'one short line on why a new worker is required instead of cold-resuming that one (max 40 chars; ' +
-              'longer values are truncated to 40 and the receipt says so). Omitting it still dispatches, and the ' +
-              'receipt carries `degraded: ["fresh-needs-reason"]` so the bypass stays visible.',
-          },
-          budget: {
-            type: 'object',
-            additionalProperties: false,
-            description:
-              'Optional SOFT budget for this worker: `{ model_calls?: integer 1..10000, tool_calls?: integer 1..10000 }`. ' +
-              `Omitted fields use the fixed defaults (${DEFAULT_BUDGET_MODEL_CALLS} model calls / ${DEFAULT_BUDGET_TOOL_CALLS} tool calls). ` +
-              'This is soft guidance, not a hard cap: the worker is never stopped, truncated or interrupted; it is only ' +
-              'told the numbers in its brief and gets one reminder around 80%, and it must ask for more in its report. ' +
-              'Grant more with `blackpig_send_to_subagent`\'s `budget_add` (an addition, never a reset). ' +
-              'Invalid values are refused with `budget-invalid` before any side effect. Not needed for a `close: true` control call.',
-            properties: {
-              model_calls: { type: 'integer', minimum: 1, maximum: BUDGET_LIMIT_MAX },
-              tool_calls: { type: 'integer', minimum: 1, maximum: BUDGET_LIMIT_MAX },
-            },
-          },
-          report_mode: {
-            type: 'string',
-            enum: ['brief', 'evidence', 'full', 'delta'],
-            description:
-              'REQUIRED on every real dispatch (new worker or reuseId): how the worker must report back. ' +
-              'One of `brief`, `evidence`, `full`, `delta` (no character limit on any mode). ' +
-              'All modes require RESULT (conclusion first, key numbers, unverified points/risks), EVIDENCE (one line ' +
-              'per evidence index shaped `claim/fact | path:line | short quote or measurement`; no whole logs, long ' +
-              'quotes or big tables; keep the decisive evidence in the report), and FILES (only paths later work ' +
-              'needs, with bytes/hashes when applicable). `brief` keeps it concise; `evidence` gives a complete ' +
-              'evidence index; `full` is as complete as the task needs (never create extra files for the report); ' +
-              '`delta` covers only new findings, corrections and risks since the previous report. ' +
-              'The matching English report instruction is appended to your brief automatically; it always keeps ' +
-              'RESULT / EVIDENCE / FILES plus required evidence and risks. Omitted/invalid is refused with ' +
-              '`report-mode-required` / `report-mode-invalid` and dispatches nothing. Not needed for a `close: true` control call.',
-          },
-          reasoning_effort: {
-            type: 'string',
-            description:
-              'Reasoning effort for the actual model this dispatch will run with, as one real effort id ' +
-              '(copy it verbatim from the `efforts=` list in the match / candidate / query line). ' +
-              'REQUIRED when that model exposes several efforts: no automatic default, no silent downgrade; ' +
-              'the error lists the allowed ids. Omit for a single-effort model (it is the only effort) or a ' +
-              'no-effort model. A real id on a model with no efforts is refused. For a newly started worker the ' +
-              'selection goes through the start options and wins over the root dropdown effort; for a reused ' +
-              'worker the host selectModel is called first, only when the worker is idle and has no pending input. ' +
-              'A busy or queued worker is never re-tuned (`busy-cannot-switch-effort`). ' +
-              'HARD CAP: the user may set a child reasoning strength in the subagent panel (shown as `ceiling=` in the ' +
-              'query / match line). Never pass an effort above it - that is refused with `effort-ceiling-exceeded` ' +
-              '(the error lists the allowed ids); an effort that cannot be ordered against the cap (a different model, ' +
-              'or a tier list that does not contain both ids) is refused with `effort-ceiling-unverifiable` - omit it to ' +
-              'keep the current effort. With no cap selected nothing changes. Not needed for a `close: true` control call.',
-          },
-          // 工具优先派活：首次派活也必须先 blackpig_query({match}) 拿 grant。
-          match: {
-            type: 'object',
-            description: 'The exact {tools,skills?,task} match from the blackpig_query({match}) receipt; required for EVERY dispatch, including first and reuseId; binds the grant to this task.',
-            additionalProperties: false,
-            properties: {
-              tools: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
-              skills: { type: 'object', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
-              task: { type: 'string', description: 'Must equal this dispatch\'s `task` slug.' },
-            },
-          },
-          matchFingerprint: {
-            type: 'string',
-            description: 'The matchFingerprint from that receipt; binds this dispatch to roster version, session and task; stale/expired/restart values are refused, never silently re-matched.',
-          },
-        },
-        required: ['task'],
-      },
-      output: {
-        schema: OUTPUT_SCHEMA,
-        // 2026-11-15：名册字节硬顶移除后，回执不再有任何预算收口 —— 原样渲染。
-        render: (renderArgs, renderValue) => render(renderArgs, renderValue),
-      },
-      isConcurrencySafe: () => true,
-      async execute(args, exec) {
-        // 2026-12-01：list 参数及其只读转发分支已删除，dispatch 直接交给 delegate。
-        return delegate(args, exec)
-      },
-    })
-  } catch (error) {
-    warn(`registering "${TOOL_NAME}" failed: ${error instanceof Error ? error.message : String(error)} — cross-mode dispatching is unavailable`)
-  }
+  // 旧派活工具的注册 / schema / 执行入口已移除；首次派活唯一入口是
+  // `blackpig_start_task`（blackpig-task-list 注册，经 startTaskThroughRoster 调用本模块 delegate）。
 
   // ── 批次 2（改动 11）：注册纯只读的 `blackpig_query` ───────────────────────
   try {

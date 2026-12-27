@@ -30,6 +30,10 @@
  *     {"task":"t-fix-parser","childId":"…","brief":"<前 80 字>",
  *      "dispatchedAt":1793263653900,"state":"open","note":"<可选>"}]}
  *
+ *   · 2026-12-26：可选的截止字段 `deadlineAt`（有限正数，绝对毫秒）与 `timeoutDisabled`（布尔）
+ *     随条目一起落盘、一起读回；旧记录没有这两个字段仍按原样读，不补默认截止时刻。
+ *     缺 `deadlineAt` 的旧 / 新记录由 task-list 恢复路径认作 timeout-disabled。
+ *
  *   · 上限 **每会话 50 条**：超出时**先淘汰已回报 / 已关闭的记录**（`reportAt` 已写的；CLOSE
  *     掉的记录本来就不在表里），还超才按 `dispatchedAt` 最旧淘汰仍 open 的记录；两段都 warn
  *     一行并**逐个列出被淘汰的 slug**（`evictedSlugs`），`recordDispatch()` 把同一个清单交回
@@ -130,29 +134,101 @@ export function missionFile(callerSessionId) {
 }
 
 /**
+ * 可直接落盘的截止字段（2026-12-26）：只收有效值，不让 NaN / Infinity / 字符串 / null 进 JSON。
+ *   · `deadlineAt`：有限正数（绝对毫秒）；
+ *   · `timeoutDisabled`：布尔。
+ * 两个字段各自可选、互不捏造；调用方没给就省略对应键。
+ */
+function deadlineFieldsOf(source) {
+  if (source === null || typeof source !== 'object') return {}
+  const at = source.deadlineAt
+  const deadlineAt = typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : undefined
+  return {
+    ...deadlineAt === undefined ? {} : { deadlineAt },
+    ...typeof source.timeoutDisabled === 'boolean' ? { timeoutDisabled: source.timeoutDisabled } : {},
+  }
+}
+
+/**
+ * 进程内一次性交接：task-list 在登记 worker 时先知道 `deadlineAt` / `timeoutDisabled`，
+ * 而台账条目由 roster 随后的 `recordDispatch()` 写入。这里按 caller + childId 暂存这份截止字段，
+ * 下一次同键 `recordDispatch()` 取用即删；不落盘、不跨进程、不建定时器。
+ */
+const MISSION_DEADLINE_HINTS_MAX = 256
+const missionDeadlineHints = new Map()
+
+function missionDeadlineHintKey(callerSessionId, childId) {
+  return `${callerSessionId}\u0000${childId}`
+}
+
+/**
+ * 记下某个 worker 的截止字段，供紧接着的 `recordDispatch()` 写进台账条目（可选接口）。
+ * 同键后写覆盖先写；值全部非法时清掉旧提示并返回 false。失败安全：绝不抛。
+ *
+ * @param {object} input - `{ callerSessionId, childId, deadlineAt?, timeoutDisabled? }`。
+ * @returns {boolean} 是否记下。
+ */
+export function rememberMissionWorkerDeadline({ callerSessionId, childId, deadlineAt, timeoutDisabled } = {}) {
+  try {
+    if (typeof callerSessionId !== 'string' || callerSessionId === '') return false
+    if (typeof childId !== 'string' || childId === '') return false
+    const key = missionDeadlineHintKey(callerSessionId, childId)
+    missionDeadlineHints.delete(key)
+    const fields = deadlineFieldsOf({ deadlineAt, timeoutDisabled })
+    if (fields.deadlineAt === undefined && fields.timeoutDisabled === undefined) return false
+    missionDeadlineHints.set(key, fields)
+    if (missionDeadlineHints.size > MISSION_DEADLINE_HINTS_MAX) {
+      missionDeadlineHints.delete(missionDeadlineHints.keys().next().value)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 取出并删掉一次性截止提示（没有 / 键非法返回 undefined）。 */
+function takeMissionWorkerDeadline(callerSessionId, childId) {
+  try {
+    if (typeof callerSessionId !== 'string' || callerSessionId === '') return undefined
+    if (typeof childId !== 'string' || childId === '') return undefined
+    const key = missionDeadlineHintKey(callerSessionId, childId)
+    const found = missionDeadlineHints.get(key)
+    missionDeadlineHints.delete(key)
+    return found
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * 一条记录归一化：只认形状正确的字段，坏值一律丢弃（不猜、不补默认值）。
  *
- * `state` 只有 `open` 一个合法值；旧版本 / 手改文件里出现别的值也按 `open` 处理 ——
- * 台账的失败方向必须是「多列一条」，不是「悄悄漏掉一条」。
+ * `state` 缺省按 `open` 读；已经写进台账的生命周期终态（`reported` / `failed` /
+ * `timeout` / `empty-report` / `closed` / `dropped` 等）原样保留，供恢复路径识别并拒绝
+ * 复活；旧记录没有 `state` 时仍按 `open` 兼容。`settledAt` 同样只保留有限正数。
  */
 function normalizeItem(raw) {
   if (raw === null || typeof raw !== 'object') return null
   const task = typeof raw.task === 'string' ? raw.task.trim() : ''
   if (task === '') return null
+  const rawState = typeof raw.state === 'string' ? raw.state.trim() : ''
   return {
     task,
     childId: typeof raw.childId === 'string' ? raw.childId : '',
     brief: typeof raw.brief === 'string' ? raw.brief : '',
     dispatchedAt: Number.isFinite(raw.dispatchedAt) ? raw.dispatchedAt : 0,
-    state: STATE_OPEN,
+    state: rawState === '' ? STATE_OPEN : rawState,
     ...Number.isFinite(raw.reportAt) && raw.reportAt > 0 ? { reportAt: raw.reportAt } : {},
     ...Number.isFinite(raw.reportBytes) && raw.reportBytes > 0 ? { reportBytes: raw.reportBytes } : {},
+    ...Number.isFinite(raw.settledAt) && raw.settledAt > 0 ? { settledAt: raw.settledAt } : {},
     // 2026-12-11（C5）：这三个是「用量可见」批次的新字段。**读白名单与写白名单必须同时加**，
     // 否则写完读回就被这里静默丢掉（白名单是手写的，没有 schema 报错）。
     ...Number.isFinite(raw.ctxAtStart) && raw.ctxAtStart >= 0 && raw.ctxAtStart <= 100 ? { ctxAtStart: raw.ctxAtStart } : {},
     ...Number.isFinite(raw.ctxAtStartWindow) && raw.ctxAtStartWindow > 0 ? { ctxAtStartWindow: raw.ctxAtStartWindow } : {},
     ...typeof raw.ctxAtStartFrom === 'string' && raw.ctxAtStartFrom !== '' ? { ctxAtStartFrom: raw.ctxAtStartFrom } : {},
     ...typeof raw.roundId === 'string' && raw.roundId !== '' ? { roundId: raw.roundId } : {},
+    // 2026-12-26：读白名单与写白名单同时认截止字段；旧记录没有这两键时一个也不补。
+    ...deadlineFieldsOf(raw),
     ...typeof raw.note === 'string' && raw.note !== '' ? { note: raw.note } : {},
   }
 }
@@ -341,12 +417,68 @@ export function markReported({ callerSessionId, childId, at, bytes, roundId, war
     if (matches.length === 0) return false
     const next = current.items.map((item, i) => {
       if (!matches.some((m) => m.i === i)) return item
+      const reportAt = Number.isFinite(at) && at > 0 ? at : Date.now()
       return {
         ...item,
-        reportAt: Number.isFinite(at) && at > 0 ? at : Date.now(),
+        state: 'reported',
+        reportAt,
+        ...item.settledAt === undefined ? { settledAt: reportAt } : {},
         ...Number.isFinite(bytes) && bytes > 0 ? { reportBytes: bytes } : {},
       }
     })
+    const result = writeMissions(callerSessionId, next, warn)
+    return result.written > 0
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 把一次 worker 生命周期结算写回派活台账（旁路，失败静默）。
+ *
+ * 台账的 `state` / `settledAt` / `reportAt` 是跨进程恢复的持久凭据：只在内存里标
+ * `failed` / `timeout` 不足以阻止新进程把同一条未回报记录复活成 `running`。
+ * 只接受状态机允许的迁移（open/running → 任意结算；timeout → 其它结算；failed /
+ * read-error → reported），避免迟到的旧事件覆盖已终态记录。
+ *
+ * @param {object} input - `{ callerSessionId, childId, state, at?, roundId?, warn? }`。
+ * @returns {boolean} 是否真的改写了现有条目。
+ */
+export function settleMissionWorker({ callerSessionId, childId, state, at, roundId, warn } = {}) {
+  try {
+    if (typeof callerSessionId !== 'string' || callerSessionId === '') return false
+    if (typeof childId !== 'string' || childId === '') return false
+    const nextState = typeof state === 'string' ? state.trim().toLowerCase() : ''
+    if (nextState === '' || nextState === STATE_OPEN || nextState === 'running') return false
+    const round = typeof roundId === 'string' && roundId !== '' ? roundId : ''
+    const current = readMissions(callerSessionId, warn)
+    if (current.readable !== true) return false
+    const candidates = current.items.filter((item) => item.childId === childId)
+    if (round === '' && candidates.length > 1) return false
+    const allowed = (previous) => {
+      const prev = previous === '' ? STATE_OPEN : previous
+      if (prev === STATE_OPEN || prev === 'running') return true
+      if (prev === 'timeout') return nextState !== 'timeout'
+      if (prev === 'failed' || prev === 'read-error') return nextState === 'reported'
+      return false
+    }
+    let changed = 0
+    const next = current.items.map((item) => {
+      if (item.childId !== childId) return item
+      if (round !== '') {
+        const itemRound = typeof item.roundId === 'string' ? item.roundId : ''
+        const matchesRound = itemRound === round || (itemRound === '' && candidates.length === 1)
+        if (!matchesRound) return item
+      }
+      if (!allowed(typeof item.state === 'string' ? item.state.trim().toLowerCase() : '')) return item
+      changed += 1
+      return {
+        ...item,
+        state: nextState,
+        settledAt: Number.isFinite(at) && at > 0 ? at : Date.now(),
+      }
+    })
+    if (changed === 0) return false
     const result = writeMissions(callerSessionId, next, warn)
     return result.written > 0
   } catch {
@@ -522,12 +654,14 @@ export function briefSnippet(text) {
  * @param {string} input.brief - 本次 brief 原文（只留前 80 字）。
  * @param {string} [input.note] - 可选备注（2026-12-11：`freshReason` 理由留痕，写进同一条记录，不另建台账）。
  * @param {number} [input.now] - 派发时刻。
+ * @param {number} [input.deadlineAt] - 可选的已存绝对截止时刻（有限正数毫秒）；非法值不写。
+ * @param {boolean} [input.timeoutDisabled] - 可选的超时禁用标记；未显式给出时取 task-list 的时限提示。
  * @param {Function} [input.warn] - warn。
  * @returns {{ replaced: boolean, evicted: number, evictedSlugs: string[], evictedReported: number, evictedOpen: number, persisted?: boolean }}
  *   `persisted: false` = 台账读不到，这次放弃写盘；`evictedSlugs` = 这次因上限被淘汰的 slug
  *   （已回报 / 已关闭的排前；还 open 的也在里面，绝不静默丢弃）。
  */
-export function recordDispatch({ callerSessionId, task, childId, brief, note, roundId, now, warn }) {
+export function recordDispatch({ callerSessionId, task, childId, brief, note, roundId, now, deadlineAt, timeoutDisabled, warn }) {
   const slug = typeof task === 'string' ? task.trim() : ''
   const noEvict = { replaced: false, evicted: 0, evictedSlugs: [], evictedReported: 0, evictedOpen: 0 }
   if (callerSessionId === '' || slug === '') return noEvict
@@ -545,12 +679,22 @@ export function recordDispatch({ callerSessionId, task, childId, brief, note, ro
   }
   const kept = current.items.filter((item) => item.task !== slug)
   const replaced = kept.length !== current.items.length
+  const dispatchedAt = Number.isFinite(now) ? now : Date.now()
+  // 显式参数优先；没给（或给了非法值）就用 task-list 登记 worker 时留下的一次性提示。
+  // 提示取用即删，不会把上一轮的截止时刻粘到下一次派活上。
+  const hinted = takeMissionWorkerDeadline(callerSessionId, typeof childId === 'string' ? childId : '')
+  const explicitDeadlineAt = typeof deadlineAt === 'number' && Number.isFinite(deadlineAt) && deadlineAt > 0 ? deadlineAt : undefined
+  const persistedDeadline = deadlineFieldsOf({
+    deadlineAt: explicitDeadlineAt ?? hinted?.deadlineAt,
+    timeoutDisabled: typeof timeoutDisabled === 'boolean' ? timeoutDisabled : hinted?.timeoutDisabled,
+  })
   kept.push({
     task: slug,
     childId: typeof childId === 'string' ? childId : '',
     brief: briefSnippet(brief),
-    dispatchedAt: Number.isFinite(now) ? now : Date.now(),
+    dispatchedAt,
     state: STATE_OPEN,
+    ...persistedDeadline,
     // Host residency/activation identity (subagent/start.runId), when known.
     // Used only to keep report/ctx metadata inside one real round; callers
     // without a round keep the legacy optional shape.
@@ -605,12 +749,17 @@ export function reactivateMissionRounds({ callerSessionId, childId, roundId, war
   try {
     if (typeof callerSessionId !== 'string' || callerSessionId === '') return false
     if (typeof childId !== 'string' || childId === '') return false
-    if (typeof roundId !== 'string' || roundId === '') return false
+    const round = typeof roundId === 'string' ? roundId : ''
     const current = readMissions(callerSessionId, warn)
     if (current.readable !== true) return false
     let changes = 0
     const next = current.items.map((item) => {
-      if (item.childId !== childId || item.roundId === roundId) return item
+      if (item.childId !== childId) return item
+      const needsRound = round !== '' && item.roundId !== round
+      const needsReopen = item.state !== STATE_OPEN || item.settledAt !== undefined ||
+        item.reportAt !== undefined || item.reportBytes !== undefined ||
+        item.ctxAtStart !== undefined || item.ctxAtStartWindow !== undefined || item.ctxAtStartFrom !== undefined
+      if (!needsRound && !needsReopen) return item
       changes += 1
       // A new round must start with empty report/context metadata: keeping the
       // previous round's reportAt (or ctxAtStart) would present the old report
@@ -621,9 +770,11 @@ export function reactivateMissionRounds({ callerSessionId, childId, roundId, war
         ctxAtStart: _dropCtxAtStart,
         ctxAtStartWindow: _dropCtxWindow,
         ctxAtStartFrom: _dropCtxFrom,
+        settledAt: _dropSettledAt,
+        state: _dropState,
         ...rest
       } = item
-      return { ...rest, roundId }
+      return { ...rest, ...round === '' ? {} : { roundId: round }, state: STATE_OPEN }
     })
     if (changes === 0) return false
     const result = writeMissions(callerSessionId, next, warn)

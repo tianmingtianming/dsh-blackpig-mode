@@ -260,24 +260,16 @@ const DEFAULT_KEEP = [
   'subagent',
   'subagent_fork',
 
-  // ── 跨模式派活（2026-10-31 新增）──
-  // 由 blackpig-roster.mjs 注册，是本模块**唯一**能选模式的派活入口。
-  //
-  // ⚠️ 名字必须与 `blackpig-roster.mjs` 的 `export const TOOL_NAME` 逐字一致。
-  // YAML 里也给 guard 传了同名 `keep` 项，但这里仍要写进默认表 —— 否则
-  // 自检（DEFAULT_KEEP 与 KEEP 比对）覆盖不到它，两处漂了没人发现。
-  //
-  // 插件行顺序不影响工具面：旧版曾有「排后面会被静默剔掉」的机制，已随
-  // pruneAbsentTeamTools() 改为只观察、不改 keep 而作废（见 cordis.patch.yml 更正段）。
-  'blackpig_subagent_preset',
   // 批次 2（改动 11）：纯只读查询工具（模式名册 / worker 名单 / worker 详情 / 会话内搜索）。
-  // 与上面那行同理：本层注册、必须进保留集，否则 guard 的 keep 白名单兜底会把它自己拦掉。
+  // 本层注册、必须进保留集，否则 guard 的 keep 白名单兜底会把它自己拦掉。
   'blackpig_query',
-  // 2026-12-02（清单硬闸）：问题清单的两个工具，由 `blackpig-task-list.mjs` 注册在
+  // 2026-12-02（清单硬闸）；2026-12-26 改名：问题清单 / 首次派活的两个工具，由
+  // `blackpig-task-list.mjs` 注册在
   // preset 的 `plugins` 里（本层 scope），restrict 摘不掉 —— 必须进保留集，
   // 否则模型看得到闸门提示、却调不到提示里点名的工具。
+  // `blackpig_start_task` 是新建任务 / 首次派活的唯一入口。
   // 名单必须与 `blackpig-task-list.mjs` 的 `NEW_TASK_LIST_TOOL` / `PROGRESS_UPDATE_TOOL` 逐字一致。
-  'blackpig_new_task_list',
+  'blackpig_start_task',
   'blackpig_progress_update',
 
   // ── 团队协作（Agent Teams）──
@@ -345,7 +337,7 @@ const DEFAULT_KEEP = [
   // 协议教模型用 recall/remember，工具却不在面上，模型照协议调必撞墙。
   //
   // ⚠️⚠️ 通用化现状：本文件**不写死任何第三方工具名**。`config.keep`（profile 的
-  //      guard 配置行）里现在只留 `blackpig_subagent_preset`；第三方插件（如记忆插件）的工具
+  //      guard 配置行）里现在只留 `blackpig_start_task` 等保留集工具；第三方插件（如记忆插件）的工具
   //      **不再写进 keep**，需要时由该部署的用户自行把精确工具名加进 `keep`。
   //
   //   原因（通用性审计 R1 的 S1/S2）：`dsh-mnemon` **不是 DSH 内置包**（实测：asar
@@ -361,7 +353,7 @@ const DEFAULT_KEEP = [
   //
   //   注意这与「保留集是白名单」不冲突：`config.keep` 本来就是给"某个部署要额外
   //   放行的工具"用的口子（`apply` 里 `for (const entry of config?.keep ?? [])`）。
-  //   本项目的 guard `keep` 段现在只有 `blackpig_subagent_preset` 一行，第三方工具一个都没有。
+  //   本项目的 guard `keep` 段现在只列 `blackpig_start_task` 等保留集工具，第三方工具一个都没有。
   //
   // ⚠️ 工具面不是固定的「几个」：实测真实 standard 子会话的工具面包含整套记忆工具，
   //   远不止 4 个 —— 记忆插件在 host 层无条件注入协议与能力清单，所以工具面会随
@@ -1320,7 +1312,7 @@ function isDelegatedChild(agent) {
  * 它会拿到 `role: 'lead'`。宿主自己在 `spawnAdmitted` 里判 `role !== 'lead'` 时
  * 也会被这个误判坑到（那是宿主的问题），但**我们不能跟着错**。
  *
- * 实测后果（复现过）：一个**黑猪 preset 的子代理**（队友用 `blackpig_subagent_preset`
+ * 实测后果（复现过）：一个**黑猪 preset 的子代理**（队友用 `blackpig_start_task`
  * 派出的）若被误判成 lead，`guard` 的投递层会把它当大脑收窄 —— pwsh / write / subagent
  * 全被摘掉，代理直接干不了活，而且**它不能再派代理**（少了 subagent）。
  * 从 24 个工具掉到 16 个。
@@ -1408,7 +1400,7 @@ function allNamesOf(tools, agent) {
  *   ② 公开的 `tools.get(probeName, agent)` **不抛** —— 它返回 `undefined` 只说明该名字没注册，
  *      只有根缺失 / 已卸载才抛 `ToolRegistryUnavailableError`（`dsh-tools/src/index.ts:369-375`）。
  *
- * @param probeName - 一个已知的 retain 名（如 `blackpig_subagent_preset`）。
+ * @param probeName - 一个已知的 retain 名（如 `blackpig_start_task`）。
  * @returns 读得到 `true` / 两路都失败 `false`。
  */
 function toolRegistryReadable(ctx, agent, probeName) {
@@ -1532,7 +1524,7 @@ function ownerPresetId(ctx, agent, warn) {
 // 要解决的问题：大脑把一个步骤做失败了（工具报错），下一句却换个话题继续派活，
 // 失败证据就此蒸发，用户只看到「已完成」。机制化：
 //   · 记录 —— `tools/post-execute` 里把**协调者会话**的失败工具调用记进一本进程内账本；
-//   · 闸门 —— `tools/pre-execute` 里在派活入口（`blackpig_subagent_preset` / `blackpig_send_to_subagent`）
+//   · 闸门 —— `tools/pre-execute` 里在派活入口（`blackpig_start_task` / `blackpig_send_to_subagent`）
 //     校验这次 brief 是否带上了那段失败：带上了 → 视为已处理，清除并放行；
 //     没带上 → 拒绝（code `failure-not-delegated`），并给出两条可执行修法。
 //
@@ -1551,7 +1543,7 @@ function ownerPresetId(ctx, agent, warn) {
 // 豁免（不记，理由逐条）：
 //   · `ask_user_question` —— 用户没答 / 取消了不是「动作失败」；把它当失败会让
 //     「问用户」变成需要先派活的错误，机制自相矛盾。
-//   · `blackpig_subagent_preset` / `blackpig_send_to_subagent` —— 它们的失败**由它们自己的拒绝文案**处理
+//   · `blackpig_start_task` / `blackpig_send_to_subagent` —— 它们的失败**由它们自己的拒绝文案**处理
 //     （本闸的拒绝、brief 三段校验、派发去重都走那条）。再记一笔会让闸门拦闸门，
 //     形成「派不出去 → 记失败 → 更派不出去」的自我循环。
 //   · 本守卫自己的策略拒绝（`blackpig mode: …` 开头的错误，见 `failureFrom`）——
@@ -1586,10 +1578,10 @@ const FAILED_STEPS_TTL_DEFAULT_MS = 30 * 60 * 1000
 const FAILED_STEPS_TTL_ENV = 'DSH_BLACKPIG_FAILEDSTEP_TTL_MS'
 
 /** 触发闸门的派活入口：跨模式派活（roster 注册）+ 继续对话（subtalk 注册）。 */
-const DELEGATION_TOOLS = new Set(['blackpig_subagent_preset', 'blackpig_send_to_subagent'])
+const DELEGATION_TOOLS = new Set(['blackpig_start_task', 'blackpig_send_to_subagent'])
 
 /** 不记失败的三个工具，理由见本段标题注释。 */
-const FAILED_STEPS_EXEMPT = new Set(['ask_user_question', 'blackpig_subagent_preset', 'blackpig_send_to_subagent'])
+const FAILED_STEPS_EXEMPT = new Set(['ask_user_question', 'blackpig_start_task', 'blackpig_send_to_subagent'])
 
 /**
  * 权限拒绝类错误码（不记账，理由见本段标题注释）。
@@ -1718,7 +1710,7 @@ function failureFrom(result) {
   }
 }
 
-/** 本次调用能当 brief 用的文本（`blackpig_subagent_preset` 的 prompt / `blackpig_send_to_subagent` 的 message）。 */
+/** 本次调用能当 brief 用的文本（`blackpig_start_task` 的 prompt / `blackpig_send_to_subagent` 的 message）。 */
 function delegationBriefText(exec) {
   const args = exec?.arguments
   if (args === null || typeof args !== 'object') return ''
@@ -2855,7 +2847,7 @@ export function apply(ctx, config) {
               'blackpig mode: "run_code" is a PTC transport name; it is **permanently forbidden** in brain mode. ' +
               (teamMode
                 ? 'to run code, write it as a brief for a teammate (subagents have the full tool surface).'
-                : 'to run code, write it as a brief and dispatch it (blackpig_subagent_preset; subagents have the full tool surface).')
+                : 'to run code, write it as a brief and dispatch it (blackpig_start_task; subagents have the full tool surface).')
             )
           }
           // ① 不在保留集 → 拒。

@@ -398,13 +398,13 @@ if ($installedPresent -and $legacyPresent) {
     Report 'OK' '5/7' 'node_modules' '没有 dsh-blackpig-mode / dsh-blackpig-model 目录'
 }
 
-# ── 6/7 extraDeny 是否禁掉了 blackpig_subagent_preset ──
+# ── 6/7 extraDeny 是否禁掉了 blackpig_start_task ──
 $denyHits = @()
 $denyReadError = $null
 if (Test-Path -LiteralPath $patchPath) {
     try {
         $patchLines = @(Get-Content -LiteralPath $patchPath -Encoding UTF8)
-        $denyHits = @(Find-DeniedTool -Lines $patchLines -Tool 'blackpig_subagent_preset')
+        $denyHits = @(Find-DeniedTool -Lines $patchLines -Tool 'blackpig_start_task')
     } catch {
         $denyReadError = $_.Exception.Message
         Report 'WARN' '6/7' 'extraDeny' ('无法读取 cordis.patch.yml，可能被占用: ' + $denyReadError + ' —— 本项无法判断') -Hard
@@ -414,11 +414,11 @@ if (Test-Path -LiteralPath $patchPath) {
 if ($denyReadError) {
     # 已在上面报过 WARN，本项按「无法判断」处理，不再给 OK/FAIL
 } elseif ($denyHits.Count -eq 0) {
-    Report 'OK' '6/7' 'extraDeny' '没有显式 deny blackpig_subagent_preset'
+    Report 'OK' '6/7' 'extraDeny' '没有显式 deny blackpig_start_task'
 } else {
-    Report 'FAIL' '6/7' 'extraDeny' ('显式 deny 了 blackpig_subagent_preset（第 ' + (($denyHits) -join ', ') + ' 行）—— 装了也用不了：大脑无法把活派给别的 preset')
-    Write-Output '            处置: 删掉 extraDeny 列表里的 blackpig_subagent_preset 一行，或整段 extraDeny。'
-    [void]$script:reasons.Add('extraDeny 禁了 blackpig_subagent_preset')
+    Report 'FAIL' '6/7' 'extraDeny' ('显式 deny 了 blackpig_start_task（第 ' + (($denyHits) -join ', ') + ' 行）—— 装了也用不了：大脑无法把活派给别的 preset')
+    Write-Output '            处置: 删掉 extraDeny 列表里的 blackpig_start_task 一行，或整段 extraDeny。'
+    [void]$script:reasons.Add('extraDeny 禁了 blackpig_start_task')
 }
 
 # ── 6/7 附加（批次 2 改动 11）：keep 段必须给只读查询工具黑猪留位。

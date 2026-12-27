@@ -1,21 +1,25 @@
 /**
- * blackpig-budget — 按 worker 统计「软预算」：模型调用次数 / 工具调用次数（token 可见则顺带记录）。
+ * blackpig-budget — 按 worker 统计「token 软预算」。
  *
- * 设计要点（2026-12-25）：
- *   · **软引导，不是硬上限**：本模块绝不停止、截断、中断或降级任何调用；
- *     只在越过粗阈值（默认 80%）时给运行中的 worker 一条**一次**的可撤回 runtime-context 提醒。
+ * 设计要点（按 2026-12-26 已批准契约实现）：
+ *   · **额度只有一个：显式 `token_limit`**。派活时必须由调用方显式传入（正整数），
+ *     本模块不提供任何默认额度；缺失 / 非法在副作用前拒绝（`normalizeBudget`）。
+ *     `model_calls` / `tool_calls` / `step` 只是辅助展示数据，**不作为预算限制**。
+ *   · **四类 token 分别计量**：`inputTokens` / `cacheReadTokens` / `cacheWriteTokens` /
+ *     `outputTokens` 分别累加，并保留一个合计 `tokens` 用于额度判断；缓存 token 必须计入。
+ *     拿不到 usage 的模型调用不会伪造数字，记入 `usageMissing` 标记（展示上明确标注）。
+ *   · **80% 双端提醒**：worker 越过 80% 时在自己 agent scope 上注册一条一次的可撤回
+ *     runtime-context 提醒；根协调者（`callerSessionId`）也收到一条提醒。超过额度后
+ *     只再给协调者一条超限提醒。**绝不自动停止 / 截断 / 中断 / 降级任何调用**。
+ *   · **追加额度**：`blackpig_send_to_subagent` 的 `budget_add` 显式追加 `token_limit`
+ *     （加到现有额度），**不清零已用计数**；写入成功才生效，成功后允许新额度下再次提醒。
  *   · **不建新持久台账**：额度与计数只在进程内（`globalThis[Symbol.for(...)]`），
- *     key 是 childSessionId；重启即遗忘（不把它写进 missions / worklog / 新文件）。
+ *     key 是 childSessionId；重启即遗忘（不写 missions / worklog / 新文件）。
  *   · **计数来源**：profile 层监听 `session/event` —— `assistant/message` 记一次模型调用并
- *     从 `event.data.usage` 累加 input/cacheRead/cacheWrite/output token；
- *     `tool/call` 记一次工具调用。拿不到 usage 就只记调用次数，token 不造假。
- *   · **提醒注入**：阈值首次越过时，在该 worker 自己的 agent scope 上注册一个同名
- *     runtime-context 快照（`name: blackpig-budget`，text 在越过时冻结，不随每次事件变化，
- *     所以不产生 snapshot churn，也不每轮报数）。`agent/pre-step` 只是安装失败后的兜底重试；
- *     任何瀑布监听都 `return next()`。无可用注入通道时只 warn，不假装投递。
- *   · **追加额度**：`blackpig_send_to_subagent` 的 `budget_add` 是**追加**到现有上限，
- *     不清零已用计数；写入成功才生效；追加成功会清掉旧提醒文本（一条新额度提示随消息
- *     正文下发给 worker），并允许新额度下越过阈值时再提醒一次。
+ *     从 `event.data.usage` 累加四类 token；`tool/call` 记一次工具调用；`agent/pre-step`
+ *     记一次 step（仅辅助展示，宿主的 step 语义未核实）。
+ *   · **deadlineMs 不在本模块处理**：本模块不提供也不补 `deadlineMs` 默认值；超时扫描归
+ *     `blackpig-task-list.mjs` 所有。
  *
  * 本模块同时是纯叶子（导出的校验/状态/格式化函数可单测）和一个 profile 层插件（`apply`）。
  * 只依赖 Cordis 的公开事件与 `systemPrompt.context()`；不读写任何磁盘文件，不改宿主。
@@ -24,15 +28,11 @@
 /** Cordis 插件名。 */
 export const name = 'blackpig-budget'
 
-/** 默认起步额度（保守固定值；不按 task_type / 历史统计估算）。 */
-export const DEFAULT_BUDGET_MODEL_CALLS = 8
-export const DEFAULT_BUDGET_TOOL_CALLS = 24
-
 /** 临界阈值（粗阈值 80%）。 */
 export const BUDGET_WARN_RATIO = 0.8
 
-/** 参数上限（每次传入的单个上限上限值；非法值在副作用前拒绝）。 */
-export const BUDGET_LIMIT_MAX = 10000
+/** 显式 `token_limit` 的上限（正整数的合法范围 1..BUDGET_TOKEN_LIMIT_MAX）。 */
+export const BUDGET_TOKEN_LIMIT_MAX = 1000000000
 
 /** 非法预算参数的机器可读拒绝码。 */
 export const BUDGET_INVALID = 'budget-invalid'
@@ -44,8 +44,12 @@ export const BUDGET_WORKERS_MAX = 256
 export const BUDGET_CONTEXT_NAME = 'blackpig-budget'
 export const BUDGET_CONTEXT_ORDER = 1017
 
-/** 进程内状态键（与其它模块一起用 Symbol.for，HMR 重载也不丢状态）。 */
-export const BUDGET_STATE_KEY = Symbol.for('dsh-blackpig-mode:budget:v1')
+/** 根协调者 runtime-context 快照名 / 顺序（与 worker 的 1017 分开）。 */
+export const BUDGET_COORDINATOR_CONTEXT_NAME = 'blackpig-budget-coordinator'
+export const BUDGET_COORDINATOR_CONTEXT_ORDER = 1018
+
+/** 进程内状态键（与其它模块一起用 Symbol.for，HMR 重载也不丢状态）。v2：token_limit 显式额度形状。 */
+export const BUDGET_STATE_KEY = Symbol.for('dsh-blackpig-mode:budget:v2')
 
 /** 取得进程内预算状态（形状不对就重建）。 */
 function budgetState() {
@@ -79,110 +83,108 @@ export function noteBudgetRound(childSessionId, roundId) {
   return true
 }
 
-/**
- * 校验一个预算对象（`budget` / `budget_add`）。
- *
- * @param raw - 原始入参。
- * @param label - `budget` 或 `budget_add`（错误文案里点名）。
- * @param initial - true = 未给的字段落到默认额度；false = 未给的字段不追加。
- * @returns `{ ok: true, modelCalls, toolCalls }` 或 `{ ok: false, code, message }`。
- */
-function parseBudgetObject(raw, label, initial) {
-  const defaults = initial
-    ? { modelCalls: DEFAULT_BUDGET_MODEL_CALLS, toolCalls: DEFAULT_BUDGET_TOOL_CALLS }
-    : { modelCalls: 0, toolCalls: 0 }
-  if (raw === undefined) {
-    return { ok: true, ...defaults, present: false }
+/** 拒绝文案（统一英文；点名 label 与非法细节）。 */
+function rejectTokenLimit(label, detail) {
+  return {
+    ok: false,
+    code: BUDGET_INVALID,
+    message:
+      `${label} must be an object with the single field token_limit: a positive integer from 1 to ${BUDGET_TOKEN_LIMIT_MAX}. ` +
+      `${detail} Nothing was dispatched or sent.`,
   }
+}
+
+/** 校验一个 `{ token_limit }` 对象（只允许这一个字段；必须是正整数）。 */
+function readTokenLimit(raw, label) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return {
-      ok: false,
-      code: BUDGET_INVALID,
-      message:
-        `${label} must be an object with only optional positive integer fields model_calls and tool_calls ` +
-        `(1..${BUDGET_LIMIT_MAX}); received ${JSON.stringify(raw)}. Nothing was dispatched or sent.`,
-    }
+    return rejectTokenLimit(label, `Received ${JSON.stringify(raw)}.`)
   }
   for (const key of Object.keys(raw)) {
-    if (key !== 'model_calls' && key !== 'tool_calls') {
-      return {
-        ok: false,
-        code: BUDGET_INVALID,
-        message:
-          `${label} has an unknown field ${JSON.stringify(key)}; only model_calls and tool_calls are allowed. ` +
-          'Nothing was dispatched or sent.',
-      }
+    if (key !== 'token_limit') {
+      return rejectTokenLimit(label, `Unknown field ${JSON.stringify(key)}; only token_limit is allowed.`)
     }
   }
-  const readLimit = (field, fallback) => {
-    const value = raw[field]
-    if (value === undefined) return { ok: true, value: fallback }
-    if (!Number.isInteger(value) || value < 1 || value > BUDGET_LIMIT_MAX) {
-      return {
-        ok: false,
-        code: BUDGET_INVALID,
-        message:
-          `${label}.${field} must be an integer from 1 to ${BUDGET_LIMIT_MAX}; received ${JSON.stringify(value)}. ` +
-          'Nothing was dispatched or sent.',
-      }
-    }
-    return { ok: true, value }
+  const value = raw.token_limit
+  if (value === undefined) return rejectTokenLimit(label, 'token_limit is missing; it has no default.')
+  if (!Number.isInteger(value) || value < 1 || value > BUDGET_TOKEN_LIMIT_MAX) {
+    return rejectTokenLimit(label, `token_limit received ${JSON.stringify(value)}.`)
   }
-  const model = readLimit('model_calls', defaults.modelCalls)
-  if (model.ok !== true) return model
-  const tool = readLimit('tool_calls', defaults.toolCalls)
-  if (tool.ok !== true) return tool
-  return { ok: true, modelCalls: model.value, toolCalls: tool.value, present: true }
+  return { ok: true, tokenLimit: value, present: true }
 }
 
-/** 校验起步预算参数 `budget`（缺省用固定默认额度）。 */
+/**
+ * 校验起步额度参数 `budget`（**必填，显式 token_limit，无默认**）。
+ *
+ * @param raw - 原始入参。
+ * @returns `{ ok: true, tokenLimit, present: true }` 或 `{ ok: false, code, message }`。
+ */
 export function normalizeBudget(raw) {
-  return parseBudgetObject(raw, 'budget', true)
+  if (raw === undefined) {
+    return rejectTokenLimit('budget', 'budget is required; token_limit is explicit and has no default.')
+  }
+  return readTokenLimit(raw, 'budget')
 }
 
-/** 校验追加预算参数 `budget_add`（缺省 = 不追加；显式给的字段必须是正整数）。 */
+/**
+ * 校验追加额度参数 `budget_add`（可选；缺省 = 不追加；给出时 `{ token_limit }` 必须是正整数）。
+ *
+ * @param raw - 原始入参。
+ * @returns `{ ok: true, tokenAdd, present }` 或 `{ ok: false, code, message }`。
+ */
 export function normalizeBudgetAdd(raw) {
-  return parseBudgetObject(raw, 'budget_add', false)
+  if (raw === undefined) return { ok: true, tokenAdd: 0, present: false }
+  const parsed = readTokenLimit(raw, 'budget_add')
+  if (parsed.ok !== true) return parsed
+  return { ok: true, tokenAdd: parsed.tokenLimit, present: true }
 }
 
-/** 内部：构造一条预算记录（不写状态）。 */
-function makeRecord({ childId, callerSessionId, task, roundId, modelCalls, toolCalls }) {
+/** 内部：构造一条预算记录（不写状态）。tokenLimit 缺省为 0 = 未设置（绝不补默认值）。 */
+function makeRecord({ childId, callerSessionId, task, roundId, tokenLimit }) {
   const now = Date.now()
   return {
     childId,
     callerSessionId: typeof callerSessionId === 'string' ? callerSessionId : '',
     task: typeof task === 'string' ? task : '',
     roundId: typeof roundId === 'string' ? roundId : '',
-    modelLimit: Number.isInteger(modelCalls) && modelCalls > 0 ? modelCalls : DEFAULT_BUDGET_MODEL_CALLS,
-    toolLimit: Number.isInteger(toolCalls) && toolCalls > 0 ? toolCalls : DEFAULT_BUDGET_TOOL_CALLS,
-    modelUsed: 0,
-    toolUsed: 0,
+    tokenLimit: Number.isInteger(tokenLimit) && tokenLimit > 0 ? tokenLimit : 0,
+    tokensInput: 0,
+    tokensCacheRead: 0,
+    tokensCacheWrite: 0,
+    tokensOutput: 0,
     tokens: 0,
     usageCalls: 0,
+    usageMissing: 0,
+    modelUsed: 0,
+    toolUsed: 0,
+    stepUsed: 0,
     warned: false,
     warnPending: false,
     warnText: '',
+    coordWarned: false,
+    coordWarnText: '',
+    coordOverWarned: false,
+    coordOverText: '',
     createdAt: now,
     updatedAt: now,
   }
 }
 
 /** 供派活前预览用：未绑定 childId 的初始预算记录（用于追加英文 brief 提示）。 */
-export function initialBudgetRecord({ modelCalls, toolCalls } = {}) {
-  return makeRecord({ childId: '', modelCalls, toolCalls })
+export function initialBudgetRecord({ tokenLimit } = {}) {
+  return makeRecord({ childId: '', tokenLimit })
 }
 
 /**
  * 派活成功时建立（或重置）一个 worker 的预算记录。重置旧记录是「本次派活起步额度」的语义；
- * 返工/续派请用 `addWorkerBudget()`，它不会清零已用计数。
+ * 续派额度请用 `addWorkerBudget()`，它不会清零已用计数。
  *
- * @returns 预算记录。
+ * @returns 预算记录（childId 为空时 undefined）。
  */
-export function beginWorkerBudget({ childId, callerSessionId, task, roundId, modelCalls, toolCalls } = {}) {
+export function beginWorkerBudget({ childId, callerSessionId, task, roundId, tokenLimit } = {}) {
   const id = typeof childId === 'string' ? childId : ''
   if (id === '') return undefined
   const bag = budgetState()
-  const record = makeRecord({ childId: id, callerSessionId, task, roundId, modelCalls, toolCalls })
+  const record = makeRecord({ childId: id, callerSessionId, task, roundId, tokenLimit })
   // 先删再加，保证 Map 的插入顺序就是最近使用顺序；超上限时淘汰最旧的。
   bag.workers.delete(id)
   bag.workers.set(id, record)
@@ -195,39 +197,60 @@ export function beginWorkerBudget({ childId, callerSessionId, task, roundId, mod
 }
 
 /**
- * 追加预算（不重置已用计数）。成功返回更新后的记录；worker 没有预算记录时返回 undefined
- * （调用方决定是拒绝/降级还是重新建一条；正常派活链路一定有记录）。
+ * 显式追加 token 额度（不重置已用计数）。成功返回更新后的记录；worker 没有预算记录时
+ * 返回 undefined（调用方决定是拒绝/降级还是重新建一条；正常派活链路一定有记录）。
+ *
+ * @param input - `{ childId, tokenAdd }`；`tokenAdd` 为正整数时加到现有 `tokenLimit`。
  */
-export function addWorkerBudget({ childId, modelAdd = 0, toolAdd = 0 } = {}) {
+export function addWorkerBudget({ childId, tokenAdd = 0 } = {}) {
   const record = budgetOf(childId)
   if (record === undefined) return undefined
-  const addM = Number.isInteger(modelAdd) && modelAdd > 0 ? modelAdd : 0
-  const addT = Number.isInteger(toolAdd) && toolAdd > 0 ? toolAdd : 0
-  if (addM === 0 && addT === 0) return record
-  record.modelLimit += addM
-  record.toolLimit += addT
+  const add = Number.isInteger(tokenAdd) && tokenAdd > 0 ? tokenAdd : 0
+  if (add === 0) return record
+  record.tokenLimit += add
   // 新额度是一段新的软预算：旧提醒文本撤下（追加后的新余额随 brief 正文下发），
   // 允许新额度下再次越过阈值时给一次新提醒。已用计数绝不清零。
   record.warned = false
   record.warnPending = false
   record.warnText = ''
+  record.coordWarned = false
+  record.coordWarnText = ''
+  record.coordOverWarned = false
+  record.coordOverText = ''
   record.updatedAt = Date.now()
   return record
 }
 
-/** 从 usage 对象取可累加的 token（只认有限非负数；一个都没有返回 undefined）。 */
-export function tokenSumOfUsage(usage) {
+/**
+ * 从 usage 对象取四类 token（只认有限非负数；一个可识别字段都没有返回 undefined）。
+ * 缓存 token（cacheReadTokens / cacheWriteTokens）与 input / output 一并计入合计。
+ *
+ * @returns `{ input, cacheRead, cacheWrite, output, total }` 或 undefined。
+ */
+export function tokenPartsOfUsage(usage) {
   if (usage === null || typeof usage !== 'object' || Array.isArray(usage)) return undefined
-  let total = 0
+  const parts = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 }
   let any = false
-  for (const key of ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens']) {
+  for (const [key, field] of [
+    ['inputTokens', 'input'],
+    ['cacheReadTokens', 'cacheRead'],
+    ['cacheWriteTokens', 'cacheWrite'],
+    ['outputTokens', 'output'],
+  ]) {
     const value = usage[key]
     if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-      total += value
+      parts[field] = value
+      parts.total += value
       any = true
     }
   }
-  return any ? total : undefined
+  return any ? parts : undefined
+}
+
+/** 从 usage 对象取可累加的 token 合计（一个都没有返回 undefined）。 */
+export function tokenSumOfUsage(usage) {
+  const parts = tokenPartsOfUsage(usage)
+  return parts === undefined ? undefined : parts.total
 }
 
 /** 记一次模型调用（来自 worker 会话的 `assistant/message` 事件）。 */
@@ -235,16 +258,23 @@ export function noteBudgetModelCall(childSessionId, usage) {
   const record = budgetOf(childSessionId)
   if (record === undefined) return undefined
   record.modelUsed += 1
-  const tokens = tokenSumOfUsage(usage)
-  if (tokens !== undefined) {
-    record.tokens += tokens
+  const parts = tokenPartsOfUsage(usage)
+  if (parts === undefined) {
+    // usage 缺失：保留标记，不伪造 token 数字。
+    record.usageMissing += 1
+  } else {
+    record.tokensInput += parts.input
+    record.tokensCacheRead += parts.cacheRead
+    record.tokensCacheWrite += parts.cacheWrite
+    record.tokensOutput += parts.output
+    record.tokens += parts.total
     record.usageCalls += 1
   }
   record.updatedAt = Date.now()
   return record
 }
 
-/** 记一次工具调用（来自 worker 会话的 `tool/call` 事件）。 */
+/** 记一次工具调用（来自 worker 会话的 `tool/call` 事件）。仅辅助展示，不是预算限制。 */
 export function noteBudgetToolCall(childSessionId) {
   const record = budgetOf(childSessionId)
   if (record === undefined) return undefined
@@ -253,12 +283,34 @@ export function noteBudgetToolCall(childSessionId) {
   return record
 }
 
-/** 是否已经到达/越过粗阈值（BUDGET_WARN_RATIO，默认 80%；模型调用或工具调用任一命中即可）。 */
+/**
+ * 记一次 step（来自 `agent/pre-step`）。仅辅助展示，不是预算限制。
+ * 宿主 step 计数单位尚未核实（设计记录 §6.1），所以这里只数观察到的 pre-step 次数。
+ */
+export function noteBudgetStep(childSessionId) {
+  const record = budgetOf(childSessionId)
+  if (record === undefined) return undefined
+  record.stepUsed += 1
+  record.updatedAt = Date.now()
+  return record
+}
+
+/** 是否已经到达/越过 80% 阈值（只按 token 额度判断；辅助计数不参与）。 */
 export function budgetThresholdReached(record) {
   if (record === undefined || record === null) return false
-  if (record.modelLimit <= 0 || record.toolLimit <= 0) return false
-  return record.modelUsed >= record.modelLimit * BUDGET_WARN_RATIO
-    || record.toolUsed >= record.toolLimit * BUDGET_WARN_RATIO
+  const limit = record.tokenLimit
+  if (!Number.isInteger(limit) || limit <= 0) return false
+  const used = Number.isFinite(record.tokens) ? record.tokens : 0
+  return used >= limit * BUDGET_WARN_RATIO
+}
+
+/** 是否达到/超过 token_limit（软判断；绝不触发自动停止）。 */
+export function budgetOverLimit(record) {
+  if (record === undefined || record === null) return false
+  const limit = record.tokenLimit
+  if (!Number.isInteger(limit) || limit <= 0) return false
+  const used = Number.isFinite(record.tokens) ? record.tokens : 0
+  return used >= limit
 }
 
 /**
@@ -267,22 +319,46 @@ export function budgetThresholdReached(record) {
  */
 export function budgetStatusOf(record) {
   if (record === undefined || record === null) return 'under-limit'
-  if (record.modelUsed >= record.modelLimit || record.toolUsed >= record.toolLimit) return 'over-limit'
+  if (budgetOverLimit(record)) return 'over-limit'
   return budgetThresholdReached(record) ? 'near-limit' : 'under-limit'
 }
 
+function auxCount(record, key) {
+  const value = record?.[key]
+  return Number.isFinite(value) ? value : 0
+}
+
+/** token 用量短语（四类分开 + 合计 + 额度 + usage 缺失标记）。 */
 function tokenDisplayOf(record) {
-  if (!Number.isFinite(record.usageCalls) || record.usageCalls <= 0) return ''
-  const from = record.modelUsed > 0 ? `${record.usageCalls}/${record.modelUsed}` : String(record.usageCalls)
-  return `, tokens ${record.tokens} (usage from ${from} model calls)`
+  const used = Number.isFinite(record.tokens) ? record.tokens : 0
+  const limit = Number.isInteger(record.tokenLimit) && record.tokenLimit > 0 ? String(record.tokenLimit) : '(unset)'
+  const modelCalls = auxCount(record, 'modelUsed')
+  const missing = auxCount(record, 'usageMissing')
+  const withUsage = auxCount(record, 'usageCalls')
+  let usage
+  if (missing > 0) usage = `; usage missing for ${missing}/${modelCalls} model calls`
+  else if (withUsage > 0) usage = `; usage from ${withUsage}/${modelCalls} model calls`
+  else usage = '; usage not reported yet'
+  return (
+    `tokens used ${used}/${limit} (input ${auxCount(record, 'tokensInput')}, ` +
+    `cacheRead ${auxCount(record, 'tokensCacheRead')}, cacheWrite ${auxCount(record, 'tokensCacheWrite')}, ` +
+    `output ${auxCount(record, 'tokensOutput')})${usage}`
+  )
+}
+
+function auxCountsText(record) {
+  return (
+    `model calls ${auxCount(record, 'modelUsed')}, tool calls ${auxCount(record, 'toolUsed')}, ` +
+    `steps observed ${auxCount(record, 'stepUsed')} (coarse agent/pre-step count; auxiliary only, not budget limits)`
+  )
 }
 
 /** 回执 / `blackpig_query({detail})` / 任务清单静态行用的一行展示。 */
 export function budgetDisplayLine(record) {
   if (record === undefined || record === null) return ''
   return (
-    `budget: used ${record.modelUsed}/${record.modelLimit} model calls, ` +
-    `${record.toolUsed}/${record.toolLimit} tool calls${tokenDisplayOf(record)}, ` +
+    `budget: ${tokenDisplayOf(record)}; ` +
+    `${auxCountsText(record)}, ` +
     `status=${budgetStatusOf(record)} - soft guidance, not a hard cap`
   )
 }
@@ -293,23 +369,48 @@ export function budgetDisplayLineFor(childSessionId) {
 }
 
 /**
- * 追加到 brief / message 末尾的英文短规划提示（沿用 withReportMode 的风格：原文不改，只在末尾
- * 以空行接一段；`addedModel` / `addedTool` > 0 时注明本次追加的新余额）。
+ * 完整结构化预算快照（任务清单结构化输出与 UI 桥接用）。
+ * 没有进程内记录返回 undefined：不伪造数字、不写 unknown。
+ */
+export function budgetSummaryOf(childSessionId) {
+  const record = budgetOf(childSessionId)
+  if (record === undefined) return undefined
+  const limit = Number.isInteger(record.tokenLimit) && record.tokenLimit > 0 ? record.tokenLimit : 0
+  const used = Number.isFinite(record.tokens) ? record.tokens : 0
+  return {
+    text: budgetDisplayLine(record),
+    tokensUsed: used,
+    tokenLimit: limit,
+    tokensRemaining: Math.max(0, limit - used),
+    status: budgetStatusOf(record),
+    tokensInput: auxCount(record, 'tokensInput'),
+    tokensCacheRead: auxCount(record, 'tokensCacheRead'),
+    tokensCacheWrite: auxCount(record, 'tokensCacheWrite'),
+    tokensOutput: auxCount(record, 'tokensOutput'),
+    modelCalls: auxCount(record, 'modelUsed'),
+    toolCalls: auxCount(record, 'toolUsed'),
+    stepsObserved: auxCount(record, 'stepUsed'),
+    usageCalls: auxCount(record, 'usageCalls'),
+    usageMissing: auxCount(record, 'usageMissing'),
+  }
+}
+
+/**
+ * 追加到 brief / message 末尾的英文短规划提示（原文不改，只在末尾以空行接一段；
+ * `options.addedTokens > 0` 时注明本次追加的新余额）。
  */
 export function budgetHintText(record, options = {}) {
   if (record === undefined || record === null) return ''
-  const remM = Math.max(0, record.modelLimit - record.modelUsed)
-  const remT = Math.max(0, record.toolLimit - record.toolUsed)
-  const addM = Number.isInteger(options.addedModel) && options.addedModel > 0 ? options.addedModel : 0
-  const addT = Number.isInteger(options.addedTool) && options.addedTool > 0 ? options.addedTool : 0
-  const added = addM > 0 || addT > 0
-    ? ` Additional budget just granted: +${addM} model calls and +${addT} tool calls.`
-    : ''
+  const used = Number.isFinite(record.tokens) ? record.tokens : 0
+  const limit = Number.isInteger(record.tokenLimit) && record.tokenLimit > 0 ? record.tokenLimit : 0
+  const rem = Math.max(0, limit - used)
+  const add = Number.isInteger(options.addedTokens) && options.addedTokens > 0 ? options.addedTokens : 0
+  const added = add > 0 ? ` Additional token limit just granted: +${add} tokens.` : ''
   return (
-    `[BUDGET] Soft budget: used ${record.modelUsed}/${record.modelLimit} model calls (${remM} left) and ` +
-    `${record.toolUsed}/${record.toolLimit} tool calls (${remT} left). ` +
-    'This is soft guidance, not a hard cap. Near or over the soft target, wrap up: finish with what you have, ' +
-    'hand over concrete results and state any remaining gap; if you need more, ask for an additional budget ' +
+    `[BUDGET] Soft budget: ${tokenDisplayOf(record)} (${rem} tokens left). ` +
+    `${auxCountsText(record)}. ` +
+    'This is soft guidance, not a hard cap. Near or over the token limit, wrap up: finish with what you have, ' +
+    'hand over concrete results and state any remaining gap; if you need more, ask for an additional token limit ' +
     `in your report - you cannot raise it yourself.${added}`
   )
 }
@@ -321,17 +422,47 @@ export function appendBudgetHint(text, record, options = {}) {
   return hint === '' ? base : base === '' ? hint : `${base}\n\n${hint}`
 }
 
-/** 临界提醒正文（冻结在越过阈值那一刻；包含已用 / 剩余 / 收尾要求）。 */
+/** worker 端临界提醒正文（冻结在越过 80% 那一刻；包含四类用量 / 剩余 / 收尾要求）。 */
 export function budgetReminderText(record) {
   if (record === undefined || record === null) return ''
-  const remM = Math.max(0, record.modelLimit - record.modelUsed)
-  const remT = Math.max(0, record.toolLimit - record.toolUsed)
+  const used = Number.isFinite(record.tokens) ? record.tokens : 0
+  const limit = Number.isInteger(record.tokenLimit) && record.tokenLimit > 0 ? record.tokenLimit : 0
+  const rem = Math.max(0, limit - used)
   return (
-    `[BUDGET] Soft budget warning: used ${record.modelUsed}/${record.modelLimit} model calls (${remM} left) and ` +
-    `${record.toolUsed}/${record.toolLimit} tool calls (${remT} left)${tokenDisplayOf(record)}. ` +
+    `[BUDGET] Soft budget warning: ${Math.round(BUDGET_WARN_RATIO * 100)}% of the token limit reached: ` +
+    `${tokenDisplayOf(record)} (${rem} tokens left). ${auxCountsText(record)}. ` +
     'This is soft guidance, not a hard cap. Wrap up now: finish with what you already have, hand over concrete ' +
-    'results and state any remaining gap; if you need more, ask for an additional budget in your report - ' +
+    'results and state any remaining gap; if you need more, ask for an additional token limit in your report - ' +
     'you cannot raise it yourself.'
+  )
+}
+
+/** 根协调者 80% 提醒正文（冻结在 worker 首次越线那一刻；明确 worker 不会被自动停止）。 */
+export function coordinatorReminderText(record) {
+  if (record === undefined || record === null) return ''
+  const used = Number.isFinite(record.tokens) ? record.tokens : 0
+  const limit = Number.isInteger(record.tokenLimit) && record.tokenLimit > 0 ? record.tokenLimit : 0
+  const rem = Math.max(0, limit - used)
+  const id8 = String(record.childId ?? '').slice(0, 8)
+  return (
+    `[BUDGET] Worker ${id8} reached ${Math.round(BUDGET_WARN_RATIO * 100)}% of its token limit: ` +
+    `${tokenDisplayOf(record)} (${rem} tokens left). ${auxCountsText(record)}. ` +
+    'This is a reminder only: the worker is NOT stopped, truncated or interrupted automatically. ' +
+    'Consider whether to wrap it up or grant more with `blackpig_send_to_subagent`\'s `budget_add`.'
+  )
+}
+
+/** 根协调者超限提醒正文（只提醒；明确 worker 不会被自动停止）。 */
+export function coordinatorOverLimitText(record) {
+  if (record === undefined || record === null) return ''
+  const used = Number.isFinite(record.tokens) ? record.tokens : 0
+  const limit = Number.isInteger(record.tokenLimit) && record.tokenLimit > 0 ? record.tokenLimit : 0
+  const over = Math.max(0, used - limit)
+  const id8 = String(record.childId ?? '').slice(0, 8)
+  return (
+    `[BUDGET] Worker ${id8} went over its token limit: ${tokenDisplayOf(record)} (over by ${over} tokens). ` +
+    `${auxCountsText(record)}. This is a reminder only: the worker is NOT stopped, truncated, interrupted or ` +
+    "degraded automatically. Decide whether to stop it, wrap it up, or grant more with `blackpig_send_to_subagent`'s `budget_add`."
   )
 }
 
@@ -341,6 +472,22 @@ export function budgetReminderOf(childSessionId) {
   return record !== undefined && record.warned === true && typeof record.warnText === 'string'
     ? record.warnText
     : ''
+}
+
+/** 当前要注入给根协调者的提醒文本（聚合该协调者名下所有已触发提醒的 worker）。 */
+export function coordinatorReminderOf(rootSessionId) {
+  if (typeof rootSessionId !== 'string' || rootSessionId === '') return ''
+  const parts = []
+  try {
+    for (const record of budgetState().workers.values()) {
+      if (record?.callerSessionId !== rootSessionId) continue
+      if (typeof record.coordWarnText === 'string' && record.coordWarnText !== '') parts.push(record.coordWarnText)
+      if (typeof record.coordOverText === 'string' && record.coordOverText !== '') parts.push(record.coordOverText)
+    }
+  } catch {
+    return ''
+  }
+  return parts.join('\n\n')
 }
 
 /** 校验/处理一个入站事件；返回是否真的更新了某个预算记录（导出以便离线单测）。 */
@@ -381,9 +528,10 @@ function sessionIdOfAgent(agent) {
  * profile 层插件入口。
  *
  * 只订阅事件、不改变任何工具/会话语义：
- *   · `session/event`：给已有预算记录的 worker 统计 `assistant/message` / `tool/call`；
+ *   · `session/event`：给已有预算记录的 worker 统计 `assistant/message` / `tool/call`，
+ *     并在 80% / 超限时给 worker 与根协调者装提醒快照；
  *   · `subagent/start`：记下本轮 runId（展示/排查用）；
- *   · `agent/pre-step` / `agent/created`：阈值已到但上次没能注入快照时的兜底安装（必须 `return next()`）；
+ *   · `agent/pre-step` / `agent/created`：兜底安装提醒快照，并记 step（辅助展示）；必须 `return next()`；
  *   · `agent/disposed`：释放本模块在 agent scope 上注册的快照回调。
  */
 export function apply(ctx, config) {
@@ -414,29 +562,34 @@ export function apply(ctx, config) {
   }
 
   /**
-   * 在 worker 自己的 scope 上注册一个可撤回快照；text 每次读 `budgetReminderOf(childId)`。
-   * 冻结的 warnText 不会随事件变化，故不会每轮刷新 snapshot。
+   * 在 agent 自己的 scope 上注册一个可撤回快照；同一 agent 可有多个 key（worker + coordinator）。
+   * 快照 text 每次读传入的回调；worker 文本冻结在越线那一刻，故不会每轮刷新 snapshot。
    */
-  const installSnapshot = (agent, childId) => {
+  const installSnapshot = (agent, key, contextName, contextOrder, readText) => {
     try {
       if (agent === null || typeof agent !== 'object') return false
-      if (snapshots.get(agent)?.childId === childId) return true
+      let entries = snapshots.get(agent)
+      if (!(entries instanceof Map)) {
+        entries = new Map()
+        snapshots.set(agent, entries)
+      }
+      if (entries.has(key)) return true
       const scope = agent.ctx
       if (scope === undefined || scope === null || typeof scope.inject !== 'function') return false
       const fiber = scope.inject(['systemPrompt'], (agentScope) => {
         agentScope.systemPrompt.context({
-          name: BUDGET_CONTEXT_NAME,
-          order: BUDGET_CONTEXT_ORDER,
+          name: contextName,
+          order: contextOrder,
           interpolate: false,
-          text: () => budgetReminderOf(childId),
+          text: readText,
         })
       })
-      snapshots.set(agent, { childId, fiber })
+      entries.set(key, fiber)
       return true
     } catch (error) {
-      if (!warnInstallFailed.has(childId)) {
-        warnInstallFailed.add(childId)
-        warn(`installing the budget reminder snapshot for ${String(childId).slice(0, 8)} failed: ` +
+      if (!warnInstallFailed.has(key)) {
+        warnInstallFailed.add(key)
+        warn(`installing the ${key} snapshot failed: ` +
           (error instanceof Error ? error.message : String(error)))
       }
       return false
@@ -444,13 +597,38 @@ export function apply(ctx, config) {
   }
 
   const releaseSnapshot = (agent) => {
-    const entry = snapshots.get(agent)
-    if (entry === undefined) return
+    const entries = snapshots.get(agent)
+    if (!(entries instanceof Map)) return
     snapshots.delete(agent)
-    try { entry.fiber?.dispose?.() } catch { /* ignore */ }
+    for (const fiber of entries.values()) {
+      try { fiber?.dispose?.() } catch { /* ignore */ }
+    }
   }
 
-  /** 到达阈值且尚未提醒过 → 安装一次快照并冻结文本。 */
+  const installWorkerSnapshot = (agent, childId) =>
+    installSnapshot(agent, `worker:${childId}`, BUDGET_CONTEXT_NAME, BUDGET_CONTEXT_ORDER,
+      () => budgetReminderOf(childId))
+
+  const recordsOfCoordinator = (rootId) => {
+    const list = []
+    if (typeof rootId !== 'string' || rootId === '') return list
+    try {
+      for (const record of budgetState().workers.values()) {
+        if (record?.callerSessionId === rootId) list.push(record)
+      }
+    } catch { /* ignore */ }
+    return list
+  }
+
+  const installCoordinatorSnapshot = (rootId, knownAgent) => {
+    if (typeof rootId !== 'string' || rootId === '') return false
+    const agent = knownAgent ?? liveAgentOf(rootId)
+    if (agent === undefined || agent === null) return false
+    return installSnapshot(agent, `coordinator:${rootId}`, BUDGET_COORDINATOR_CONTEXT_NAME,
+      BUDGET_COORDINATOR_CONTEXT_ORDER, () => coordinatorReminderOf(rootId))
+  }
+
+  /** worker 到达阈值且尚未提醒过 → 安装一次快照并冻结文本。 */
   const tryInstallWarning = (agent, childId) => {
     const record = budgetOf(childId)
     if (record === undefined || record.warned === true) return false
@@ -460,12 +638,37 @@ export function apply(ctx, config) {
       record.updatedAt = Date.now()
     }
     if (agent === undefined || agent === null) return false
-    if (installSnapshot(agent, childId) !== true) return false
+    if (installWorkerSnapshot(agent, childId) !== true) return false
     record.warnText = budgetReminderText(record)
     record.warned = true
     record.warnPending = false
     record.updatedAt = Date.now()
     return true
+  }
+
+  /**
+   * 根协调者提醒：80% 冻结一条提醒；达到/超过额度再冻结一条超限提醒。
+   * 文本冻结后即使根 agent 暂时拿不到也不会丢，等它下一次 pre-step / created 时装上。
+   */
+  const tryWarnCoordinator = (record) => {
+    const rootId = typeof record?.callerSessionId === 'string' ? record.callerSessionId : ''
+    if (rootId === '') return false
+    let changed = false
+    if (record.coordWarned !== true && budgetThresholdReached(record)) {
+      record.coordWarnText = coordinatorReminderText(record)
+      record.coordWarned = true
+      changed = true
+    }
+    if (record.coordOverWarned !== true && budgetOverLimit(record)) {
+      record.coordOverText = coordinatorOverLimitText(record)
+      record.coordOverWarned = true
+      changed = true
+    }
+    if (changed) {
+      record.updatedAt = Date.now()
+      installCoordinatorSnapshot(rootId)
+    }
+    return changed
   }
 
   try {
@@ -480,8 +683,9 @@ export function apply(ctx, config) {
         const agent = liveAgentOf(childId)
         // 先在 worker scope 上把（文本为空的）快照位装好：越过阈值时只需翻转文本，
         // 不用赌「当时能不能拿到 agent」；文本仍只在越过那一刻冻结，不会每轮变化。
-        if (agent !== undefined && agent !== null) installSnapshot(agent, childId)
+        if (agent !== undefined && agent !== null) installWorkerSnapshot(agent, childId)
         tryInstallWarning(agent, childId)
+        tryWarnCoordinator(record)
       } catch (error) {
         warn(`handling session/event failed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -500,7 +704,19 @@ export function apply(ctx, config) {
     })
   } catch { /* 轮次只用于展示，订阅失败不影响计数 */ }
 
-  // 兜底：阈值已到但事件当时没拿到 agent（或注入失败）时，下一步前再试一次。
+  /** 兜底：事件当时没拿到 agent（或根协调者还没出现）时，下一步前再试一次。 */
+  const retryForAgent = (agent) => {
+    const sessionId = sessionIdOfAgent(agent)
+    if (sessionId === '') return
+    const record = budgetOf(sessionId)
+    if (record !== undefined) {
+      installWorkerSnapshot(agent, sessionId)
+      if (record.warned !== true && budgetThresholdReached(record)) tryInstallWarning(agent, sessionId)
+      tryWarnCoordinator(record)
+    }
+    if (recordsOfCoordinator(sessionId).length > 0) installCoordinatorSnapshot(sessionId, agent)
+  }
+
   try {
     ctx.on('agent/pre-step', async (payload, next) => {
       try {
@@ -508,10 +724,8 @@ export function apply(ctx, config) {
         const childId = sessionIdOfAgent(agent)
         if (childId !== '') {
           const record = budgetOf(childId)
-          if (record !== undefined) {
-            installSnapshot(agent, childId)
-            if (record.warned !== true && budgetThresholdReached(record)) tryInstallWarning(agent, childId)
-          }
+          if (record !== undefined) noteBudgetStep(childId)
+          retryForAgent(agent)
         }
       } catch { /* ignore */ }
       return typeof next === 'function' ? await next() : undefined
@@ -522,13 +736,7 @@ export function apply(ctx, config) {
     ctx.on('agent/created', (payload) => {
       try {
         const agent = payload?.agent
-        const childId = sessionIdOfAgent(agent)
-        if (childId === '') return
-        const record = budgetOf(childId)
-        if (record !== undefined) {
-          installSnapshot(agent, childId)
-          if (record.warned !== true && budgetThresholdReached(record)) tryInstallWarning(agent, childId)
-        }
+        if (sessionIdOfAgent(agent) !== '') retryForAgent(agent)
       } catch { /* ignore */ }
     })
   } catch { /* ignore */ }

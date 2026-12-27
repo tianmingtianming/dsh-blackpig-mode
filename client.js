@@ -63,6 +63,19 @@ window.__ModuleLoader__.load({
       `.${SLUG}-status, .${SLUG}-empty{margin:0;padding:8px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}`,
       `.${SLUG}-status.error{color:var(--dsw-alias-state-error-primary)}`,
       `.${SLUG}-help{margin:0;padding:3px 8px 6px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}`,
+      `.${SLUG}-poolRow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;padding:4px 7px;border-radius:var(--dsw-radius-md)}`,
+      `.${SLUG}-poolRow:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
+      `.${SLUG}-poolMain{display:flex;flex:1 1 130px;align-items:center;gap:6px;min-width:0}`,
+      `.${SLUG}-poolCheck{flex:0 0 auto;margin:0}`,
+      `.${SLUG}-poolEffort{flex:0 0 auto;max-width:92px;height:22px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
+      `.${SLUG}-poolNote{box-sizing:border-box;flex:1 1 100%;min-width:0;height:24px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
+      `.${SLUG}-poolFoot{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:0 0 auto;padding:6px 7px 3px;border-top:1px solid var(--dsw-alias-border-l2,#2a3442);font-size:11px}`,
+      `.${SLUG}-poolCount{flex:1 1 auto;min-width:0;color:var(--dsw-alias-label-tertiary)}`,
+      `.${SLUG}-poolBtn{flex:0 0 auto;height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px;cursor:pointer}`,
+      `.${SLUG}-poolBtn:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}`,
+      `.${SLUG}-poolSave{border-color:var(--dsw-alias-state-business-primary,#6ea8fe);color:var(--dsw-alias-label-primary)}`,
+      `.${SLUG}-poolRef{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);font-size:10px}`,
+      `.${SLUG}-poolState{flex:0 0 auto;padding:0 4px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:999px;color:var(--dsw-alias-label-tertiary);font-size:10px;line-height:14px;white-space:nowrap}`,
       `.${PANEL_SLUG}{position:relative;display:flex;align-items:center;flex:0 1 auto;min-width:0;max-width:100%;font:inherit}`,
       `.${PANEL_SLUG}-chip{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;white-space:nowrap;min-width:0}`,
       // 2026-12-19 D8 compact footprint: at narrow widths show only the status dot. Natural box = 7px dot + 12px padding + 2px border = 21px (was 42px with glyph), leaving neighbour flex items their original gaps. Full summary stays in aria-label/title and the popover is unchanged.
@@ -111,6 +124,8 @@ window.__ModuleLoader__.load({
       `.${PANEL_SLUG}-workerOpen:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}`,
       `.${PANEL_SLUG}-workerOpen:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}`,
       `.${PANEL_SLUG}-workerOpen:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}`,
+      `.${PANEL_SLUG}-workerBudget{flex:1 1 100%;min-width:0;font-size:10px;line-height:15px;color:var(--dsw-alias-label-tertiary);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-workerBudget span{display:block;min-width:0}`,
       `.${PANEL_SLUG}-kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px;padding:2px 0;min-width:0}`,
       `.${PANEL_SLUG}-k{color:var(--dsw-alias-label-tertiary);font-weight:600;white-space:nowrap}`,
       `.${PANEL_SLUG}-kv > :last-child{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
@@ -124,6 +139,39 @@ window.__ModuleLoader__.load({
     h('circle', { cx: 6, cy: 17, r: 1 }), h('circle', { cx: 14, cy: 17, r: 1 }));
 
     const pathOf = (provider, model) => JSON.stringify([provider, model]);
+    // Stable, readable provider/model identity used by the DOM and by the
+    // unavailable-model fallback. Internal object keys stay pathOf().
+    const modelRefOf = (provider, model) => `${provider}/${model}`;
+
+    // Catalog metadata is optional for a saved pool entry. Always keep the
+    // entry's own saved effort selectable even when the host catalog does not
+    // list that provider/model (or is still loading).
+    function effortOptionsOf(choice, ...entries) {
+      const options = [];
+      const seen = new Set();
+      const push = (id, name) => {
+        if (typeof id !== 'string' || id === '' || seen.has(id)) return;
+        seen.add(id);
+        options.push({ id, name: typeof name === 'string' && name !== '' ? name : id });
+      };
+      for (const level of Array.isArray(choice?.reasoning?.efforts) ? choice.reasoning.efforts : []) {
+        if (level !== null && typeof level === 'object') push(level.id, level.name);
+      }
+      for (const entry of entries) {
+        if (entry !== null && entry !== undefined && typeof entry.reasoningEffort === 'string') push(entry.reasoningEffort, entry.reasoningEffort);
+      }
+      return options;
+    }
+
+    function poolEntryOfClient(value) {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+      if (typeof value.provider !== 'string' || value.provider === '') return null;
+      if (typeof value.model !== 'string' || value.model === '') return null;
+      const entry = { provider: value.provider, model: value.model };
+      if (typeof value.reasoningEffort === 'string' && value.reasoningEffort !== '') entry.reasoningEffort = value.reasoningEffort;
+      if (typeof value.note === 'string' && value.note.trim() !== '') entry.note = value.note.trim().slice(0, 80);
+      return entry;
+    }
 
     function selectionOf(value) {
       if (value === null || typeof value !== 'object') return null;
@@ -395,6 +443,34 @@ window.__ModuleLoader__.load({
       };
       // timeout is a "not back yet" marker, never a failure or a liveness claim.
       const panelWorkerVisual = state => state === 'running' ? 'running' : (state === 'reported' ? 'reported' : (state === 'timeout' ? 'timeout' : 'bad'));
+      const panelBudgetOf = worker => {
+        const value = worker?.budget;
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+        const num = field => typeof value[field] === 'number' && Number.isFinite(value[field]) && value[field] >= 0 ? value[field] : 0;
+        return {
+          text: typeof value.text === 'string' ? value.text : '',
+          tokensUsed: num('tokensUsed'),
+          tokenLimit: num('tokenLimit'),
+          status: typeof value.status === 'string' ? value.status : '',
+          tokensInput: num('tokensInput'),
+          tokensCacheRead: num('tokensCacheRead'),
+          tokensCacheWrite: num('tokensCacheWrite'),
+          tokensOutput: num('tokensOutput'),
+          modelCalls: num('modelCalls'),
+          toolCalls: num('toolCalls'),
+          stepsObserved: num('stepsObserved'),
+          usageCalls: num('usageCalls'),
+          usageMissing: num('usageMissing'),
+        };
+      };
+      const panelBudgetLine = budget => {
+        const limit = budget.tokenLimit > 0 ? String(budget.tokenLimit) : '未设';
+        const usage = budget.usageMissing > 0
+          ? `usage ${budget.usageCalls}/${budget.modelCalls}（缺失 ${budget.usageMissing}）`
+          : `usage 完整 ${budget.usageCalls}/${budget.modelCalls}`;
+        return `token ${budget.tokensUsed}/${limit} · ${budget.status || 'unknown'} · ${usage}`;
+      };
+      const panelBudgetAuxLine = budget => `model calls ${budget.modelCalls} · tool calls ${budget.toolCalls} · steps observed ${budget.stepsObserved}`;
       const panelTaskDisplay = item => {
         const status = panelWorkerState(item?.status);
         if (status === 'answered') return { label: '已完成', cls: 'done' };
@@ -533,11 +609,18 @@ window.__ModuleLoader__.load({
           const stateKey = panelWorkerRawState(w);
           const visual = panelWorkerVisual(stateKey);
           const note = panelWorkerAssignmentLabel(w);
+          const budget = panelBudgetOf(w);
           const stateProps = stateKey === 'timeout' ? { title: '超时仅为未回报标记，worker 可能仍在运行。' } : {};
           return h('div', { key: `${fullId || 'worker'}-${workerIndex}`, className: `${PANEL_SLUG}-worker`, 'data-worker-id': fullId, 'data-worker-state': stateKey },
             note !== '' && h('span', { className: `${PANEL_SLUG}-workerLabel` }, note),
             h('span', { className: `${PANEL_SLUG}-workerId`, title: fullId || undefined }, panelWorkerShortId(fullId)),
             h('span', { className: `${PANEL_SLUG}-workerState ${visual}`, ...stateProps }, panelWorkerStatusLabel(stateKey)),
+            h('div', { className: `${PANEL_SLUG}-workerBudget`, title: budget?.text || undefined, 'data-budget-status': budget?.status, 'data-budget-tokens': budget ? `${budget.tokensUsed}/${budget.tokenLimit}` : undefined, 'data-budget-usage': budget ? `${budget.usageCalls}/${budget.modelCalls}/${budget.usageMissing}` : undefined },
+              budget === null
+                ? h('span', null, '无预算记录')
+                : h(React.Fragment, null,
+                  h('span', { 'data-budget-tokens-line': 'true' }, panelBudgetLine(budget)),
+                  h('span', { 'data-budget-aux-line': 'true' }, panelBudgetAuxLine(budget)))),
             h('button', {
               type: 'button',
               className: `${PANEL_SLUG}-workerOpen`,
@@ -558,17 +641,18 @@ window.__ModuleLoader__.load({
             h('span', { className: `${PANEL_SLUG}-statusPill${display.cls ? ` ${display.cls}` : ''}`, title: display.hint }, display.label)),
           h('div', { className: `${PANEL_SLUG}-taskText` }, it.text),
           panelWorkerNodes(it, onOpenWorker),
-          (it.basis || it.reason) && h('div', { style: { marginTop: 2 } },
-            it.basis && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '依据'), h('span', null, it.basis)),
-            it.reason && h('div', { className: `${PANEL_SLUG}-kv` }, h('span', { className: `${PANEL_SLUG}-k` }, '理由'), h('span', null, it.reason))));
+          null);
       };
       const panelDialogHead = sessionId => h('div', { className: `${PANEL_SLUG}-head` },
         h('span', null, '会话面板'),
         h('span', { className: `${PANEL_SLUG}-badge` }, '仅派活'),
         h('span', { className: `${PANEL_SLUG}-headMeta` }, String(sessionId).slice(0, 12)));
-      const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker }) => h('div', { className: `${PANEL_SLUG}-body` },
+      const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker, reminder }) => h('div', { className: `${PANEL_SLUG}-body` },
         err && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, `读取失败：${err}`),
         openError && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, openError),
+        typeof reminder === 'string' && reminder !== '' && h('div', { 'data-root-reminder': 'true' },
+          h('div', { className: `${PANEL_SLUG}-secTitle` }, '根提醒'),
+          h('div', { className: `${PANEL_SLUG}-box` }, reminder)),
         h('div', null,
           h('div', { className: `${PANEL_SLUG}-secTitle` }, '已派活任务'),
           h('div', { className: `${PANEL_SLUG}-box` },
@@ -709,7 +793,7 @@ window.__ModuleLoader__.load({
             style: placement ? { left: placement.left, top: placement.top, visibility: 'visible' } : { left: 12, top: 12, visibility: 'hidden' },
           },
           panelDialogHead(sessionId),
-          panelDialogBody({ err, openError, orderedItems, onOpenWorker: openWorker })), document.body));
+          panelDialogBody({ err, openError, orderedItems, onOpenWorker: openWorker, reminder: data?.reminder })), document.body));
       }
 
       // Relocated panel controller. Mounted for the lifetime of the bottom
@@ -831,13 +915,15 @@ window.__ModuleLoader__.load({
           style: placement ? { left: placement.left, top: placement.top, maxHeight: placement.maxHeight ? `${placement.maxHeight}px` : undefined, visibility: 'visible' } : { left: 12, top: 12, visibility: 'hidden' },
         },
         panelDialogHead(sessionId),
-        panelDialogBody({ err, openError, orderedItems, onOpenWorker: openWorker })), document.body);
+        panelDialogBody({ err, openError, orderedItems, onOpenWorker: openWorker, reminder: data?.reminder })), document.body);
         return { open: open && enabled, data, err, summary, dotCls, placement, node, openDialog: () => { if (!enabled) return; refresh(); setOpen(true); }, closeDialog: () => setOpen(false) };
       }
 
       function Picker(props) {
         const { sessionId, locked = false } = props;
         const [override, setOverride] = useState(null);
+        const [pool, setPool] = useState([]);
+        const [draft, setDraft] = useState([]);
         const [overrideLoaded, setOverrideLoaded] = useState(false);
         const [catalog, setCatalog] = useState(null);
         const [open, setOpen] = useState(false);
@@ -894,10 +980,15 @@ window.__ModuleLoader__.load({
           setError(null);
           setOverrideLoaded(false);
           setOverride(null);
+          setPool([]);
+          setDraft([]);
           setPending(value => value + 1);
           call('get', { sessionId }).then(data => {
             if (!mounted.current || ticket !== readTicket.current) return;
             setOverride(selectionOf(data?.selection));
+            const incoming = Array.isArray(data?.pool) ? data.pool.map(poolEntryOfClient).filter(Boolean) : [];
+            setPool(incoming);
+            setDraft(incoming.map(entry => ({ ...entry })));
             setOverrideLoaded(true);
           }).catch(() => {
             if (mounted.current && ticket === readTicket.current) {
@@ -1104,6 +1195,28 @@ window.__ModuleLoader__.load({
           if (items.length > 0) visibleGroups.push({ group, items });
         }
         const visibleIndex = new Map(visibleChoices.map((choice, index) => [choice.key, index]));
+        // The picker's own list is the saved global model pool, never a
+        // catalog-filtered projection: every saved provider/model stays
+        // visible with its checkbox, effort and note even when the host
+        // catalog omits it. Catalog entries are only additional candidates.
+        const choiceByKey = new Map(choices.map(choice => [choice.key, choice]));
+        const poolByKey = new Map(pool.map(entry => [pathOf(entry.provider, entry.model), entry]));
+        const draftByKey = new Map(draft.map(entry => [pathOf(entry.provider, entry.model), entry]));
+        const listedEntries = [];
+        const listedKeys = new Set();
+        const listEntry = (entry, saved) => {
+          const key = pathOf(entry.provider, entry.model);
+          if (listedKeys.has(key)) return;
+          listedKeys.add(key);
+          listedEntries.push({ key, provider: entry.provider, model: entry.model, saved });
+        };
+        for (const entry of pool) listEntry(entry, true);
+        for (const entry of draft) listEntry(entry, false);
+        const addGroups = [];
+        for (const entry of visibleGroups) {
+          const items = entry.items.filter(choice => !listedKeys.has(choice.key));
+          if (items.length > 0) addGroups.push({ group: entry.group, items });
+        }
         const sharedCurrent = sharedReady ? selectionOf(sharedState.current) : null;
         const brain = sharedCurrent ?? brainSelectionOf(modelSelection, catalog);
         const selected = override ?? brain;
@@ -1139,11 +1252,14 @@ window.__ModuleLoader__.load({
         const loadingOverride = !overrideLoaded && pending > 0;
         let currentText;
         if (loadingOverride) currentText = '正在读取…';
-        else if (currentChoice) currentText = currentChoice.name;
-        else if (unavailable) currentText = `${unavailable.provider}/${unavailable.model}`;
-        else if (catalogLoading) currentText = '正在读取模型目录…';
         else if (!overrideLoaded) currentText = '读取失败，点击重试';
-        else currentText = '当前模型未知';
+        else if (pool.length === 0) currentText = '跟随大脑';
+        else {
+          const first = pool[0];
+          const firstChoice = choices.find(choice => choice.provider === first.provider && choice.modelId === first.model);
+          const firstName = firstChoice ? firstChoice.name : `${first.provider}/${first.model}`;
+          currentText = pool.length === 1 ? firstName : `${firstName} 等 ${pool.length} 个`;
+        }
 
         const closeMenu = () => {
           setOpen(false);
@@ -1200,6 +1316,49 @@ window.__ModuleLoader__.load({
           }
         };
 
+        const savePool = async () => {
+          if (busy || draft.length === 0) return;
+          const models = draft.map(entry => ({
+            provider: entry.provider,
+            model: entry.model,
+            ...(typeof entry.reasoningEffort === 'string' && entry.reasoningEffort !== '' ? { reasoningEffort: entry.reasoningEffort } : {}),
+            ...(typeof entry.note === 'string' && entry.note.trim() !== '' ? { note: entry.note.trim().slice(0, 80) } : {}),
+          }));
+          setError(null);
+          const ticket = ++saveTicket.current;
+          readTicket.current += 1;
+          setPending(value => value + 1);
+          try {
+            await call('set-pool', { sessionId, models });
+            if (!mounted.current || ticket !== saveTicket.current) return;
+            setPool(models.map(entry => ({ ...entry })));
+            setDraft(models.map(entry => ({ ...entry })));
+            closeMenu();
+          } catch (saveError) {
+            if (mounted.current && ticket === saveTicket.current) {
+              const detail = saveError instanceof Error && saveError.message !== '' ? saveError.message : '';
+              setError('未能保存模型池设置，请重试' + (detail === '' ? '' : '：' + detail));
+            }
+          } finally {
+            if (mounted.current) setPending(value => Math.max(0, value - 1));
+          }
+        };
+
+        const toggleDraft = choice => {
+          setDraft(current => current.some(entry => pathOf(entry.provider, entry.model) === choice.key)
+            ? current.filter(entry => pathOf(entry.provider, entry.model) !== choice.key)
+            : [...current, { provider: choice.provider, model: choice.modelId }]);
+        };
+        const patchDraft = (choice, patch) => {
+          setDraft(current => current.map(entry => pathOf(entry.provider, entry.model) === choice.key ? { ...entry, ...patch } : entry));
+        };
+        const setDraftEffort = (choice, effort) => {
+          patchDraft(choice, { reasoningEffort: effort === '' ? undefined : effort });
+        };
+        const setDraftNote = (choice, note) => {
+          patchDraft(choice, { note });
+        };
+
         // Mirrors the built-in selector's two-level choice semantics: picking
         // a model submits provider+model only (the adapter/model default effort
         // then applies), while picking an effort keeps the current model and
@@ -1252,22 +1411,97 @@ window.__ModuleLoader__.load({
         }, h('path', { d: 'm4.5 3 3 3-3 3', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round' }));
         const menuItems = [];
         if (pane === 'root') {
-          menuItems.push(h('button', {
-            key: 'model', type: 'button', role: 'menuitem', className: `${SLUG}-cell`,
-            onClick: () => drill('model'),
-          },
-          h('span', { className: `${SLUG}-cellLabel` }, '模型'),
-          h('span', { className: `${SLUG}-cellValue` }, currentChoice ? currentChoice.name : currentText),
-          chevronRight()));
-          if (reasoning !== undefined) {
-            menuItems.push(h('button', {
-              key: 'effort', type: 'button', role: 'menuitem', className: `${SLUG}-cell`,
-              onClick: () => drill('effort'),
-            },
-            h('span', { className: `${SLUG}-cellLabel` }, '推理等级'),
-            h('span', { className: `${SLUG}-cellValue` }, effortLabel ?? ''),
-            chevronRight()));
+          if (showSearch) {
+            menuItems.push(h('div', { key: 'search', className: `${SLUG}-searchRow` },
+              h('input', {
+                ref: searchRef, type: 'text', role: 'searchbox', 'aria-label': '搜索模型…', placeholder: '搜索模型…',
+                className: `${SLUG}-search${query !== '' ? ` ${SLUG}-searchWithQuery` : ''}`,
+                'aria-controls': `${menuId}-pool`, autoComplete: 'off', spellCheck: false, value: query,
+                onChange: event => { setQuery(event.target.value); setHighlightedIndex(0); },
+              }),
+              query !== '' && h('button', {
+                key: 'clear', type: 'button', className: `${SLUG}-searchClear`, 'aria-label': '清除搜索',
+                onClick: () => { setQuery(''); setHighlightedIndex(null); searchRef.current?.focus(); },
+              }, h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', fill: 'none', 'aria-hidden': true },
+                h('path', { d: 'm3.5 3.5 7 7m0-7-7 7', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' })))));
           }
+          if (catalogLoading) menuItems.push(h('p', { role: 'status', className: `${SLUG}-status`, key: 'loading' }, '正在读取模型目录…'));
+          if (catalogFailed) menuItems.push(h('p', { role: 'alert', className: `${SLUG}-status error`, key: 'catalog-error' }, '模型目录暂不可用，请稍后重试。'));
+          const poolNodes = [];
+          if (listedEntries.length > 0) {
+            poolNodes.push(h('div', { key: 'saved-heading', className: `${SLUG}-heading`, role: 'presentation' }, '模型池'));
+          }
+          for (const listed of listedEntries) {
+            const ref = modelRefOf(listed.provider, listed.model);
+            const choice = choiceByKey.get(listed.key);
+            const savedEntry = poolByKey.get(listed.key);
+            const selectedEntry = draftByKey.get(listed.key);
+            const checked = selectedEntry !== undefined;
+            const name = choice ? choice.name : ref;
+            const levels = effortOptionsOf(choice, selectedEntry, savedEntry);
+            const toggleListed = () => setDraft(current => current.some(item => pathOf(item.provider, item.model) === listed.key)
+              ? current.filter(item => pathOf(item.provider, item.model) !== listed.key)
+              : [...current, savedEntry !== undefined ? { ...savedEntry } : { provider: listed.provider, model: listed.model }]);
+            poolNodes.push(h('div', { key: `pool|${listed.key}`, className: `${SLUG}-poolRow`, 'data-model-key': ref, 'data-pool-entry': listed.saved ? 'saved' : 'added' },
+              h('label', { className: `${SLUG}-poolMain`, title: choice ? `${name} (${ref})` : ref },
+                h('input', { type: 'checkbox', className: `${SLUG}-poolCheck`, checked, disabled: busy, 'aria-label': `选择 ${name}`, onChange: toggleListed }),
+                h('span', { className: `${SLUG}-modelName` }, name),
+                choice !== undefined && choice.name !== ref && h('span', { key: 'ref', className: `${SLUG}-poolRef` }, ref),
+                choice === undefined && catalogShownReady && h('span', { key: 'state', className: `${SLUG}-poolState` }, '目录未列出')),
+              h('select', {
+                className: `${SLUG}-poolEffort`, 'aria-label': `${name} 推理等级`,
+                value: selectedEntry?.reasoningEffort ?? '', disabled: busy || !checked || levels.length === 0,
+                onChange: event => setDraftEffort({ key: listed.key }, event.target.value),
+              },
+              h('option', { value: '' }, 'Default'),
+              ...levels.map(level => h('option', { key: level.id, value: level.id }, level.name))),
+              h('input', {
+                type: 'text', className: `${SLUG}-poolNote`, placeholder: '留句备注（给大脑参考，不是硬规则）',
+                'aria-label': `${name} 的备注`, maxLength: 80, value: selectedEntry?.note ?? '',
+                disabled: busy || !checked, onChange: event => setDraftNote({ key: listed.key }, event.target.value),
+              })));
+          }
+          if (addGroups.length > 0) {
+            poolNodes.push(h('div', { key: 'add-heading', className: `${SLUG}-heading`, role: 'presentation' }, '从模型目录添加'));
+          }
+          for (const [groupIndex, entry] of addGroups.entries()) {
+            const groupLabel = entry.group.id === 'deepseek-account' ? 'DeepSeek 账号' : (entry.group.name || entry.group.id);
+            poolNodes.push(h('div', { key: `group:${entry.group.id}:${groupIndex}`, className: `${SLUG}-group`, role: 'group', 'aria-label': groupLabel },
+              h('div', { className: `${SLUG}-heading`, role: 'presentation' }, groupLabel),
+              ...entry.items.map(choice => {
+                const selectedEntry = draft.find(item => pathOf(item.provider, item.model) === choice.key);
+                const checked = selectedEntry !== undefined;
+                const levels = Array.isArray(choice.reasoning?.efforts) ? choice.reasoning.efforts : [];
+                return h('div', { key: choice.key, className: `${SLUG}-poolRow`, 'data-model-key': modelRefOf(choice.provider, choice.modelId), 'data-pool-entry': 'candidate' },
+                  h('label', { className: `${SLUG}-poolMain`, title: choice.name },
+                    h('input', { type: 'checkbox', className: `${SLUG}-poolCheck`, checked, disabled: busy, 'aria-label': `选择 ${choice.name}`, onChange: () => toggleDraft(choice) }),
+                    h('span', { className: `${SLUG}-modelName` }, choice.name),
+                    choice.name !== modelRefOf(choice.provider, choice.modelId) && h('span', { key: 'ref', className: `${SLUG}-poolRef` }, modelRefOf(choice.provider, choice.modelId))),
+                  h('select', {
+                    className: `${SLUG}-poolEffort`, 'aria-label': `${choice.name} 推理等级`,
+                    value: selectedEntry?.reasoningEffort ?? '', disabled: busy || !checked || levels.length === 0,
+                    onChange: event => setDraftEffort(choice, event.target.value),
+                  },
+                  h('option', { value: '' }, 'Default'),
+                  ...levels.filter(level => level !== null && typeof level === 'object' && typeof level.id === 'string')
+                    .map(level => h('option', { key: level.id, value: level.id }, level.name || level.id))),
+                  h('input', {
+                    type: 'text', className: `${SLUG}-poolNote`, placeholder: '留句备注（给大脑参考，不是硬规则）',
+                    'aria-label': `${choice.name} 的备注`, maxLength: 80, value: selectedEntry?.note ?? '',
+                    disabled: busy || !checked, onChange: event => setDraftNote(choice, event.target.value),
+                  }));
+              })));
+          }
+          if (poolNodes.length > 0) {
+            menuItems.push(h('div', { key: 'pool', id: `${menuId}-pool`, className: `${SLUG}-groups`, 'aria-label': '模型池' }, poolNodes));
+          } else if (catalogShownReady) {
+            menuItems.push(h('div', { key: 'empty', className: `${SLUG}-empty`, role: 'status' }, choices.length === 0 ? '暂无可用模型' : '没有匹配的模型。'));
+          }
+          menuItems.push(h('div', { key: 'pool-foot', className: `${SLUG}-poolFoot` },
+            h('span', { className: `${SLUG}-poolCount`, 'aria-live': 'polite' }, draft.length === 0 ? '未选择模型' : `已选 ${draft.length} 个模型`),
+            h('button', { key: 'cancel', type: 'button', className: `${SLUG}-poolBtn`, disabled: busy, onClick: () => { setDraft(pool.map(entry => ({ ...entry }))); closeMenu(); } }, '取消'),
+            h('button', { key: 'save', type: 'button', className: `${SLUG}-poolBtn ${SLUG}-poolSave`, disabled: busy || draft.length === 0, onClick: () => { void savePool(); } }, '保存')));
+          menuItems.push(h('p', { key: 'pool-help', id: helpId, className: `${SLUG}-help` }, '可多选模型；每模型可单独设推理等级与备注。备注只给大脑参考，不是硬规则，也不会进入 worker 提示词。'));
           if (panelRelocated) {
             menuItems.push(h('button', {
               key: 'session-panel', type: 'button', role: 'menuitem',
@@ -1280,8 +1514,6 @@ window.__ModuleLoader__.load({
             h('span', { className: `${SLUG}-cellValue`, 'data-panel-summary': 'true' }, movedPanel.summary),
             chevronRight()));
           }
-          menuItems.push(h('p', { key: 'help', id: helpId, className: `${SLUG}-help` },
-            override === null ? '当前跟随大脑模型与推理等级；只影响以后新建的子代理。' : '只影响以后新建的子代理；已有子代理保持原设置。'));
         } else if (pane === 'model') {
           if (showSearch) {
             menuItems.push(h('div', { key: 'search', className: `${SLUG}-searchRow` },
@@ -1362,7 +1594,7 @@ window.__ModuleLoader__.load({
           hasCurrentChoice: currentChoice !== undefined,
           stepHighlight, chooseModel, back,
         };
-        const triggerEffort = effortLabel === undefined ? '' : ` · ${effortLabel}`;
+        const triggerEffort = '';
         const triggerText = `${currentText}${triggerEffort}`;
         const menuLabel = pane === 'model' ? '模型' : pane === 'effort' ? '推理等级' : '模型与推理等级';
 
@@ -1370,9 +1602,9 @@ window.__ModuleLoader__.load({
           h('button', {
             ref: trigger, type: 'button',
             title: error
-              ? `子代理模型：${error}。点击重试。`
-              : `子代理模型：${triggerText}。只对当前会话以后新建的子代理生效；未手选时跟随大脑当前模型与推理等级；已有子代理保持原设置。${panelRelocated ? '会话面板入口已移入本菜单。' : ''}`,
-            'aria-label': `子代理模型：${triggerText}`,
+              ? `子代理模型池：${error}。点击重试。`
+              : `子代理模型池：${triggerText}。可多选模型；大脑每次派活从池中选择一个；每模型可设推理等级与备注，备注只作参考。${panelRelocated ? '会话面板入口已移入本菜单。' : ''}`,
+            'aria-label': `子代理模型池：${triggerText}`,
             'aria-haspopup': 'menu', 'aria-expanded': open,
             'aria-controls': open ? menuId : undefined,
             'aria-describedby': open && pane === 'root' ? helpId : undefined,
@@ -1385,6 +1617,7 @@ window.__ModuleLoader__.load({
               if (!open) {
                 closeForeignPopovers();
                 refreshCatalog(false);
+                setDraft(pool.map(entry => ({ ...entry })));
                 setPane('root');
                 setQuery('');
                 setHighlightedIndex(null);
@@ -1405,7 +1638,7 @@ window.__ModuleLoader__.load({
           h('span', { role: 'alert', style: suddenStyle }, error ?? ''),
           open && createPortal(h('div', {
             ref: menu, id: menuId, role: pane === 'model' ? 'group' : 'menu', 'aria-label': menuLabel,
-            className: `${SLUG}-menu${pane === 'root' ? ` ${SLUG}-settingsMenu` : ''}`,
+            className: `${SLUG}-menu`,
             style: placement ? { left: placement.left, top: placement.top, visibility: 'visible' }
               : { left: 12, top: 12, visibility: 'hidden' },
             onMouseDown: event => {

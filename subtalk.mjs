@@ -3,7 +3,7 @@
  *
  * ── 它解决什么问题 ────────────────────────────────────────────────────────────
  *
- * 本模块服务于 `blackpig_subagent_preset` 派出的子代理；团队通道走 `send_message`。
+ * 本模块服务于 `blackpig_start_task` 派出的子代理；团队通道走 `send_message`。
  * （`subagent`/`subagent_fork` 仍声明在 YAML，但已被 extraDeny 从大脑面摘掉，
  *   不是保留给大脑的委派路径；`团队派活工具` 属于团队通道。）
  *
@@ -96,29 +96,27 @@ import {
   readCallerChildCatalog,
   readChildEvents,
   resolveTargetId,
+  resumeProviderGate,
   targetOf,
   TURN_END_ERROR,
   TURN_END_WATCH_MS,
   turnEndAfterSend,
 } from './compat.mjs'
-// brief 三段判据只有一份：`blackpig_subagent_preset` 与 `blackpig_send_to_subagent` 是同一条「给 worker
+// brief 三段判据只有一份：`blackpig_start_task` 与 `blackpig_send_to_subagent` 是同一条「给 worker
 // 派活」契约的两个入口，各写一个正则必然漂（改了 A 忘了 B 就是两套标准）。
 import {
   acquireChildEffortLock,
   briefGaps,
   briefRefusal,
-  normalizeReportMode,
-  withReportMode,
   modelEffortCatalogOf,
   judgeEffortChoice,
   effortIsSame,
   effectiveEffortOf,
   inspectChildModel,
-  REPORT_MODES,
 } from './blackpig-roster.mjs'
 // 问题维度：accepted 投递 = 同一个 child 的新一轮开工，要把已结算的 worker 重新登记为 running。
 import { reactivateQuestionWorkersForChild, roundIdOfChild, sessionIdOfAgent } from './blackpig-task-list.mjs'
-import { closeMission, parseCloseDirective, looksLikeCloseTaskArg, reactivateMissionRounds } from './blackpig-missions.mjs'
+import { reactivateMissionRounds, readMissions } from './blackpig-missions.mjs'
 // 用户选定的「子代理思考强度上限」：读在 profile 层（blackpig-subagent-model.mjs 的
 // readCallerEffortCeiling，纯函数），判据在纯叶子 blackpig-effort-ceiling.mjs。
 // 方向与 roster 一致：preset 层 import profile 层的 pure function，绝不反过来。
@@ -129,11 +127,12 @@ import {
   childHasDifferentTask,
   explicitTaskSlug,
   isTaskBoundToChild,
-  normalizeTaskSlug,
   occupancyDecision,
   questionTaskMatches,
   rejectionMessage,
 } from './blackpig-task-occupancy.mjs'
+// 冷目标的已知占用：worklog 在 agent/disposed 时存下的 ctxPct（与 blackpig_query 同一份）。
+import { readWorklogOf } from './blackpig-worklog.mjs'
 // 2026-12-03：发送成功后登记「已发出未确认」，供 blackpig-msg-ack 的 snapshot 与超时告警使用。
 // 只在**发送成功（拿到 messageId）之后**调；recordSent 自身永不抛错，不影响回执。
 import { recordSent } from './blackpig-msg-ack.mjs'
@@ -141,11 +140,9 @@ import {
   addWorkerBudget,
   appendBudgetHint,
   beginWorkerBudget,
-  BUDGET_LIMIT_MAX,
+  BUDGET_TOKEN_LIMIT_MAX,
   budgetDisplayLine,
   budgetOf,
-  DEFAULT_BUDGET_MODEL_CALLS,
-  DEFAULT_BUDGET_TOOL_CALLS,
   initialBudgetRecord,
   normalizeBudgetAdd,
 } from './blackpig-budget.mjs'
@@ -508,6 +505,32 @@ function requestInterrupt(sub, ctx, sender, childId) {
 }
 
 /**
+ * 读这个 worker 在调用方任务台账里已绑定的 durable task（去重）。
+ *
+ * 仅供 `blackpig_send_to_subagent` 在省略 `task` 时判断能否**唯一推导**：
+ * 恰好 1 个 ⇒ 作为本次 task；多于 1 个 ⇒ 调用方拒 `task-ambiguous`；台账不可读/0 个 ⇒ 无法推导。
+ * 读盘失败沿用 `readMissions()` 的失败安全（readable=false），绝不伪造绑定。
+ *
+ * @param callerSessionId - 协调者会话 id（台账所有者）。
+ * @param childId - 目标 worker 的完整 childSessionId。
+ * @returns `{ readable: boolean, tasks: string[] }`（按台账原序去重）。
+ */
+function boundTasksOfChild(callerSessionId, childId) {
+  if (typeof callerSessionId !== 'string' || callerSessionId === '' || typeof childId !== 'string' || childId === '') {
+    return { readable: false, tasks: [] }
+  }
+  const ledger = readMissions(callerSessionId)
+  if (ledger.readable !== true) return { readable: false, tasks: [] }
+  const tasks = []
+  for (const item of ledger.items) {
+    if (item?.childId !== childId) continue
+    const task = typeof item.task === 'string' ? item.task : ''
+    if (task !== '' && !tasks.includes(task)) tasks.push(task)
+  }
+  return { readable: true, tasks }
+}
+
+/**
  * 注册两个工具。
  *
  * @param ctx - preset scope 的插件上下文。
@@ -604,7 +627,7 @@ export function apply(ctx, config) {
     ctx.tools.register({
       name: TOOL_NAME,
       description:
-        'Follow-up to a worker delegated via `blackpig_subagent_preset`; pass its `childSessionId` as `agent_id`. ' +
+        'Follow-up to a worker started via `blackpig_start_task`; pass its `childSessionId` as `agent_id`. ' +
         // 2026-12-01：底层 sendMessage 只支持直接父 ↔ 直接子；原整棵树可寻址的描述不实。
         'Only a DIRECT child is addressable: send to your immediate children; for a grandchild, message its parent and ask it to forward. ' +
         'WHAT THE RETURN PROVES: `messageId` = host admission only → the message is in the inbox, ' +
@@ -625,26 +648,20 @@ export function apply(ctx, config) {
         properties: {
           agent_id: {
             type: 'string',
-            description: 'The `childSessionId` from `blackpig_subagent_preset`.',
+            description: 'The `childSessionId` from `blackpig_start_task`.',
           },
           message: {
             type: 'string',
-            description: 'The brief body to deliver — the follow-up instruction or correction itself, not a file path. ' +
-              'Same contract as `blackpig_subagent_preset`: `TASK:` what to do, `INPUT:` the absolute paths it should read, ' +
+            description: 'The message body to deliver — the follow-up instruction, correction, or request for supplementary evidence itself, not a file path. ' +
+              'For a supplement/correction on the task already bound to this worker, plain prose is enough (no `TASK:` / `INPUT:` / `OUT:` sections required) and `task` may be omitted when the worker is bound to exactly one task (ambiguous bindings are refused as `task-ambiguous`). ' +
+              'For NEW work (an unbound worker or a different task), use the three-section brief contract: `TASK:` what to do, `INPUT:` the absolute paths it should read, ' +
               '`OUT:` what must come back — the worker cannot see this conversation, so a brief missing any of the three is refused with `brief-not-structured`. ' +
-              'A new task must name the same durable `task` id used by the original dispatch; only supplements/corrections/close on that bound task may resume a high-context worker. ' +
+              'A new task must name the same durable `task` id used by the original dispatch; only supplements/corrections on that bound task may resume a high-context worker. ' +
               'The TASK line is the durable task identity: start it with a normalized stable slug (letters/digits/dot/underscore/hyphen), e.g. `TASK: occ-a supplement for panel`.',
           },
           task: {
             type: 'string',
-            description: 'Durable task id for this send. Required for new work; for follow-up/correction it must match the task already bound to the target worker. `close: true` with this slug is a control call and sends nothing.',
-          },
-          close: {
-            type: 'boolean',
-            description:
-              'Control call: same `close: true` semantics as `blackpig_subagent_preset`\'s `close` (closes the entry, ' +
-              'sends NOTHING, needs no `report_mode` / `reasoning_effort` / brief / target resolution). A `task: <slug> CLOSE` ' +
-              'line inside `message` is prose and closes nothing. Omit it (or false) for a real send.',
+            description: 'Durable task id for this send. Required for new work. For a bound same-task supplement it may be omitted when the worker is bound to exactly one durable task (derived automatically; multiple bound tasks are refused as `task-ambiguous`); when passed for a follow-up/correction it must match the task already bound to the target worker.',
           },
           interrupt: {
             type: 'boolean',
@@ -657,37 +674,29 @@ export function apply(ctx, config) {
             type: 'string',
             description: 'For NEW work, the registered question id this send binds to. Its task field must equal the durable task slug. Omit for same-task followups.',
           },
-          report_mode: {
-            type: 'string',
-            enum: ['brief', 'evidence', 'full', 'delta'],
-            description:
-              'Same enum and rules as `blackpig_subagent_preset`\'s `report_mode`: `brief` | `evidence` | `full` | `delta`. ' +
-              'REQUIRED for every send that starts or continues real work (an idle/finished target, a new task, or an unbound ' +
-              'worker); the matching English report instruction is appended to your message automatically. Optional only for a ' +
-              'pure supplement/steer to a BUSY worker on its already-bound task, or a `close: true` control call.',
-          },
           reasoning_effort: {
             type: 'string',
             description:
-              'Same rules as `blackpig_subagent_preset`\'s `reasoning_effort` (one real id from the model\'s `efforts=` ' +
-              'list; REQUIRED when the model exposes several efforts; no auto, no silent downgrade; the user\'s `ceiling=` ' +
+              'Same rules as `blackpig_start_task`\'s `reasoning_effort` (one real id from the model\'s `efforts=` ' +
+              'list; REQUIRED when the model exposes several efforts; no auto, no silent downgrade; the user\'s per-model `ceiling=` ' +
               'is a hard cap; busy workers are never re-tuned). If the effort is applied but the message fails, the receipt ' +
               'says `effort-applied-send-failed` - do not blind-resend. Optional only for a pure supplement/steer to a BUSY ' +
-              'same-task worker or a `close: true` control call.',
+              'same-task worker.',
           },
           budget_add: {
             type: 'object',
             additionalProperties: false,
+            required: ['token_limit'],
             description:
-              'Optional ADDITIONAL soft budget for this worker: `{ model_calls?: integer 1..10000, tool_calls?: integer 1..10000 }`. ' +
-              'Adds to the current limits and NEVER resets the used counters; the updated balance is appended to the message ' +
-              'and shown in the receipt. Omit for no addition (current limits continue). Soft guidance only: never stops, ' +
-              'truncates or interrupts; a granted addition withdraws the old reminder and allows one new 80% reminder if the new ' +
-              'limit is crossed. Invalid values are refused with `budget-invalid` before any side effect. Not needed for a ' +
-              '`close: true` control call.',
+              `Optional ADDITIONAL token limit for this worker: \`{ token_limit: integer 1..${BUDGET_TOKEN_LIMIT_MAX} }\`. ` +
+              'Adds explicitly to the current token limit and NEVER resets the used counters; the updated balance is ' +
+              'appended to the message and shown in the receipt. Omit for no addition (current limit continues). ' +
+              'Soft guidance only: never stops, truncates or interrupts; a granted addition withdraws the old reminders ' +
+              'and allows new 80% reminders if the new limit is crossed. `model_calls` / `tool_calls` / `step` are ' +
+              'auxiliary display counts only, not limits. Invalid values are refused with `budget-invalid` before any ' +
+              'side effect.',
             properties: {
-              model_calls: { type: 'integer', minimum: 1, maximum: BUDGET_LIMIT_MAX },
-              tool_calls: { type: 'integer', minimum: 1, maximum: BUDGET_LIMIT_MAX },
+              token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },
             },
           },
         },
@@ -701,9 +710,6 @@ export function apply(ctx, config) {
             ok: { type: 'boolean' },
             messageId: { type: 'string' },
             refused: { type: 'boolean' },
-            // bp-schedule：结构化 `close: true` 控制调用（零发信）时给的显式标记，
-            // render 据此印「control call (no message sent)」，不冒充进收件箱。
-            control: { type: 'boolean' },
             reason: { type: 'string' },
             interruptRequested: { type: 'boolean' },
             interruptVerified: { type: 'boolean' },
@@ -734,14 +740,6 @@ export function apply(ctx, config) {
               return args?.agent_id ?? args?.agent ?? '<unknown>'
             }
           })()
-          if (value?.control === true) {
-            return [
-              {
-                type: 'text',
-                text: `blackpig_send_to_subagent control call (no message sent): ${value?.reason ?? '?'}`,
-              },
-            ]
-          }
           return [
             {
               type: 'text',
@@ -774,105 +772,6 @@ export function apply(ctx, config) {
         if (sender === undefined || sender === null) {
           throw new Error('blackpig_send_to_subagent requires a calling agent (exec.agent was undefined)')
         }
-        // ── bp-schedule 修（控制契约）：`close: true` 是**结构化**控制调用，不是消息 ──
-        // 2026-12-20 改：触发**只有**布尔入参 `close: true`（`parseCloseDirective(args)`
-        // 一眼都不看 message / task 正文）—— 旧实现从正文里用正则「认」`task: <slug> CLOSE`，
-        // 那是拿自由文本猜控制意图：一份带着旧指令引用的正常消息会被**悄悄**当成关账调用，
-        // 零发信且看不出为什么。现在：只关调用方自己的台账、零中断、零发信、零调档，也不
-        // 要求 report_mode / reasoning_effort；不含 `close: true` 的消息（哪怕正文里写着
-        // `task: s1 CLOSE`）照旧走原有全部闸与流程。
-        // 位置：`sender` 之后、取 subagents 服务**之前** —— 关账不需要任何服务；
-        // 服务缺失时（旧实现）会在上面先抛错，让一条纯台账操作无谓地失败。
-        const closeRaw = parseCloseDirective(args)
-        if (args?.close === true && closeRaw === '') {
-          return {
-            ok: false,
-            refused: true,
-            reason:
-              'close-task-required: `close: true` needs `task: "<slug>"` naming the ledger entry to close. ' +
-              'Nothing was sent and no interrupt was issued',
-            interruptRequested: false,
-            interruptVerified: false,
-            targetState: 'unknown',
-          }
-        }
-        const closeSlug = closeRaw === '' ? '' : normalizeTaskSlug(closeRaw)
-        if (closeRaw !== '' && closeSlug === '') {
-          return {
-            ok: false,
-            refused: true,
-            reason:
-              `close-task-required: \`close: true\` needs a usable \`task\` slug (received ${JSON.stringify(args?.task ?? null)}, ` +
-              'empty after normalization). Nothing was sent and no interrupt was issued',
-            interruptRequested: false,
-            interruptVerified: false,
-            targetState: 'unknown',
-          }
-        }
-        if (closeSlug !== '') {
-          const closeCaller = sessionIdOfAgent(sender) ?? ''
-          if (closeCaller === '') {
-            return {
-              ok: false,
-              refused: true,
-              reason:
-                'no-caller: this CLOSE control call has no caller session id, so the task ledger entry cannot be closed. ' +
-                'Nothing was sent and no interrupt was issued',
-              interruptRequested: false,
-              interruptVerified: false,
-              targetState: 'unknown',
-            }
-          }
-          let removed
-          try {
-            removed = closeMission(closeCaller, closeSlug, warn)
-          } catch (error) {
-            return {
-              ok: false,
-              refused: true,
-              reason:
-                `close-failed: closing task ${closeSlug} failed: ` +
-                (error instanceof Error ? error.message : String(error)) +
-                '. Nothing was sent and no interrupt was issued',
-              interruptRequested: false,
-              interruptVerified: false,
-              targetState: 'unknown',
-            }
-          }
-          const controlDetail = removed === undefined
-            ? `the task ledger has no unclosed entry \`${closeSlug}\` (it may have been re-dispatched or already closed).`
-            : `closed ${closeSlug} (closedBy=explicit).`
-          return {
-            ok: true,
-            refused: false,
-            control: true,
-            reason:
-              `task-close control call: ${controlDetail} \`dispatched: false\` - no message was sent to any worker, ` +
-              'no interrupt was issued and no reasoning effort was changed.' +
-              (typeof removed?.childId === 'string' && removed.childId !== ''
-                ? ` the original worker ${removed.childId} is unaffected.`
-                : ''),
-            interruptRequested: false,
-            interruptVerified: false,
-            targetState: 'unknown',
-          }
-        }
-        // 旧的 `<slug> CLOSE` 写法（没带 close: true）：不猜意图、不发信，直接说怎么改。
-        if (looksLikeCloseTaskArg(args?.task)) {
-          return {
-            ok: false,
-            refused: true,
-            reason:
-              `close-requires-flag: task ${JSON.stringify(args.task)} looks like the old CLOSE shorthand, but CLOSE is only ` +
-              'honoured as the structured `close: true` parameter now (never inferred from text). ' +
-              'Resend with close: true and task: "<slug>" (a plain slug, no "CLOSE" suffix). ' +
-              'Nothing was sent and no interrupt was issued',
-            interruptRequested: false,
-            interruptVerified: false,
-            targetState: 'unknown',
-          }
-        }
-
         // ── soft budget：追加额度（可选；非法在任何副作用之前拒）──
         const budgetAdd = normalizeBudgetAdd(args?.budget_add)
         if (budgetAdd.ok !== true) {
@@ -947,48 +846,16 @@ export function apply(ctx, config) {
           }
         }
 
-        // ── 批二①：brief 三段校验（与 `blackpig_subagent_preset` 共用同一份判据）──────────
-        // 顺序刻意排在这里：**在发任何中断之前**。一条缺段的消息不可能让 worker 干活，
-        // 先掐掉它正在跑的动作只会白丢一个动作，然后再送来一条读不懂的话。
+        // ── 任务身份 + brief 三段闸（任何中断或发送之前）──────────────────────────
+        // 顺序刻意为「先判是否已绑定同任务补证，再决定要不要三段格式」：
+        //   · 已绑定同任务（`bound`）⇒ 普通 message 即可，不要求 TASK/INPUT/OUT 三段；
+        //     调用方省略 `task` 且 worker 只绑定了唯一任务 ⇒ 从台账唯一推导；
+        //     绑定了多个不同任务且未显式给 `task` ⇒ 歧义拒绝 `task-ambiguous`；
+        //   · 新任务 / 未绑定 / 不同任务 ⇒ 保留三段 brief 闸（`briefGaps`）与 task 身份校验。
         // 本工具的 output schema 没有 nextAction 字段（模型只看得见 render 输出的
         // `note=`），所以「缺什么 + 怎么补」都写进 reason：前缀是机器可读的 code。
-        // 批次 1 改动 16：`message` 是 brief 正文，三段契约由 `briefGaps()` 强制。以下反馈正文逐字引用它的判据与拒绝码，
-        // 不自己再拄一份（一旦两处逆断，模型就会被告知错误的理由）。
-        const briefGapsFound = briefGaps(args.message)
-        if (briefGapsFound.length > 0) {
-          const refusal = briefRefusal(briefGapsFound)
-          return {
-            ok: false,
-            refused: true,
-            reason: `${refusal.code}: ${refusal.message} fix: ${refusal.nextAction}`,
-            interruptRequested: false,
-            interruptVerified: false,
-            targetState: target.state,
-          }
-        }
-
-        // 2026-12-19: direct send is also a possible new-work bypass. Require a
-        // durable task identity: explicit `task` or a TASK line that normalizes
-        // to a stable slug. Control (interrupt/stop) is untouched elsewhere.
-        // Explicit task argument / lowercase `task:` line is the durable identity.
-        // Natural-language `TASK:` is only a same-task followup hint; it must not
-        // silently create a new binding.
-        // 2026-12-20: CLOSE is structured only — a `close: true` control call has
-        // already returned above, and a `task: <slug> CLOSE` line inside the
-        // message is prose: it names no task and closes nothing.
         const explicitTask = explicitTaskSlug(args?.task, args.message)
         const messageTask = briefTaskSlug(args.message)
-        const taskSlug = explicitTask || messageTask
-        if (taskSlug === '') {
-          return {
-            ok: false,
-            refused: true,
-            reason: 'task-required: a direct send must name the durable task id (task parameter or TASK line) so it cannot become a new-work bypass',
-            interruptRequested: false,
-            interruptVerified: false,
-            targetState: target.state,
-          }
-        }
         if (explicitTask !== '' && messageTask !== '' && explicitTask !== messageTask) {
           return {
             ok: false,
@@ -999,10 +866,50 @@ export function apply(ctx, config) {
             targetState: target.state,
           }
         }
-
         const callerSessionId = sessionIdOfAgent(sender) ?? ''
-        const bound = isTaskBoundToChild(callerSessionId, taskSlug, targetId)
-        const differentTask = childHasDifferentTask(callerSessionId, taskSlug, targetId)
+        const suppliedTask = explicitTask || messageTask
+        const boundTasks = suppliedTask === '' ? boundTasksOfChild(callerSessionId, targetId) : { readable: false, tasks: [] }
+        if (suppliedTask === '' && boundTasks.tasks.length > 1) {
+          return {
+            ok: false,
+            refused: true,
+            reason:
+              `task-ambiguous: worker ${targetId} is bound to multiple durable tasks (${boundTasks.tasks.join(', ')}); ` +
+              'pass the exact `task` for this send. Nothing was sent and no interrupt was issued',
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: target.state,
+          }
+        }
+        const taskSlug = suppliedTask !== '' ? suppliedTask : (boundTasks.tasks.length === 1 ? boundTasks.tasks[0] : '')
+        const bound = taskSlug !== '' && isTaskBoundToChild(callerSessionId, taskSlug, targetId)
+        const differentTask = taskSlug !== '' && childHasDifferentTask(callerSessionId, taskSlug, targetId)
+        if (!bound) {
+          const briefGapsFound = briefGaps(args.message)
+          if (briefGapsFound.length > 0) {
+            const refusal = briefRefusal(briefGapsFound)
+            return {
+              ok: false,
+              refused: true,
+              reason: `${refusal.code}: ${refusal.message} fix: ${refusal.nextAction}`,
+              interruptRequested: false,
+              interruptVerified: false,
+              targetState: target.state,
+            }
+          }
+        }
+        if (taskSlug === '') {
+          return {
+            ok: false,
+            refused: true,
+            reason:
+              'task-required: a direct send must name the durable task id (task parameter or TASK line), or target a worker ' +
+              'bound to exactly one durable task so the task id can be derived; nothing was sent',
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: target.state,
+          }
+        }
         const explicitQuestion = typeof args?.question === 'string' ? args.question.trim() : ''
         if (explicitQuestion !== '' && !questionTaskMatches(callerSessionId, explicitQuestion, taskSlug)) {
           return {
@@ -1014,7 +921,7 @@ export function apply(ctx, config) {
             targetState: target.state,
           }
         }
-        if (!bound && taskSlug !== '') {
+        if (!bound) {
           if (differentTask && explicitTask === '') {
             return {
               ok: false,
@@ -1036,8 +943,8 @@ export function apply(ctx, config) {
             }
           }
           let decision = occupancyDecision(undefined)
-          // A precise live projection is preferred when ctx.get('sessionProjections')
-          // is available; otherwise unknown occupancy is advisory, not a ban.
+          // ① A precise live projection is preferred when ctx.get('sessionProjections')
+          // is available.
           try {
             const projections = ctx?.get?.('sessionProjections')
             const live = typeof projections?.snapshot === 'function'
@@ -1050,6 +957,18 @@ export function apply(ctx, config) {
               }
             }
           } catch {}
+          // ② A cold target has no live projection: fall back to the worklog ctxPct
+          // recorded at agent/disposed (same source blackpig_query uses). Still
+          // unknown when unreadable (advisory); a known value >=65% hard-blocks.
+          if (decision.state === 'unknown') {
+            try {
+              const record = readWorklogOf(targetId)
+              const pct = record?.ctxPct
+              if (typeof pct === 'number' && Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+                decision = occupancyDecision({ percent: pct, skip: false })
+              }
+            } catch {}
+          }
           if (!decision.eligible) {
             return {
               ok: false,
@@ -1062,8 +981,47 @@ export function apply(ctx, config) {
           }
         }
 
+        // ── 冷恢复（非活目标）前的 provider 闸①：与 `blackpig_start_task` 复用路径同判据 ──
+        // worker 冻在子会话日志 descriptor 里的 provider 若已从当前宿主卸载，冷恢复会在
+        // 第一个请求以 NO_ADAPTER 结束；投递本身却会成功（看起来 ok:true）。这里在中断/
+        // 选档/发送之前查 `llm.listProviders()`：只有明确「没有该 provider」才拦，读不到
+        // descriptor / llm 服务或查询失败一律放行（绝不因自身读取故障误伤正常发送）。
+        if (target.state === 'finished' || target.state === 'unknown') {
+          let providerGate = { ok: true }
+          try {
+            providerGate = await resumeProviderGate(ctx, targetId, exec?.signal)
+          } catch (error) {
+            warn(
+              'the send provider check threw; allowing the resume. Underlying error: ' +
+                (error instanceof Error ? error.message : String(error)),
+            )
+            providerGate = { ok: true }
+          }
+          if (providerGate.ok === false) {
+            const providerLabel = typeof providerGate.provider === 'string' ? providerGate.provider : '<unknown>'
+            const modelLabel = typeof providerGate.model === 'string' && providerGate.model !== '' ? providerGate.model : '<unknown>'
+            const registered = Array.isArray(providerGate.registered) && providerGate.registered.length > 0
+              ? providerGate.registered.join(', ')
+              : '(none)'
+            return {
+              ok: false,
+              refused: true,
+              reason:
+                `reuse-provider-unavailable: the provider "${providerLabel}" / model "${modelLabel}" frozen on worker ${targetId} ` +
+                'has no registered adapter in this host (currently registered providers: ' +
+                registered +
+                '). Cold-resume would use it, so this turn would end in `NO_ADAPTER`; nothing was sent and no interrupt was issued. ' +
+                'Use `blackpig_start_task` to start a new worker, or reselect a currently registered provider in the original ' +
+                "worker's session and send it a message again.",
+              interruptRequested: false,
+              interruptVerified: false,
+              targetState: target.state,
+            }
+          }
+        }
+
         // ── bp-schedule 修（队列）：跨入口按完整 childId 的互斥（选档 → 中断 → 发送）──
-        // 与 `blackpig_subagent_preset`(reuseId) 共享同一张占位表（完整 childId 为键）。
+        // 与 `blackpig_start_task` 的复用路径共享同一张占位表（完整 childId 为键）。
         // 在任何选档/状态读取之前占用；非阻塞，已被占用 ⇒ 明确冲突、不排队、不改档、
         // 不中断、不发消息；所有退出都在下面的 finally 释放。
         const releaseEffortLock = acquireChildEffortLock(targetId)
@@ -1081,32 +1039,15 @@ export function apply(ctx, config) {
         }
         try {
 
-        // ── bp-schedule：report_mode / reasoning_effort 闸（任何中断或发送之前）──────
+        // ── bp-schedule：reasoning_effort 闸（任何中断或发送之前）──────
         // 分类（用目标自己的状态，未知不猜）：
-        //   · CLOSE 控制调用（结构化 `close: true`）⇒ 已在上面早退，不要求新参数、不调档；
-        //   · 运行中或有排队输入 且 任务已绑定本次 task 的补充/纠错 ⇒ 两参数非必填、绝不调档；
-        //   · 其余（空闲/已结束目标、新任务、未绑定）⇒ 真实派活：report_mode 必填，多档模型
-        //     reasoning_effort 必填；需要换档时仅在目标空闲且无 pending 时调用宿主
-        //     selectModel（ancestor 授权 = 调用方本人，绝不冒充 user），确认返回后才继续发送。
-        // 走到这里 `close` 一定不是 true（控制调用已早退）；留着这个判定是为了万一分支
-        // 顺序被挪动，关账调用仍不会掉进调档/发信里。
-        const controlCall = args?.close === true
-        const reportModeRaw = args?.report_mode
-        const reportMode = normalizeReportMode(reportModeRaw)
-        if (reportModeRaw !== undefined && reportMode === '') {
-          return {
-            ok: false,
-            refused: true,
-            reason: `report-mode-invalid: report_mode ${JSON.stringify(reportModeRaw)} is not supported; allowed values: ${REPORT_MODES.join(', ')}. Nothing was sent`,
-            interruptRequested: false,
-            interruptVerified: false,
-            targetState: target.state,
-          }
-        }
+        //   · 运行中或有排队输入 且 任务已绑定本次 task 的补充/纠错 ⇒ 可省略 reasoning_effort、绝不调档；
+        //   · 其余（空闲/已结束目标、新任务、未绑定）⇒ 多档模型 reasoning_effort 必填；
+        //     需要换档时仅在目标空闲且无 pending 时调用宿主 selectModel
+        //     （ancestor 授权 = 调用方本人，绝不冒充 user），确认返回后才继续发送。
         let switchApplied = false
         let switchChosen
         let switchBefore
-        if (!controlCall) {
           const targetModelState = await inspectChildModel(ctx, targetId, exec?.signal)
           if (targetModelState.ok !== true) {
             return {
@@ -1122,18 +1063,6 @@ export function apply(ctx, config) {
           const supplementBusy = bound && busy
           const effortRaw = args?.reasoning_effort
           const effortAbsent = effortRaw === undefined || effortRaw === null || effortRaw === ''
-          if (!supplementBusy && reportMode === '') {
-            return {
-              ok: false,
-              refused: true,
-              reason:
-                `report-mode-required: report_mode is required for this send (one of ${REPORT_MODES.join(', ')}); it is optional only ` +
-                'for a pure supplement/steer to a BUSY worker on its already-bound task, or a `close: true` control call. Nothing was sent',
-              interruptRequested: false,
-              interruptVerified: false,
-              targetState: target.state,
-            }
-          }
           if (targetModelState.selection === null) {
             if (!(supplementBusy && effortAbsent)) {
               return {
@@ -1181,9 +1110,13 @@ export function apply(ctx, config) {
             // 发送**全部之前** —— 越顶的请求必须在任何副作用之前被拒。
             // 省略档位（忙碌同任务纯补充）⇒ `requested` 为空 ⇒ 判定回 `no-request`
             // （不是协调者控制的调档，不改行为）。没选上限 ⇒ 回 `none`，行为与改前一致。
+            // 上限按**实际目标模型**的 provider/model 读：模型池给该模型配了上限时用它，
+            // 否则 readCallerEffortCeiling 退回根覆盖口径；本次调用不更换模型。
             const sendCeilingState = await readCallerEffortCeiling(ctx, {
               agent: sender,
               sessionId: callerSessionId,
+              provider: targetModelState.selection.provider,
+              model: targetModelState.selection.model,
               signal: exec?.signal,
             })
             const ceilingVerdict = judgeEffortCeiling({
@@ -1258,8 +1191,6 @@ export function apply(ctx, config) {
               switchApplied = true
             }
           }
-        }
-
         let interruptRequested = false
         let interruptReason = ''
         if (shouldInterrupt) {
@@ -1282,8 +1213,8 @@ export function apply(ctx, config) {
         }
 
         // ── 闸②（2026-12-05）的基线：发送**之前**记下这个 worker 已结束到第几轮 ────
-        // 闸①（provider 可用性）在 `blackpig_subagent_preset` 的 reuse 分支里做；
-        // 本工具是**追加投递**路径（可以发给一个已经在跑的 worker），所以只上闸②：
+        // 闸①（provider 可用性）已在上面冷却恢复（非活目标）前做过；本工具是**追加投递**
+        // 路径（可以发给一个已经在跑的 worker），所以这里再上闸②：
         // 投递成功后短时窗回读，只认「同一轮内」新出现的 turn/end error。
         let baselineTurnEnd = 0
         let baselineTurnStart = 0
@@ -1299,26 +1230,17 @@ export function apply(ctx, config) {
         // 发送失败必须响亮：让调用方拿到原因，能改派。
         // 走 compat.callSendMessage：它是**唯一**的发送入口；这里已经有解析好的 id，
         // 用 resolvedId 交过去，避免二次解析（也避免新宿主下名字被当 id 直接发出去）。
-        // soft budget：追加是**加**到现有上限（绝不清零已用计数）；没有记录时按默认起步额度 +
-        // 本次追加建立一条新的进程内跟踪（重启后旧记录不存在，无法继承，明确不伪造历史用量）。
+        // soft budget：显式追加 token_limit 是**加**到现有额度（绝不清零已用计数）；没有记录时
+        // 无法继承旧额度/旧用量（重启后记录不存在），只在显式追加时以本次追加值建立一条新的
+        // 进程内跟踪，明确不伪造历史用量。没有记录也没有追加 ⇒ 不建记录、不加提示。
         const budgetStateBefore = budgetOf(targetId)
-        const addModel = budgetAdd.modelCalls
-        const addTool = budgetAdd.toolCalls
+        const addToken = budgetAdd.tokenAdd
         const budgetPreview = budgetStateBefore === undefined
-          ? initialBudgetRecord({
-            modelCalls: DEFAULT_BUDGET_MODEL_CALLS + addModel,
-            toolCalls: DEFAULT_BUDGET_TOOL_CALLS + addTool,
-          })
-          : {
-            ...budgetStateBefore,
-            modelLimit: budgetStateBefore.modelLimit + addModel,
-            toolLimit: budgetStateBefore.toolLimit + addTool,
-          }
-        const deliveredMessage = appendBudgetHint(
-          reportMode === '' ? args.message : withReportMode(args.message, reportMode),
-          budgetPreview,
-          { addedModel: addModel, addedTool: addTool },
-        )
+          ? (addToken > 0 ? initialBudgetRecord({ tokenLimit: addToken }) : undefined)
+          : (addToken > 0
+            ? { ...budgetStateBefore, tokenLimit: budgetStateBefore.tokenLimit + addToken }
+            : budgetStateBefore)
+        const deliveredMessage = appendBudgetHint(args.message, budgetPreview, { addedTokens: addToken })
         let sent
         try {
           sent = await callSendMessage(compatView.ctx, {
@@ -1387,16 +1309,19 @@ export function apply(ctx, config) {
         // soft budget：只有宿主已接纳（messageId 已确认）才提交追加/建账；被拒的发送不改余额。
         let sentBudgetRecord = budgetStateBefore
         try {
-          sentBudgetRecord = budgetStateBefore === undefined
-            ? beginWorkerBudget({
-              childId: targetId,
-              callerSessionId,
-              task: taskSlug,
-              roundId: roundIdOfChild(targetId),
-              modelCalls: budgetPreview.modelLimit,
-              toolCalls: budgetPreview.toolLimit,
-            })
-            : (addWorkerBudget({ childId: targetId, modelAdd: addModel, toolAdd: addTool }) ?? budgetStateBefore)
+          if (budgetStateBefore === undefined) {
+            sentBudgetRecord = addToken > 0
+              ? beginWorkerBudget({
+                childId: targetId,
+                callerSessionId,
+                task: taskSlug,
+                roundId: roundIdOfChild(targetId),
+                tokenLimit: addToken,
+              })
+              : undefined
+          } else {
+            sentBudgetRecord = addWorkerBudget({ childId: targetId, tokenAdd: addToken }) ?? budgetStateBefore
+          }
         } catch (error) {
           warn(
             'committing the soft-budget addition after an accepted send failed; the send itself succeeded. ' +
@@ -1436,7 +1361,7 @@ export function apply(ctx, config) {
         // 那时 `messageId` 早回来了、`steer` 也早唤醒了，但子会话会在**同一轮**里以
         // `turn/end error` 结束。只认「本轮新出现的」turn/end，窗口内没结束就保持 ok:true。
         //
-        // ⚠️ 与 `subtalk.mjs:605-608` 的回执语义注释不冲突：那条注释说的是
+        // ⚠️ 与工具描述里的回执语义注释不冲突：那条注释说的是
         // **messageId 只证明进收件箱**，仍然成立。这里补的是另一个事实来源 ——
         // 「回读子会话日志看到的本轮结局」，判据明确写进 reason，不冒充投递证明。
         let lateFailure = null
@@ -1466,9 +1391,8 @@ export function apply(ctx, config) {
             reason:
               `reuse-turn-failed: target worker ${targetId} ended this very turn after ${lateFailure.waitedMs} ms ` +
               `with an error: ${codeLabel} ${messageLabel}; messageId=${messageId} proves inbox admission only, ` +
-              'NOT that this turn ran. Nothing is retried automatically: use `fresh: true` on ' +
-              '`blackpig_subagent_preset` to start a new worker, or repair that provider\'s credential/quota ' +
-              'and send again.',
+              'NOT that this turn ran. Nothing is retried automatically: start a new worker with ' +
+              '`blackpig_start_task`, or repair that provider\'s credential/quota and send again.',
             messageId: String(messageId),
             interruptRequested,
             interruptVerified: false,
@@ -1527,7 +1451,7 @@ export function apply(ctx, config) {
     ctx.tools.register({
       name: INTERRUPT_TOOL_NAME,
       description:
-        'Stop the current turn of a worker delegated via `blackpig_subagent_preset`, keeping its inbox and ' +
+        'Stop the current turn of a worker started via `blackpig_start_task`, keeping its inbox and ' +
         'descendants intact. COORDINATOR-ONLY. CANNOT confirm the stop: the host returns nothing and ' +
         'an unknown/ended target is a silent no-op, so `stopRequested` + `verified=false` is never a ' +
         'claim it stopped; it checks existence first and refuses rather than faking success. ' +
@@ -1540,7 +1464,7 @@ export function apply(ctx, config) {
         properties: {
           agent_id: {
             type: 'string',
-            description: 'The `childSessionId` from `blackpig_subagent_preset`.',
+            description: 'The `childSessionId` from `blackpig_start_task`.',
           },
         },
         required: ['agent_id'],

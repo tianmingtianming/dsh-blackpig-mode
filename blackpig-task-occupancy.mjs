@@ -97,5 +97,5 @@ export function childHasDifferentTask(callerSessionId, task, childId) {
 
 export function rejectionMessage({ code, action, worker, pct }) {
   const suffix = typeof pct === 'number' ? ` (ctx ${pct}%)` : ''
-  return `${code}: worker ${String(worker).slice(0, 8)}${suffix} is at or above ${TASK_OCCUPANCY_MAX_PCT}% and cannot ${action}. It may finish work already bound to its task; use fresh:true for a new worker.`
+  return `${code}: worker ${String(worker).slice(0, 8)}${suffix} is at or above ${TASK_OCCUPANCY_MAX_PCT}% and cannot ${action}. It may finish work already bound to its task; use blackpig_start_task for a new worker.`
 }

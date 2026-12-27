@@ -2,7 +2,7 @@
  * blackpig-task-list — 协调者的问题清单：两个工具 + 进程内状态表 + 闸门的记分接口。
  *
  * 为什么单独一个模块（而不是塞进 `blackpig-roster.mjs` 的 `apply()`）：
- *   · 清单的**写入方**（这里注册的 `blackpig_new_task_list` / `blackpig_progress_update`）
+ *   · 清单的**写入方**（这里注册的 `blackpig_start_task` / `blackpig_progress_update`）
  *     与**读取方**（`blackpig-coverage-gate.mjs` 的 `agent/pre-step` 闸门）必须看见同一张表；
  *     两个模块分文件挂载（一个在 preset 的 `plugins` 里，一个在 profile 层 `- insert:`），
  *     靠 `globalThis[Symbol.for(...)]` 交换状态，不靠谁 import 谁，HMR 重载任一模块都不丢数据。
@@ -23,11 +23,13 @@
  */
 
 import { createHash } from 'node:crypto'
-import { MISSIONS_ITEMS_MAX, readMissions, missionMetricsLines, settledChildRecords } from './blackpig-missions.mjs'
+import { MISSIONS_ITEMS_MAX, closeMission, readMissions, missionMetricsLines, reactivateMissionRounds, rememberMissionWorkerDeadline, settleMissionWorker, settledChildRecords } from './blackpig-missions.mjs'
 // 待齐提醒的写入口（与 watchdog 同一个纯函数 / 同一份 globalThis 状态）：
 // `answered` / `dropped` 之后必须立刻重算，否则「0 running, 1 timeout」会留在快照里。
 import { clearIdleCheckReminder, setIdleCheckReminder, setPendingReminder } from './blackpig-ctx-reminder.mjs'
-import { budgetDisplayLineFor } from './blackpig-budget.mjs'
+import { BUDGET_TOKEN_LIMIT_MAX, budgetDisplayLineFor, budgetSummaryOf } from './blackpig-budget.mjs'
+// 首次派活的安全 helper（内部名册匹配 / grant / fingerprint / delegate）；模型不可见。
+import { startTaskThroughRoster } from './blackpig-roster.mjs'
 
 /**
  * 事后报告格式标注（2026-12-25）：captureLastReport 结算时算一次，静态展示，不拦截、不改写报告。
@@ -251,7 +253,7 @@ export function clearReportFormat(childId) {
 export const TASK_LIST_KEY = Symbol.for('dsh-blackpig-mode:task-list:v1')
 
 /** 新建清单的工具名 —— 单一权威来源（`cordis.patch.yml` / `guard-v10.mjs` / 闸门都从这里取）。 */
-export const NEW_TASK_LIST_TOOL = 'blackpig_new_task_list'
+export const NEW_TASK_LIST_TOOL = 'blackpig_start_task'
 
 /** 更新清单项的工具名 —— 单一权威来源。 */
 export const PROGRESS_UPDATE_TOOL = 'blackpig_progress_update'
@@ -268,8 +270,15 @@ export const TASK_LIST_MAX_ITEMS = 40
 /** 单条 `id` / `text` / `note` 的字符上限（按码点截断前先拒绝，超出给结构化错误）。 */
 export const TASK_TEXT_MAX = 300
 
-/** 派活登记到问题时，worker 的默认截止时长（10 分钟）。 */
-export const QUESTION_WORKER_DEFAULT_DEADLINE_MS = 10 * 60 * 1000
+/**
+ * 没有已存 `deadlineAt` 的 worker 的显式超时状态（2026-12-26）。
+ *
+ * `deadlineMs` 只有新 `blackpig_start_task` 显式派发路径要求显式值、无默认；恢复 /
+ * 旧 worker 迁移不得静默补 10 分钟。缺失截止时刻的旧 worker 保留 `running`（闸门与
+ * 提醒仍看得见它），但显式标 `timeoutDisabled: true`：超时扫描跳过，永不自动标 timeout，
+ * 只提醒、不停止 worker。
+ */
+export const QUESTION_WORKER_TIMEOUT_DISABLED = 'timeout-disabled'
 
 /** `deadlineMs` 的下限：低于 60 秒按 60 秒算（一次像样的活至少需要这么久）。 */
 export const QUESTION_WORKER_MIN_DEADLINE_MS = 60 * 1000
@@ -380,25 +389,6 @@ const MAX_ROUND_IDS = 1024
 const ANSWERED_WITHOUT_DISPATCH_MESSAGE =
   'Do not mark a task answered when no worker was ever dispatched for it. Either dispatch a worker for it, or drop it — claiming work that was never handed out is how "I sent it" becomes false.'
 
-/** 结项依据文案（英文，面向大脑；逐字不改）。 */
-const ANSWERED_NEEDS_BASIS_MESSAGE =
-  'Do not mark a task answered without separate non-empty, distinct `basis` (the worker, file:line, or command output) and `reason` (the trade-off or why it satisfies the task) string fields. `note` alone does not bypass this requirement. (answered-needs-basis)'
-
-/**
- * 校验结项的 `basis` 与 `reason` 两个独立字符串字段：
- * 各自去空白后非空、不超过上限、且不相同。不解析 `note` 或任何标记。
- */
-export function validateCompletionFields(basisRaw, reasonRaw) {
-  const basis = typeof basisRaw === 'string' ? basisRaw.trim() : ''
-  const reason = typeof reasonRaw === 'string' ? reasonRaw.trim() : ''
-  if (basis === '' || reason === '') return { ok: false }
-  if (basis.length > TASK_TEXT_MAX || reason.length > TASK_TEXT_MAX) {
-    return { ok: false, tooLong: true, basisLen: basis.length, reasonLen: reason.length }
-  }
-  if (basis === reason) return { ok: false }
-  return { ok: true, basis, reason }
-}
-
 /**
  * 工具输出契约。
  *
@@ -426,8 +416,6 @@ const OUTPUT_SCHEMA = {
           task: { type: 'string', description: 'Optional durable task slug bound to this question; used to validate reuse/direct-send associations.' },
           status: { type: 'string' },
           note: { type: 'string' },
-          basis: { type: 'string' },
-          reason: { type: 'string' },
           workers: {
             type: 'array',
             description: 'Every worker dispatched for this question, in dispatch order (one childSessionId per entry).',
@@ -438,8 +426,31 @@ const OUTPUT_SCHEMA = {
                 childSessionId: { type: 'string' },
                 status: { type: 'string', description: 'running | reported | failed | empty-report | timeout.' },
                 startedAt: { type: 'number', description: 'Dispatch time (ms since epoch).' },
-                deadlineAt: { type: 'number', description: 'After this instant the scanner marks the worker timeout (ms since epoch).' },
+                deadlineAt: { type: 'number', description: 'Stored absolute deadline (ms since epoch); after this instant the scanner marks the worker timeout. Absent on a timeout-disabled worker.' },
+                timeoutDisabled: { type: 'boolean', description: 'True when the worker has no stored deadlineAt: timeout scanning is disabled for it (no automatic timeout mark); it is still shown as running and never stopped.' },
                 settledAt: { type: 'number', description: 'Settlement time (ms since epoch); absent while running.' },
+                budget: {
+                  type: 'object',
+                  description: 'Per-worker soft token budget (in-process record only; absent when no record exists).',
+                  additionalProperties: false,
+                  properties: {
+                    text: { type: 'string', description: 'One-line human-readable budget summary, including token breakdown, usage completeness and status.' },
+                    tokensUsed: { type: 'integer', description: 'Total tokens used (input + cacheRead + cacheWrite + output).' },
+                    tokenLimit: { type: 'integer', description: 'Explicit token_limit (0 when unset).' },
+                    tokensRemaining: { type: 'integer', description: 'Remaining tokens, floored at 0.' },
+                    status: { type: 'string', enum: ['under-limit', 'near-limit', 'over-limit'], description: 'Soft status; never an automatic stop.' },
+                    tokensInput: { type: 'integer' },
+                    tokensCacheRead: { type: 'integer' },
+                    tokensCacheWrite: { type: 'integer' },
+                    tokensOutput: { type: 'integer' },
+                    modelCalls: { type: 'integer', description: 'Observed model calls (auxiliary).' },
+                    toolCalls: { type: 'integer', description: 'Observed tool calls (auxiliary).' },
+                    stepsObserved: { type: 'integer', description: 'Coarse count of agent/pre-step observations, not host-exact steps.' },
+                    usageCalls: { type: 'integer', description: 'Model calls that carried usable usage.' },
+                    usageMissing: { type: 'integer', description: 'Model calls that carried no usable usage.' },
+                  },
+                  required: ['text', 'tokensUsed', 'tokenLimit', 'tokensRemaining', 'status', 'tokensInput', 'tokensCacheRead', 'tokensCacheWrite', 'tokensOutput', 'modelCalls', 'toolCalls', 'stepsObserved', 'usageCalls', 'usageMissing'],
+                },
               },
               required: ['childSessionId', 'status'],
             },
@@ -456,6 +467,18 @@ const OUTPUT_SCHEMA = {
       type: 'array',
       items: { type: 'string' },
       description: 'Present ONLY when items were kept because the new call omitted them.',
+    },
+    childSessionId: { type: 'string', description: 'Durable child session id, present only on a successful dispatch.' },
+    stop: { type: 'boolean', description: 'True when the caller must not retry this call.' },
+    nextAction: { type: 'string', description: 'What to do instead, when a refusal is recoverable.' },
+    degraded: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Present ONLY when something degraded; absence means nothing degraded.',
+    },
+    evidence: {
+      type: 'object',
+      description: 'Provenance of the delegation claim; `level: mount-only` means the child was started but the runtime mount was not independently observed.',
     },
   },
   required: ['ok', 'message'],
@@ -622,18 +645,23 @@ function evictTaskSessions(keepSessionId) {
  *
  * 为什么不是把整张清单落盘：清单是本回合的产物（模块头：不进磁盘、不跨进程；闸门
  * `taskListUpdatedThisTurn` 也按「本回合整理过没有」判）。`answered`/`dropped`、
- * `basis`/`reason`、`note`、`request`、`firstSeenTurn` 这些字段没有耐久来源，重建不出来，
+ * `note`、`request`、`firstSeenTurn` 这些字段没有耐久来源，重建不出来，
  * 也不该猜。唯一会静默丢掉的危险事实是「这个问题名下还有一个没回来的 worker」——
  * 它决定 `answered` 硬闸（未齐不许标完成），而那份事实在台账里有。
  *
  * 恢复判据（全部满足才建条，宁可不恢复也不复活死账）：
  *   · 本会话**还没有**内存桶（已有桶绝不覆盖：恢复只发生一次，之后完全按内存态走）；
  *   · 台账可读（`readable === true`；读不到 / 不存在 ⇒ 什么都不做，保持 `no-list`）；
- *   · 台账条目有非空 `childId` 与正 `dispatchedAt`，且**没有 `reportAt`**（报告已到的不必恢复）；
- *   · `dispatchedAt + 默认截止` 还没到（已过期的不复活成 `running`：那就是超时降级，不是恢复）。
+ *   · 台账条目有非空 `childId` 与正 `dispatchedAt`，且仍是未结算的活动记录：`state`
+ *     缺省 / `open` / `running`，没有 `reportAt`，也没有 `settledAt`；`reported` /
+ *     `failed` / `timeout` / `empty-report` / `closed` / `dropped` 等终态一律不恢复；
+ *   · 台账条目自带已存的 `deadlineAt`（有限正数）时，它必须还没到（已过期的不复活成
+ *     `running`：那就是超时降级，不是恢复）；**缺失 / 非法的 `deadlineAt` 不补默认 10 分钟**，
+ *     该 worker 以显式 `timeoutDisabled: true`（`timeout-disabled`）恢复：扫描不自动标
+ *     timeout，但 running 提醒与 `answered` 闸门仍看得见它。
  *
  * 重建出的条目：`{ id: <task slug>, text: <brief 摘录或 slug>, status: 'checking', task,
- * updatedAt: dispatchedAt, workers: [{ childSessionId, status: 'running', startedAt, deadlineAt }] }`。
+ * updatedAt: dispatchedAt, workers: [{ childSessionId, status: 'running', startedAt, deadlineAt? | timeoutDisabled: true }] }`。
  * **刻意不带 `roundId`**：旧宿主的 runId 属于上一次驻留，重启后宿主会发新的 runId；带上旧
  * 轮次会让带 `roundId` 的 `settleQuestionWorker` 把这条真人报告当成旧轮迟到而拒掉。
  * 条目状态取 `checking`（派活成功时本来就是自动 checking；台账记不了后来的人工状态）。
@@ -657,16 +685,25 @@ export function recoverTaskListFromLedger(sessionId, options = {}) {
   }
   if (ledger?.readable !== true || !Array.isArray(ledger.items)) return undefined
   const rows = []
+  let timeoutDisabledCount = 0
+  const recoverableStates = new Set(['open', 'running'])
   for (const row of ledger.items) {
     if (row === null || typeof row !== 'object') continue
     const slug = typeof row.task === 'string' ? row.task.trim() : ''
     const childId = typeof row.childId === 'string' ? row.childId.trim() : ''
     if (slug === '' || childId === '') continue
+    const state = typeof row.state === 'string' && row.state.trim() !== '' ? row.state.trim().toLowerCase() : 'open'
+    if (!recoverableStates.has(state)) continue
     if (Number.isFinite(row.reportAt) && row.reportAt > 0) continue
+    if (Number.isFinite(row.settledAt) && row.settledAt > 0) continue
     const dispatchedAt = Number.isFinite(row.dispatchedAt) && row.dispatchedAt > 0 ? row.dispatchedAt : 0
     if (dispatchedAt <= 0) continue
-    const deadlineAt = dispatchedAt + QUESTION_WORKER_DEFAULT_DEADLINE_MS
-    if (now > deadlineAt) continue
+    // 只认已存的绝对截止时刻；没有就不猜、不补默认 10 分钟（缺失 ⇒ 显式 timeout-disabled）。
+    // 记录里存过 timeoutDisabled:true 且没有可用 deadlineAt 时同样落成 timeout-disabled；
+    // 两者同时出现时以有效 deadlineAt 为准（与 ensureWorkersOf 的清标记口径一致）。
+    const deadlineAt = typeof row.deadlineAt === 'number' && Number.isFinite(row.deadlineAt) && row.deadlineAt > 0 ? row.deadlineAt : undefined
+    if (deadlineAt !== undefined && now > deadlineAt) continue
+    if (deadlineAt === undefined) timeoutDisabledCount += 1
     rows.push({ slug, childId, dispatchedAt, deadlineAt, brief: typeof row.brief === 'string' ? row.brief.trim() : '' })
   }
   if (rows.length === 0) return undefined
@@ -682,7 +719,12 @@ export function recoverTaskListFromLedger(sessionId, options = {}) {
       status: 'checking',
       task: row.slug,
       updatedAt: row.dispatchedAt,
-      workers: [{ childSessionId: row.childId, status: QUESTION_WORKER_RUNNING, startedAt: row.dispatchedAt, deadlineAt: row.deadlineAt }],
+      workers: [{
+        childSessionId: row.childId,
+        status: QUESTION_WORKER_RUNNING,
+        startedAt: row.dispatchedAt,
+        ...row.deadlineAt === undefined ? { timeoutDisabled: true } : { deadlineAt: row.deadlineAt },
+      }],
     })
   }
   const bucket = { items, turn: 0 }
@@ -697,7 +739,10 @@ export function recoverTaskListFromLedger(sessionId, options = {}) {
     try {
       options.warn(
         `recovered ${items.length} in-flight item(s) from the dispatch ledger after a restart: ` +
-          items.map((item) => String(item.id)).join(', '),
+          items.map((item) => String(item.id)).join(', ') +
+          (timeoutDisabledCount > 0
+            ? ` (${timeoutDisabledCount} without a stored deadlineAt: timeout-disabled; no default deadline invented)`
+            : ''),
       )
     } catch {
       // 日志失败不影响恢复本身。
@@ -813,7 +858,9 @@ export function formatTimeoutElapsed(ms) {
  *
  * 旧形状 `worker: <childSessionId>`（`checking` 时代留下的）迁移成一条
  * `running`：它当前确实被当成「在做」的东西，`startedAt` 取条目最后更新时间
- * 或当下（旧数据没有派活时刻，宁可让它早点超时也不伪造一个更早的时间）。
+ * 或当下（旧数据没有派活时刻）。旧数据从没存过 `deadlineAt`，**不猜、不补默认 10 分钟**：
+ * 该 worker 显式标 `timeoutDisabled: true`（`timeout-disabled`），扫描跳过，
+ * 只保留 running 闸与提醒。
  *
  * @param item - 清单条目。
  * @param now - 当前时刻（ms）。
@@ -829,10 +876,17 @@ function ensureWorkersOf(item, now) {
         childSessionId,
         status: QUESTION_WORKER_RUNNING,
         startedAt,
-        deadlineAt: startedAt + QUESTION_WORKER_DEFAULT_DEADLINE_MS,
+        timeoutDisabled: true,
       })
     }
     delete item.worker
+  }
+  // 旧内存态 / 外部写入的 worker 若没有可用 deadlineAt，也显式标 timeout-disabled；
+  // 有已存 deadlineAt 的 worker 清掉旧标记（显式截止时刻优先）。
+  for (const worker of item.workers) {
+    if (worker === null || typeof worker !== 'object') continue
+    if (storedDeadlineAtOf(worker) === undefined) worker.timeoutDisabled = true
+    else if (worker.timeoutDisabled === true) delete worker.timeoutDisabled
   }
   return item.workers
 }
@@ -899,26 +953,53 @@ export function inheritableQuestionOf(sessionId) {
 }
 
 /**
- * 规范化 `deadlineMs`：非正数 / 非有限数用默认 10 分钟，低于 60 秒按 60 秒。
+ * 规范化 `deadlineMs`：必须是显式正数（无默认，不回退 10 分钟），低于 60 秒按 60 秒。
  *
  * @param raw - 调用方传入的 `deadlineMs`。
- * @returns 生效的毫秒数。
+ * @returns 生效的毫秒数；缺失 / 非正 / 非有限数返回 `null`（调用方显式拒绝或保留原值）。
  */
 export function resolveQuestionDeadlineMs(raw) {
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return QUESTION_WORKER_DEFAULT_DEADLINE_MS
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return null
   return Math.max(QUESTION_WORKER_MIN_DEADLINE_MS, Math.trunc(raw))
+}
+
+/**
+ * worker 上已存的绝对截止时刻（有限正数）；缺失 / 非法一律 `undefined`，绝不补默认。
+ *
+ * @param worker - 清单条目下的 worker 记录。
+ * @returns 毫秒时间戳或 `undefined`。
+ */
+function storedDeadlineAtOf(worker) {
+  const at = worker?.deadlineAt
+  return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : undefined
+}
+
+/**
+ * worker 是否处于显式 `timeout-disabled`：超时扫描不碰它，只保留 running 提醒与闸门。
+ * 旧内存态里没有 `timeoutDisabled` 标记、也没有可用 `deadlineAt` 的 worker 同样按此处理。
+ *
+ * @param worker - 清单条目下的 worker 记录。
+ * @returns 是否禁用自动超时标记。
+ */
+export function isQuestionWorkerTimeoutDisabled(worker) {
+  if (worker === null || typeof worker !== 'object') return false
+  return worker.timeoutDisabled === true || storedDeadlineAtOf(worker) === undefined
 }
 
 /**
  * 派活成功后把 childSessionId 登记到问题条目下（**数组**，一条问题可挂多个 worker）。
  *
  * 同一条 childSessionId 再次登记（reuseId 冷恢复）不会新增第二条：把它的
- * `startedAt` / `deadlineAt` 刷新为本次，状态回到 `running`，旧的结算时间清掉。
+ * `startedAt` 刷新为本次，状态回到 `running`，旧的结算时间清掉。截止时刻只在本次
+ * 显式给出时才刷新（`deadlineAt` 绝对时刻，或 `deadlineMs` 配合 `now` 换算）；
+ * 没有新显式值时保留已存 `deadlineAt` / `timeoutDisabled`，不补默认。
+ * 新登记必须带显式截止值：`deadlineAt`（有限正数绝对毫秒）优先，否则
+ * `now + resolveQuestionDeadlineMs(deadlineMs)`；两者都没有返回 `deadline-required`。
  *
  * @param sessionId - 协调者会话 id。
  * @param questionId - 清单条目 id。
  * @param childSessionId - 宿主返回的子会话 id。
- * @param options - `{ deadlineMs?, now? }`。
+ * @param options - `{ deadlineMs?, deadlineAt?, now?, roundId? }`。
  * @returns `{ ok: true, questionId, item, workers, running, line }` 或 `{ ok: false, reason, message }`。
  */
 export function registerQuestionWorker(sessionId, questionId, childSessionId, options = {}) {
@@ -938,23 +1019,55 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
     }
   }
   const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  // 显式绝对截止时刻（roster 按派发时刻算好后传入）优先；非法值视同未给，不猜。
+  const explicitDeadlineAt = storedDeadlineAtOf({ deadlineAt: options.deadlineAt })
+  const resolvedDeadlineMs = resolveQuestionDeadlineMs(options.deadlineMs)
+  const requestedDeadlineAt = explicitDeadlineAt !== undefined
+    ? explicitDeadlineAt
+    : (resolvedDeadlineMs === null ? null : now + resolvedDeadlineMs)
+  const roundId = typeof options.roundId === 'string' && options.roundId !== '' ? options.roundId : ''
+  const existingWorkers = Array.isArray(item.workers) ? item.workers : []
+  const hasExisting = existingWorkers.some((worker) => worker?.childSessionId === childId)
+  // 新 worker 必须有显式截止值（无默认）；已挂在该问题下的 worker 复用 / 续跑时
+  // 没有新显式值就保留旧值，不因缺参拒绝也不补默认。
+  if (!hasExisting && requestedDeadlineAt === null) {
+    return {
+      ok: false,
+      reason: 'deadline-required',
+      message: 'deadlineMs is required (a positive number of milliseconds) and has no default; nothing was registered.',
+    }
+  }
   const workers = ensureWorkersOf(item, now)
   let entry = workers.find((worker) => worker?.childSessionId === childId)
-  const roundId = typeof options.roundId === 'string' && options.roundId !== '' ? options.roundId : ''
   if (entry === undefined) {
     entry = {
-      childSessionId: childId, status: QUESTION_WORKER_RUNNING, startedAt: now, deadlineAt: now + resolveQuestionDeadlineMs(options.deadlineMs),
+      childSessionId: childId, status: QUESTION_WORKER_RUNNING, startedAt: now, deadlineAt: requestedDeadlineAt,
       ...roundId === '' ? {} : { roundId },
     }
     workers.push(entry)
   } else {
     entry.status = QUESTION_WORKER_RUNNING
     entry.startedAt = now
-    entry.deadlineAt = now + resolveQuestionDeadlineMs(options.deadlineMs)
+    // 只有本次显式给出的截止值才刷新；没有新值保留已存 deadlineAt / timeoutDisabled。
+    if (requestedDeadlineAt !== null) {
+      entry.deadlineAt = requestedDeadlineAt
+      delete entry.timeoutDisabled
+    }
     if (roundId !== '') entry.roundId = roundId
     delete entry.settledAt
     delete entry.settledReason
   }
+  // 2026-12-26：worker 的截止字段要随派活台账落盘，重启恢复才读得到。
+  // register 先于 roster 的 recordDispatch 执行；这里把刚算出的字段交给它写进同一条台账
+  // （显式 deadlineAt 由 roster 同时直接传给 recordDispatch，两处同一数值；这里保留
+  // 进程内一次性交接以兼容其它调用方）。没有有效 deadlineAt 的 worker 只留
+  // timeoutDisabled:true；台账写失败不影响登记本身。
+  rememberMissionWorkerDeadline({
+    callerSessionId: sessionId,
+    childId,
+    deadlineAt: storedDeadlineAtOf(entry),
+    ...storedDeadlineAtOf(entry) === undefined ? { timeoutDisabled: true } : {},
+  })
   item.updatedAt = now
   const running = workers.filter((worker) => worker?.status === QUESTION_WORKER_RUNNING).length
   // 新 worker 有新 deadline ⇒ 没有定时器就建一个（不依赖看门狗是否装上）。
@@ -976,10 +1089,11 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
  * 这是**新一轮开工**，不是用迟到片段改写上一轮结算：同一 childSessionId 可以
  * 同时挂在多个问题下，所以必须遍历全部问题。`dropped` 的问题永不重开；
  * `answered` 的条目**回退成 `checking`**（续派 = 这件事又有活人在做了，面板不能
- * 继续显示「已完成」），上一轮答复专用的 `basis` / `reason` 一并清掉，免得旧依据
- * 挂在一个未结条目上冒充本轮结论。
- * 与 `registerQuestionWorker` 同口径，刷新 `startedAt` / `deadlineAt`、清 settledAt /
- * settledReason；running 的 worker 也重新计时（新的 accepted 消息是新的工作）。
+ * 继续显示「已完成」）。
+ * 与 `registerQuestionWorker` 同口径，刷新 `startedAt`、清 settledAt / settledReason；
+ * running 的 worker 也重新计时（新的 accepted 消息是新的工作）。`deadlineMs` 只有显式
+ * 传入时才刷新 `deadlineAt = now + deadlineMs`；未传时保留已存 `deadlineAt`（不补默认），
+ * 缺失则保持 / 标 `timeoutDisabled: true`（`timeout-disabled`）。
  * 没有挂该 child 的问题时是纯 no-op；只改进程内清单并立即重算待齐提醒。
  *
  * @param sessionId - 协调者会话 id（清单所有者）。
@@ -1014,7 +1128,12 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
       touched = true
       worker.status = QUESTION_WORKER_RUNNING
       worker.startedAt = now
-      worker.deadlineAt = now + deadlineMs
+      if (deadlineMs !== null) {
+        worker.deadlineAt = now + deadlineMs
+        delete worker.timeoutDisabled
+      } else if (storedDeadlineAtOf(worker) === undefined) {
+        worker.timeoutDisabled = true
+      }
       if (roundId !== '') worker.roundId = roundId
       delete worker.settledAt
       delete worker.settledReason
@@ -1022,16 +1141,29 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
     if (touched) {
       if (item.status === 'answered') {
         item.status = 'checking'
-        delete item.basis
-        delete item.reason
       }
       item.updatedAt = now
       const id = String(item.id)
       if (!questionIds.includes(id)) questionIds.push(id)
     }
   }
+  if (matched > 0) {
+    // 新派活 / accepted 续跑把 worker 重新变成 running：台账也必须回到未结算的 open，
+    // 否则进程在续跑期间重启时，恢复路径会拿上一轮的 failed/timeout 终态拒绝恢复。
+    try {
+      reactivateMissionRounds({
+        callerSessionId: sessionId,
+        childId,
+        roundId,
+        ...typeof options?.warn === 'function' ? { warn: options.warn } : {},
+      })
+    } catch {
+      // 台账侧重开失败不阻断内存里的重登记。
+    }
+  }
   if (matched === 0) return { ok: true, matched: 0, questionIds: [], text: '' }
-  // accepted 续跑刷新了 deadline ⇒ 同样顺手 ensure 定时器。
+  // accepted 续跑只在有已存或显式 deadline 时才刷新 ⇒ 同样顺手 ensure 定时器
+  // （timeout-disabled 没有截止时刻，扫描会跳过，幂等）。
   armQuestionTimeoutSweep()
   let text = ''
   try {
@@ -1107,8 +1239,27 @@ export function settleQuestionWorker(sessionId, childSessionId, status, options 
   if (childId === '') return { ok: false, reason: 'no-child' }
   const allowed = new Set([QUESTION_WORKER_REPORTED, QUESTION_WORKER_FAILED, QUESTION_WORKER_EMPTY_REPORT, QUESTION_WORKER_TIMEOUT, QUESTION_WORKER_READ_ERROR])
   if (!allowed.has(status)) return { ok: false, reason: 'bad-status' }
+  const ledgerRoundFromOptions = typeof options.roundId === 'string' && options.roundId !== '' ? options.roundId : ''
+  const markLedger = (round) => {
+    try {
+      settleMissionWorker({
+        callerSessionId: sessionId,
+        childId,
+        state: status,
+        at: typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : undefined,
+        roundId: round,
+        ...typeof options.warn === 'function' ? { warn: options.warn } : {},
+      })
+    } catch {
+      // 台账是旁路：写失败不能把已经发生的结算改成失败。
+    }
+  }
   const bucket = taskListOf(sessionId)
-  if (bucket === undefined) return { ok: false, reason: 'no-list' }
+  if (bucket === undefined) {
+    // 内存里没有桶（重启后清单尚未恢复）也要把结算事实落进台账，避免后续恢复复活它。
+    markLedger(ledgerRoundFromOptions)
+    return { ok: false, reason: 'no-list' }
+  }
   const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
   const roundId = typeof options.roundId === 'string' && options.roundId !== '' ? options.roundId : ''
   const matches = []
@@ -1122,7 +1273,10 @@ export function settleQuestionWorker(sessionId, childSessionId, status, options 
       matches.push({ item, entry })
     }
   }
-  if (matches.length === 0) return { ok: false, reason: 'worker-unknown' }
+  if (matches.length === 0) {
+    markLedger(ledgerRoundFromOptions)
+    return { ok: false, reason: 'worker-unknown' }
+  }
   const settled = []
   for (const match of matches) {
     const current = match.entry.status
@@ -1145,6 +1299,9 @@ export function settleQuestionWorker(sessionId, childSessionId, status, options 
       status: matches[0].entry.status,
     }
   }
+  const ledgerRound = ledgerRoundFromOptions ||
+    (typeof settled[0].entry.roundId === 'string' && settled[0].entry.roundId !== '' ? settled[0].entry.roundId : '')
+  markLedger(ledgerRound)
   const questionIds = [...new Set(settled.map((match) => String(match.item.id)))]
   return {
     ok: true,
@@ -1296,6 +1453,10 @@ export function questionWorkerLine(item, now) {
   } else {
     parts.push('0 running')
   }
+  const timeoutDisabledRunning = running.filter((worker) => isQuestionWorkerTimeoutDisabled(worker)).length
+  if (timeoutDisabledRunning > 0) {
+    parts.push(`${timeoutDisabledRunning} timeout-disabled (no stored deadline; the worker is not stopped and may still be running)`)
+  }
   if (failed > 0) parts.push(`${failed} failed`)
   if (emptyReport > 0) parts.push(`${emptyReport} empty-report`)
   if (readError > 0) parts.push(`${readError} read-error (the report could not be read; the worker is not failed or empty)`)
@@ -1429,11 +1590,24 @@ export function sweepQuestionTimeouts(now) {
             let changed = false
             for (const worker of workers) {
               if (worker?.status !== QUESTION_WORKER_RUNNING) continue
-              if (typeof worker.deadlineAt !== 'number' || !Number.isFinite(worker.deadlineAt)) continue
+              // 显式 timeout-disabled / 没有已存 deadlineAt 的 worker 不参与自动超时标记；
+              // 它们仍是 running：提醒与 answered 闸门照旧，只提醒、不停止。
+              if (isQuestionWorkerTimeoutDisabled(worker)) continue
               if (at <= worker.deadlineAt) continue
               worker.status = QUESTION_WORKER_TIMEOUT
               worker.settledAt = at
               changed = true
+              try {
+                settleMissionWorker({
+                  callerSessionId: sessionId,
+                  childId: String(worker.childSessionId ?? ''),
+                  state: QUESTION_WORKER_TIMEOUT,
+                  at,
+                  roundId: typeof worker.roundId === 'string' ? worker.roundId : undefined,
+                })
+              } catch {
+                // 超时标记先落在内存；台账旁路失败不阻断扫描。
+              }
               hits.push({
                 sessionId,
                 questionId: String(item.id),
@@ -1879,26 +2053,6 @@ export function validateUpdates(raw) {
     if (note.length > TASK_TEXT_MAX) {
       return { ok: false, reason: 'updates-invalid', message: `updates[${i}].note is ${note.length} chars; the cap is ${TASK_TEXT_MAX}.` }
     }
-    const childSessionId = typeof entry.childSessionId === 'string' ? entry.childSessionId.trim() : ''
-    if (entry.status === 'checking' && childSessionId === '') {
-      return {
-        ok: false,
-        reason: 'checking-needs-worker',
-        message: 'marking a task in progress requires a childSessionId from a dispatch receipt, and that id must be in this conversation\'s dispatch ledger; without a worker the entry is not a dispatch.',
-      }
-    }
-    if (entry.status === 'answered') {
-      const check = validateCompletionFields(entry.basis, entry.reason)
-      if (!check.ok) {
-        return {
-          ok: false,
-          reason: check.tooLong ? 'updates-invalid' : 'answered-needs-basis',
-          message: check.tooLong
-            ? `updates[${i}].basis/reason exceeds ${TASK_TEXT_MAX} chars.`
-            : ANSWERED_NEEDS_BASIS_MESSAGE,
-        }
-      }
-    }
     // 2026-12-17（agent-17）：`deferred` 是**明确暂缓**的唯一合法写法 —— 必须有
     // note 点名在等的事实/依赖；没有 note 的「暂缓」会变成又一个口头说等，所以拒绝。
     if (entry.status === 'deferred' && note === '') {
@@ -1908,22 +2062,17 @@ export function validateUpdates(raw) {
         message: 'Marking a task deferred requires a note naming what it waits on (a file, a person, a command, a decision). Without one it is just a prose promise, not a wait.',
       }
     }
-    const basis = typeof entry.basis === 'string' ? entry.basis.trim() : ''
-    const reason = typeof entry.reason === 'string' ? entry.reason.trim() : ''
     updates.push({
       id,
       status: entry.status,
       ...note === '' ? {} : { note },
-      ...basis === '' ? {} : { basis },
-      ...reason === '' ? {} : { reason },
-      ...childSessionId === '' ? {} : { childSessionId },
     })
   }
   return { ok: true, updates }
 }
 
 /**
- * 合并语义（`blackpig_new_task_list` 不许减少已有项）：
+ * 合并语义（`blackpig_start_task` 不许减少已有项）：
  *   · 同名 id 覆盖（text 用新值，status 保留旧值 —— 重建清单不该把已答的项打回 open）；
  *   · 新 id 追加到末尾；
  *   · 旧清单里有、本次没给的项**原样保留**，并把它们的 id 列进 `kept`。
@@ -2022,8 +2171,6 @@ function toOutputItems(items) {
     status: String(item?.status ?? 'open'),
     ...typeof item?.task === 'string' && item.task !== '' ? { task: item.task } : {},
     ...typeof item?.note === 'string' && item.note !== '' ? { note: item.note } : {},
-    ...typeof item?.basis === 'string' && item.basis !== '' ? { basis: item.basis } : {},
-    ...typeof item?.reason === 'string' && item.reason !== '' ? { reason: item.reason } : {},
     ...Array.isArray(item?.workers) && item.workers.length > 0
       ? {
         workers: item.workers.map((worker) => ({
@@ -2031,7 +2178,12 @@ function toOutputItems(items) {
           status: String(worker?.status ?? QUESTION_WORKER_RUNNING),
           ...Number.isFinite(worker?.startedAt) ? { startedAt: worker.startedAt } : {},
           ...Number.isFinite(worker?.deadlineAt) ? { deadlineAt: worker.deadlineAt } : {},
+          ...isQuestionWorkerTimeoutDisabled(worker) ? { timeoutDisabled: true } : {},
           ...Number.isFinite(worker?.settledAt) ? { settledAt: worker.settledAt } : {},
+          ...(() => {
+            const budget = budgetSummaryOf(String(worker?.childSessionId ?? ''))
+            return budget === undefined ? {} : { budget }
+          })(),
         })),
       }
       : {},
@@ -2107,14 +2259,23 @@ const UPDATE_TOOL_DESCRIPTION =
   'Move entries of this turn\'s task list to a new status: `answered` (you have the answer), `checking` (a worker is ' +
   'verifying), `needs_user` (blocked on the user), `deferred` (explicitly paused on a named external dependency; `note` ' +
   'must say what), `open` (release a `deferred`/`needs_user` item back to pending), `dropped` (no longer asked). Call it before answering when this ' +
-  'turn CONTINUES work already listed. `id` must be an id from `blackpig_new_task_list` or a previous receipt; ' +
+  'turn CONTINUES work already listed. `id` must be an id from `blackpig_start_task` or a previous receipt; ' +
   'an unknown id is refused and the receipt names the ids that exist. Use `note` for the one-line why (optional). ' +
-  'A `checking` update must carry `childSessionId` from the dispatch receipt. ' +
+  '`checking` is set automatically when a worker is dispatched, so you do not need to pass a childSessionId. ' +
   '`answered` is refused with `question-workers-pending` while any worker registered on that entry is still running; ' +
   'the refusal names each worker and how long it has run. Workers that failed, returned an empty report, or passed ' +
   'their deadline are already settled (timeout only downgrades) and do not block `answered`. ' +
-  'A never-dispatched `open` entry cannot jump to `answered` (`answered-without-dispatch`): dispatch a worker for it or drop it. ' +
-  'Every `answered` update requires separate non-empty, distinct `basis` (worker, file:line, or command output) and `reason` (the trade-off or why it satisfies the task) string fields (`answered-needs-basis`); `note` alone does not bypass this.'
+  'A never-dispatched `open` entry cannot jump to `answered` (`answered-without-dispatch`): dispatch a worker for it or drop it.'
+
+/** 首次任务派活工具（`blackpig_start_task`）的模型可见说明。 */
+const START_TOOL_DESCRIPTION =
+  'Start ONE new worker for this task (one worker per call), optionally creating/updating the task list first with `items`. ' +
+  'Pass `tools.indices` (and/or `skills.indices`) from `blackpig_query()` (the numbered roster) so the system picks the first minimal covering mode internally - never pass a preset or mode code. ' +
+  '`brief` must contain TASK: / INPUT: / OUT: sections. `budget: { token_limit }` is required with an explicit positive integer (no default). ' +
+  '`deadlineMs` is required with an explicit positive millisecond value (no default). `model_index` is required: the 1-based index of the model chosen from the user-selected global model pool (1 = first selected model). ' +
+  '`reasoning_effort` stays under the user\'s per-model ceiling. The brief is self-contained; the worker cannot see this conversation. ' +
+  'A successful dispatch receipt always contains `childSessionId`; no `childSessionId` means nothing was dispatched. ' +
+  'For follow-ups to an existing worker use `blackpig_send_to_subagent`; mark conclusions with `blackpig_progress_update`.'
 
 /**
  * 注册两个清单工具。
@@ -2126,7 +2287,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
   try {
     ctx.tools.register({
       name: NEW_TASK_LIST_TOOL,
-      description: NEW_TOOL_DESCRIPTION,
+      description: START_TOOL_DESCRIPTION,
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -2151,8 +2312,64 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             type: 'boolean',
             description: 'Pass true for the FULL list (all items, including unchanged completed ones, plus kept ids). Default returns only changes, unfinished items and anomalies.',
           },
+          tools: {
+            type: 'object',
+            additionalProperties: false,
+            description: 'The numbered tools this job needs (indices from the roster); required when dispatching.',
+            properties: {
+              indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } },
+              names: { type: 'array', items: { type: 'string' } },
+            },
+          },
+          skills: {
+            type: 'object',
+            additionalProperties: false,
+            description: 'Optional numbered skills this job needs; empty indices/names do not count as a selection.',
+            properties: {
+              indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } },
+              names: { type: 'array', items: { type: 'string' } },
+            },
+          },
+          brief: {
+            type: 'string',
+            description: 'The complete, self-contained task, labelled `TASK:` / `INPUT:` / `OUT:`. The worker cannot see this conversation; name absolute paths in INPUT and required RESULT / EVIDENCE / FILES in OUT.',
+          },
+          task: {
+            type: 'string',
+            description: 'Stable task slug [a-z0-9._-] <=64 for this job (required when dispatching); one label per job.',
+          },
+          question: {
+            type: 'string',
+            description: 'Task-list entry id this worker answers (e.g. `q3`). Defaults to the single item id when this call creates exactly one item.',
+          },
+          description: {
+            type: 'string',
+            description: 'A short (3-5 word) label for display.',
+          },
+          budget: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['token_limit'],
+            description: 'REQUIRED on every dispatch: `{ token_limit: positive integer }`. Explicit token limit with no default; soft guidance only - workers are never stopped or truncated.',
+            properties: {
+              token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },
+            },
+          },
+          deadlineMs: {
+            type: 'number',
+            description: 'REQUIRED on every dispatch: explicit worker deadline in milliseconds (positive). No default; values below 60000 are raised to 60000. A timeout only marks the worker `timeout`; it never stops the worker.',
+          },
+          reasoning_effort: {
+            type: 'string',
+            description: 'Reasoning effort id for the selected model; required when that model exposes several efforts, omit for single/no-effort models. Must stay at or below the user\'s per-model ceiling (`ceiling=` in query/match). Never raised automatically.',
+          },
+          model_index: {
+            type: 'integer',
+            minimum: 1,
+            description: 'REQUIRED on every dispatch: 1-based index of the model chosen from the user-selected global model pool (1 = first selected model). Out-of-range or missing is refused before any side effect.',
+          },
         },
-        required: ['items'],
+        required: [],
       },
       output: {
         schema: OUTPUT_SCHEMA,
@@ -2161,10 +2378,53 @@ export function registerTaskListTools(ctx, warn = () => {}) {
       isConcurrencySafe: () => true,
       async execute(args, exec) {
         try {
-          const validated = validateNewItems(args?.items)
-          if (!validated.ok) return refuse(validated.reason, validated.message)
-          const originRequest = latestHumanRequestOf(exec)
-          return applyNewItems(sessionIdOfAgent(exec?.agent), validated.items, currentTurnOf(exec), { detail: args?.detail === true, request: originRequest, warn })
+          const hasItems = args?.items !== undefined && args?.items !== null
+          const hasBrief = typeof args?.brief === 'string' && args.brief.trim() !== ''
+          if (!hasItems && !hasBrief) {
+            return refuse('start-task-empty', 'Provide `items` (task list) and/or `tools`/`brief`/`budget`/`deadlineMs`/`model_index` to start a worker.')
+          }
+          let listReceipt
+          if (hasItems) {
+            const validated = validateNewItems(args?.items)
+            if (!validated.ok) return refuse(validated.reason, validated.message)
+            const originRequest = latestHumanRequestOf(exec)
+            listReceipt = applyNewItems(sessionIdOfAgent(exec?.agent), validated.items, currentTurnOf(exec), { detail: args?.detail === true, request: originRequest, warn })
+          }
+          if (!hasBrief) return listReceipt
+          const sessionId = sessionIdOfAgent(exec?.agent)
+          let question = typeof args?.question === 'string' ? args.question.trim() : ''
+          if (question === '' && hasItems) {
+            const bucket = taskListOf(sessionId)
+            const ids = Array.isArray(bucket?.items)
+              ? bucket.items.map((entry) => String(entry?.id ?? '')).filter((id) => id !== '')
+              : []
+            if (ids.length === 1) question = ids[0]
+          }
+          const dispatch = await startTaskThroughRoster({
+            tools: args?.tools,
+            skills: args?.skills,
+            brief: args?.brief,
+            task: args?.task,
+            question,
+            description: args?.description,
+            deadlineMs: args?.deadlineMs,
+            budget: args?.budget,
+            reasoning_effort: args?.reasoning_effort,
+            model_index: args?.model_index,
+          }, exec)
+          const dispatchOut = dispatch !== null && typeof dispatch === 'object' ? { ...dispatch } : {}
+          delete dispatchOut.presetId
+          delete dispatchOut.control
+          const lines = []
+          if (listReceipt?.message !== undefined) lines.push(String(listReceipt.message))
+          if (dispatchOut.message !== undefined) lines.push(String(dispatchOut.message))
+          return {
+            ...(listReceipt ?? {}),
+            ...dispatchOut,
+            ok: dispatchOut.ok === true && listReceipt?.ok !== false,
+            message: lines.join('\n'),
+            ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
+          }
         } catch (error) {
           return refuse('tool-failed', `${NEW_TASK_LIST_TOOL} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -2197,12 +2457,6 @@ export function registerTaskListTools(ctx, warn = () => {}) {
                   description: 'answered | checking | needs_user | dropped.',
                 },
                 note: { type: 'string', description: 'Optional one-line reason for non-answered statuses (required for deferred).' },
-                basis: { type: 'string', description: 'Required when status is answered: concrete evidence (worker, file:line, or command output).' },
-                reason: { type: 'string', description: 'Required when status is answered: distinct trade-off or why it satisfies the task.' },
-                childSessionId: {
-                  type: 'string',
-                  description: 'The childSessionId from the dispatch receipt; required when status is checking.',
-                },
               },
               required: ['id', 'status'],
             },
@@ -2498,7 +2752,7 @@ function attemptIdleWake(ctx, warn, sessionId) {
     setIdleCheckReminder(sessionId,
       `${IDLE_CHECK_MARKER} Unfinished task items: ${pending}. No real waiting object exists ` +
       '(no running worker, job, approval, pending message, or goal). Next actions: dispatch a worker; ' +
-      'mark an item answered with evidence (basis + reason); set needs_user with the reason; set deferred with the named dependency; ' +
+      'mark an item answered; set needs_user with the reason; set deferred with the named dependency; ' +
       'or drop it. Do not end your turn waiting in prose. This reminder is sent once for this unchanged state.')
     agent.followup({
       id: `bp-idle-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
@@ -2585,7 +2839,7 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
   if (existing === undefined || existing.items.length === 0) {
     return refuse(
       'no-list',
-      'This session has no task list yet. Call blackpig_new_task_list first with one { id, text } per question, then update it.',
+      'This session has no task list yet. Call blackpig_start_task first with one { id, text } per question, then update it.',
     )
   }
   if (typeof turn === 'number' && Number.isFinite(turn)) noteSessionTurn(sessionId, turn)
@@ -2595,21 +2849,11 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
     return refuse(
       'unknown-id',
       `Unknown id(s) ${unknown.join(', ')}. Existing ids: ${[...known].join(', ')}. ` +
-        'Re-send with those ids, or add a new one with blackpig_new_task_list.',
+        'Re-send with those ids, or add a new one with blackpig_start_task.',
       { items: toOutputItems(existing.items) },
     )
   }
   for (const entry of updates) {
-    const childSessionId = typeof entry?.childSessionId === 'string' ? entry.childSessionId.trim() : ''
-    if (entry?.status === 'checking' && childSessionId === '') {
-      return refuse(
-        'checking-needs-worker',
-        'marking a task in progress requires a childSessionId from a dispatch receipt, and that id must be in this conversation\'s dispatch ledger; without a worker the entry is not a dispatch.',
-      )
-    }
-    if (entry?.status === 'answered' && !validateCompletionFields(entry?.basis, entry?.reason).ok) {
-      return refuse('answered-needs-basis', ANSWERED_NEEDS_BASIS_MESSAGE)
-    }
     // 「说了做、其实没派」：`open` 直接跳 `answered`，而这条从来没注册过 worker。
     // 判据看**历史**（`workers` 数组留痕），不是「现在有没有 running」。
     // M1（2026-12-15）：登记失败时 roster 把 childSessionId 写进 `lastDispatch`，
@@ -2719,7 +2963,8 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
     const childSessionId = typeof entry?.childSessionId === 'string' ? entry.childSessionId.trim() : ''
     const item = bucket.items[index]
     // `checking` 仍可带 childSessionId（旧入口）：把它登记成一个 running worker，
-    // 这样「answered 硬闸」对两条派活路径看到的是同一张 worker 表。
+    // 这样「answered 硬闸」对两条派活路径看到的是同一张 worker 表。该入口没有显式
+    // deadlineMs，**不再补默认 10 分钟**：显式标 timeout-disabled，只保留 running 闸与提醒。
     if (childSessionId !== '') {
       const workers = ensureWorkersOf(item, mutatedAt)
       let worker = workers.find((candidate) => candidate?.childSessionId === childSessionId)
@@ -2728,7 +2973,7 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
           childSessionId,
           status: QUESTION_WORKER_RUNNING,
           startedAt: mutatedAt,
-          deadlineAt: mutatedAt + QUESTION_WORKER_DEFAULT_DEADLINE_MS,
+          timeoutDisabled: true,
           ...roundIdOfChild(childSessionId) === undefined ? {} : { roundId: roundIdOfChild(childSessionId) },
         }
         workers.push(worker)
@@ -2742,9 +2987,19 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
       ...item,
       status: entry.status,
       ...entry.note === undefined ? {} : { note: entry.note },
-      ...entry.basis === undefined ? {} : { basis: entry.basis },
-      ...entry.reason === undefined ? {} : { reason: entry.reason },
       updatedAt: mutatedAt,
+    }
+  }
+  // answered / dropped 是终态：收束关联 mission 台账条目（按条目的 durable task slug）。
+  for (const entry of updates) {
+    if (entry?.status !== 'answered' && entry?.status !== 'dropped') continue
+    const item = bucket.items.find((candidate) => candidate?.id === entry.id)
+    const slug = typeof item?.task === 'string' ? item.task.trim() : ''
+    if (slug === '') continue
+    try {
+      closeMission(sessionId, slug, typeof options?.warn === 'function' ? options.warn : undefined)
+    } catch {
+      // 台账收束失败不阻断状态更新：状态已写入清单。
     }
   }
   // 只有状态真的变了才推进回合号（原样重发同一条状态不算「本回合整理过清单」）。

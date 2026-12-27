@@ -2,6 +2,17 @@
 
 本卡最近全文复核：2026-12-26
 
+## 2026-12-26（1.2.9 发布候选，尚未发布验证：新派活契约 —— `blackpig_start_task` 首派 / 单 worker / 显式 `token_limit` 与 `deadlineMs` / 全局模型池 / 无 `report_mode`·`basis`·`reason`·`close`）
+
+- **工具面**：`blackpig_start_task` 成为新建任务与首次派活唯一入口（由 `blackpig_new_task_list` 改名，`blackpig_subagent_preset` 删除）；`blackpig_query` / `blackpig_send_to_subagent` / `blackpig_progress_update` / `blackpig_stop_subagent` 保留；一次派活只启动一个 worker，brief 仍必须含 `TASK` / `INPUT` / `OUT`。
+- **源码 · 派活与结项**：`blackpig-task-list.mjs` 注册 `blackpig_start_task` / `blackpig_progress_update`；`blackpig-roster.mjs` 不再注册旧派活工具，改为供 `blackpig_start_task` 调用的内部名册匹配与派活执行（一次只派一个 worker）；`subtalk.mjs` 只注册 `blackpig_send_to_subagent` / `blackpig_stop_subagent`，删除 `report_mode` / `close` 参数与 `blackpig_subagent_preset` 文案。派活必填 `budget:{ token_limit }`、`deadlineMs`、`model_index`（1 起始，全局模型池内选一个）；运行中同任务补充可省略 `task`（多绑定拒 `task-ambiguous`）；冷恢复前新增 provider 可用性闸（`reuse-provider-unavailable`）；补证走普通 `blackpig_send_to_subagent` 消息；结项无 `basis` / `reason`，由 `blackpig_progress_update` 标 `answered` / `dropped`。
+- **源码 · 预算与 token**：`blackpig-budget.mjs` 改为单一显式 `token_limit`（无默认、`BUDGET_TOKEN_LIMIT_MAX = 1000000000`）；`budget_add:{ token_limit }` 只追加额度、不清零已用计数；input / cacheRead / cacheWrite / output 四类分别计量，缓存 token 计入合计；达到 80% 时同时提醒 worker 与大脑，超限只提醒大脑，**绝不自动停止、截断或中断**；`model_calls` / `tool_calls` / `steps observed` 仅辅助展示。`deadlineMs` 显式必填无默认，超时只提醒。
+- **源码 · 模型池与面板**：`blackpig-subagent-model.mjs` 新增 `readRootModelPool` 与 `set-pool` RPC（全局模型池、每模型推理等级与备注）；`client.js` 增加模型池多选 UI、模型备注、token 用量 / 额度与辅助 metrics，不再显示依据 / 理由；`subtalk.mjs` 的推理上限改按实际目标模型的 provider/model 读取；`guard-v10.mjs` / `blackpig-file-guard.mjs` 的保留集与提示改用 `blackpig_start_task`；`compat.mjs` / `blackpig-coverage-gate.mjs` / `blackpig-watchdog.mjs` / `blackpig-effort-ceiling.mjs` 同步工具名、错误提示与注释。
+- **配置**：`cordis.patch.yml` 同批改动——人格前缀改为 `blackpig_start_task` 为唯一新派入口、结项走 `blackpig_progress_update`（移除 `report_mode` / `close: true` / 旧工具名口径）；`tool-registry-native` 的 `allow` 名单以 `blackpig_start_task` 替换 `blackpig_subagent_preset` 与 `blackpig_new_task_list`（24 → 23 个名字）。
+- **verify / check**：`verify.ps1` 同批改动——字节期望表按实测更新，人格正向 / 反向断言及 roster、subtalk、task-list、budget、client、subagent-model 的静态断言同步新契约（`token_limit` / `deadlineMs` / `model_index`、四类 token、模型池 RPC、旧参数不得回灌）；`check.ps1` 的 extraDeny 检查对象改为 `blackpig_start_task`。**本版不是仅文档同步：源码 12 个模块、配置 `cordis.patch.yml` 与 `verify.ps1` / `check.ps1` 均有实际改动。**
+- **版本与文档**：按用户明确要求将发布目标由 1.2.8 递增为 **1.2.9**（1.2.8 未发布、无 tag，1.2.9 亦未发布）；`package.json` version **1.2.9**（`files[]` 清单不变、无新增文件）；`README.md` 现行口径、已发布能力与安装命令（`dsh-blackpig-mode@1.2.9`、`v1.2.9`）同步到 1.2.9，并明确 1.2.9 是尚未发布、尚未验证的发布候选；历史版本条目不改写。
+- **验证边界**：本次只做版本号与 `README.md` / `CHANGELOG.md` 同步；`node --check`、`verify.ps1`、离线宿主验证未在本次文档改动中运行，`verify.ps1` 的字节表也未同步（不在本次授权范围），发布前须按发布纪律补跑并更新；未提交、未打 tag、未发布、未安装。 〔2026-12-26 改·事实〕
+
 ## 2026-12-26（1.2.7：`blackpig_query` 空 `match` 回退修复 + `no-tool-or-skill-selected` 下一步）
 
 - **背景**：运行时/模型把 `blackpig_query` 可选参数补成 `{"match":{"tools":{"indices":[],"names":[]},"skills":{"indices":[],"names":[]},"task":"..."},"detail":"","near":"","search":""}`；旧实现看到 `match` 是对象就进 `matchModes`，空选择返回 `no-tool-or-skill-selected` 且无 `nextAction`，会话 19/19 次卡死；`{}` / 无参 / `match:null` 正常回名册。

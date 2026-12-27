@@ -3,7 +3,7 @@
  *
  * ── 它解决什么 ────────────────────────────────────────────────────────────────
  *
- * 黑猪模式里，大脑把活拆开派给多个 worker（`blackpig_subagent_preset` / `blackpig_send_to_subagent`）。
+ * 黑猪模式里，大脑把活拆开派给多个 worker（`blackpig_start_task` / `blackpig_send_to_subagent`）。
  * 两个 worker 被派到**同一个文件**时，宿主默认行为是「后写者无条件覆盖」：
  * `dsh-tool-fs` 的 write 调 `ctx.waterfall('fs/write-intent', target, exec, () => void 0)`，
  * 没有策略时返回 `undefined`，`dsh-fs` 的注释写明 "omission allows unconditional
@@ -286,7 +286,7 @@ const SCOPE_EXEMPT = new Set([
   'remote_list_sessions', 'remote_list_workspaces', 'remote_read_session',
   'remote_wait_sessions',
   // 2026-12-14 批次 2.5：不落盘的状态 / 控制（todo_write 的先例：内部状态不算写文件）。
-  'blackpig_progress_update', 'blackpig_new_task_list',
+  'blackpig_progress_update', 'blackpig_start_task',
   'blackpig_send_to_subagent', 'blackpig_stop_subagent',
   'send_message', 'wait_agent', 'ask_user_question', 'present',
   'job_kill', 'remote_interrupt_session', 'remote_select_preset', 'remote_send_message',

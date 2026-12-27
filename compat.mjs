@@ -405,7 +405,7 @@ export function targetOf(args) {
         '(agent=' + JSON.stringify(fromAgent) + ', agent_id=' + JSON.stringify(fromId) + '). ' +
         'Correct form: keep exactly ONE of them. ' +
         '"agent" must be the agent NAME (a name/path such as "reviewer/checker" — resolve names with list_agents first); ' +
-        '"agent_id" must be the FULL childSessionId returned by blackpig_subagent_preset — either the bare "<uuid>" form or the "session-<uuid>" form; both are accepted. ' +
+        '"agent_id" must be the FULL childSessionId returned by blackpig_start_task — either the bare "<uuid>" form or the "session-<uuid>" form; both are accepted. ' +
         'These two values address different targets or one of them is malformed: re-check which worker you mean, ' +
         'then resend with only the correct parameter.',
     )
@@ -414,7 +414,7 @@ export function targetOf(args) {
   if (target === undefined) {
     throw new Error(
       'this tool requires a target: pass either "agent" (the agent NAME, new hosts; resolve names with list_agents first) ' +
-        'or "agent_id" (the FULL childSessionId returned by blackpig_subagent_preset — the bare "<uuid>" form or the "session-<uuid>" form; both are accepted). ' +
+        'or "agent_id" (the FULL childSessionId returned by blackpig_start_task — the bare "<uuid>" form or the "session-<uuid>" form; both are accepted). ' +
         'Neither was provided, so nothing was sent.',
     )
   }
@@ -545,7 +545,7 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
       candidateNote =
         ' Your durable child catalog is UNREADABLE in this composition (catalog unavailable: neither ' +
         'sessionQuery.subagentCatalog nor subagents.listDescendants() could be read), so no closest entries ' +
-        'can be listed. Do not guess an id — copy the full childSessionId from the original blackpig_subagent_preset receipt.'
+        'can be listed. Do not guess an id — copy the full childSessionId from the original blackpig_start_task receipt.'
     } else if (similar.exact.length > 0) {
       candidateNote =
         ' Your id prefix matched ' + similar.exact.length + ' of your children — it is ambiguous, so nothing ' +
@@ -561,7 +561,7 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
     } else {
       candidateNote =
         ' Your durable child catalog was read (' + similar.total + ' entries) but none is close to this value; ' +
-        'do not retry a truncated id — copy the full childSessionId from the original blackpig_subagent_preset receipt.'
+        'do not retry a truncated id — copy the full childSessionId from the original blackpig_start_task receipt.'
     }
   } catch {
     // 候选列举失败不影响主错误——文本保持可读即可（但要说清没列成，不让读者以为名册为空）。
@@ -572,10 +572,10 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
       'nor a resolvable agent name (tried: ' + (tried.join(', ') || 'nothing') + '). ' +
       'Nothing was sent. ' +
       'Correct form: pass the FULL childSessionId — the exact UUID (or "session-<uuid>") string that ' +
-      '`blackpig_subagent_preset` returned in its childSessionId field — as agent_id. ' +
+      '`blackpig_start_task` returned in its childSessionId field — as agent_id. ' +
       'An abbreviated id (a prefix) is only accepted when it matches exactly one child of yours; ' +
       'if the value you hold is truncated or decorated, do not retry it: re-read the original ' +
-      'dispatch receipt (the blackpig_subagent_preset result; blackpig_query can look up workers you previously dispatched) and copy the full id verbatim. ' +
+      'dispatch receipt (the blackpig_start_task result; blackpig_query can look up workers you previously dispatched) and copy the full id verbatim. ' +
       'The blackpig task list tracks dispatched tasks only; todo_write is only for multi-stage, cross-round, dependency, or batched execution plans, not a per-worker id book.' + candidateNote,
   )
   error.name = UNRESOLVED_TARGET
@@ -1294,33 +1294,100 @@ export async function readSubagentDescriptor(ctx, childId, signal) {
  * 就是两次 zstd 解码（实测各 ~30 ms）。宿主的 `foldSubagentDescriptor()` 也是
  * 「取第一条即权威」，这里与它同判据。
  *
+ * ⚠️ 真实宿主（0.3.0-rc.5 起）的 continuable descriptor 是
+ * `{version, mode:"continuable", provider:"spawn", label}` —— `provider` 是「怎么生
+ * 出来的」，**不是** LLM provider，也没有 `agentProvider`。真正冻结的 provider/model
+ * 在同一子会话的事件里：`model/selection`（宿主选档）、`request/header`（实际请求
+ * 配置）、`assistant/message`（实际调用来源）。descriptor 没带 agentProvider 时，
+ * 按「最近一次选择 → 最近一次请求头 → 最近一次实际模型调用」回退取第一个非空
+ * provider；legacy/external descriptor 自带 agentProvider 时仍以它为权威。
+ *
  * @param events - 会话事件数组。
  * @returns `{ found: boolean, provider?: string, model?: string, effort?: string }`。
  */
 export function descriptorOfEvents(events) {
   const list = Array.isArray(events) ? events : []
+  let descriptor
   for (let i = 0; i < list.length; i++) {
     const event = list[i]
     if (event?.type !== 'subagent/descriptor') continue
     const data = event?.data
     if (data === null || typeof data !== 'object') continue
-    const provider = typeof data.agentProvider === 'string' && data.agentProvider.trim() !== ''
-      ? data.agentProvider.trim()
-      : undefined
-    const model = typeof data.agentModel === 'string' && data.agentModel.trim() !== ''
-      ? data.agentModel.trim()
-      : undefined
-    const effort = typeof data.agentReasoningEffort === 'string' && data.agentReasoningEffort.trim() !== ''
-      ? data.agentReasoningEffort.trim()
-      : undefined
-    return {
-      found: true,
-      ...(provider === undefined ? {} : { provider }),
-      ...(model === undefined ? {} : { model }),
-      ...(effort === undefined ? {} : { effort }),
+    descriptor = data
+    break
+  }
+  const chosen = chosenModelOfEvents(list)
+  if (descriptor === undefined && chosen === undefined) return { found: false }
+  const provider = nonEmptyTextOf(descriptor?.agentProvider) ?? chosen?.provider
+  const model = nonEmptyTextOf(descriptor?.agentModel) ?? chosen?.model
+  const effort = nonEmptyTextOf(descriptor?.agentReasoningEffort) ?? chosen?.effort
+  return {
+    found: true,
+    ...(provider === undefined ? {} : { provider }),
+    ...(model === undefined ? {} : { model }),
+    ...(effort === undefined ? {} : { effort }),
+  }
+}
+
+/** 非空字符串的 trim 值；其余一律 `undefined`。 */
+function nonEmptyTextOf(value) {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+/**
+ * 从一个子会话的事件里读它**实际选过 / 用过**的 provider/model。
+ *
+ * 三个来源，后者只在更近的来源没有 provider 时才用：
+ *   ① 最后一条 `model/selection` 的 `{provider, model, reasoningEffort}` —— 当前选择；
+ *   ② 最后一条 `request/header` 的 `data.header.config.{provider, model, reasoningEffort}`；
+ *   ③ 最后一条 `assistant/message` 且 `data.message.source.kind === 'model'`。
+ *
+ * @param events - 会话事件数组。
+ * @returns `{ provider: string, model?: string, effort?: string } | undefined`。
+ */
+function chosenModelOfEvents(events) {
+  const list = Array.isArray(events) ? events : []
+  let selection
+  let header
+  let assistant
+  for (let i = 0; i < list.length; i++) {
+    const event = list[i]
+    const data = event?.data
+    if (data === null || typeof data !== 'object') continue
+    if (event.type === 'model/selection') {
+      const provider = nonEmptyTextOf(data.provider)
+      if (provider !== undefined) {
+        selection = {
+          provider,
+          model: nonEmptyTextOf(data.model),
+          effort: nonEmptyTextOf(data.reasoningEffort),
+        }
+      }
+      continue
+    }
+    if (event.type === 'request/header') {
+      const config = data.header?.config
+      if (config === null || typeof config !== 'object') continue
+      const provider = nonEmptyTextOf(config.provider)
+      if (provider !== undefined) {
+        header = {
+          provider,
+          model: nonEmptyTextOf(config.model),
+          effort: nonEmptyTextOf(config.reasoningEffort),
+        }
+      }
+      continue
+    }
+    if (event.type === 'assistant/message') {
+      const source = data.message?.source
+      if (source?.kind !== 'model') continue
+      const provider = nonEmptyTextOf(source.provider)
+      if (provider !== undefined) {
+        assistant = { provider, model: nonEmptyTextOf(source.model), effort: undefined }
+      }
     }
   }
-  return { found: false }
+  return selection ?? header ?? assistant
 }
 
 /**
