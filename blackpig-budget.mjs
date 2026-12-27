@@ -36,6 +36,12 @@ export const BUDGET_WARN_RATIO = 0.8
 /** 显式 `token_limit` 的上限（正整数的合法范围 1..BUDGET_TOKEN_LIMIT_MAX）。 */
 export const BUDGET_TOKEN_LIMIT_MAX = 1000000000
 
+/** 同一 worker 累计被超限唤醒达到该次数时，唤醒文本追加一句反思提醒。 */
+export const OVER_LIMIT_WARN_COUNT = 3
+
+/** 本进程内所有 worker 累计超限唤醒达到该次数时，唤醒文本追加一次全局反思提醒。 */
+export const OVER_LIMIT_TOTAL_WARN = 10
+
 /** 非法预算参数的机器可读拒绝码。 */
 export const BUDGET_INVALID = 'budget-invalid'
 
@@ -54,9 +60,10 @@ function budgetState() {
   const bag = globalThis
   let state = bag[BUDGET_STATE_KEY]
   if (state === null || typeof state !== 'object' || !(state.workers instanceof Map)) {
-    state = { workers: new Map() }
+    state = { workers: new Map(), overLimitTotal: 0 }
     bag[BUDGET_STATE_KEY] = state
   }
+  if (!Number.isInteger(state.overLimitTotal)) state.overLimitTotal = 0
   return state
 }
 
@@ -178,6 +185,7 @@ function makeRecord({ childId, callerSessionId, task, roundId, tokenLimit }) {
     warnText: '',
     workerMilestone: 0,
     coordWoken: false,
+    overLimitCount: 0,
     settled: false,
     settledAt: 0,
     createdAt: now,
@@ -464,14 +472,21 @@ export function budgetReminderText(record, milestone) {
 }
 
 /** Followup text sent once per worker when it reaches/overruns its soft limit. */
-export function coordinatorWakeText(record) {
+export function coordinatorWakeText(record, overCount = (Number.isInteger(record?.overLimitCount) ? record.overLimitCount : 0), totalCount = budgetState().overLimitTotal) {
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
   const over = Math.max(0, figures.used - figures.limit)
   const id8 = String(record.childId ?? '').slice(0, 8)
-  return over > 0
+  const base = over > 0
     ? `[BUDGET-WAKE] Worker ${id8} over limit: ${figures.used}/${figures.limit} (over by ${over}). Ask for a BUDGET CHECK before adding budget.`
     : `[BUDGET-WAKE] Worker ${id8} at limit: ${figures.used}/${figures.limit} (no overage). Ask for a BUDGET CHECK before adding budget.`
+  const repeated = overCount >= OVER_LIMIT_WARN_COUNT
+    ? ` Over-limit ×${overCount} on this worker — reconsider your budget estimate, or split/re-scope the brief (or reassign).`
+    : ''
+  const sessionWide = totalCount >= OVER_LIMIT_TOTAL_WARN
+    ? ` Session over-limit wakes: ${totalCount} — reconsider the dispatch strategy and per-worker budget sizing.`
+    : ''
+  return base + repeated + sessionWide
 }
 
 /** 当前要注入给 worker 的提醒文本（未越过/已撤下时为空串）。 */
@@ -589,7 +604,12 @@ export function apply(ctx, config) {
     try { status = agent.status } catch { return false }
     if (status !== 'idle') return false
     try {
-      agent.followup(noticeMessage(coordinatorWakeText(record)))
+      const overCount = (Number.isInteger(record.overLimitCount) ? record.overLimitCount : 0) + 1
+      const totalCount = budgetState().overLimitTotal + 1
+      agent.followup(noticeMessage(coordinatorWakeText(record, overCount, totalCount)))
+      // 达到阈值发出反思提醒后清零重新计数：单 worker 与全局各自按整轮阈值循环。
+      record.overLimitCount = overCount >= OVER_LIMIT_WARN_COUNT ? 0 : overCount
+      budgetState().overLimitTotal = totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount
     } catch (error) {
       warn(`budget wakeup failed for worker ${String(record.childId ?? '').slice(0, 8)}: ` +
         (error instanceof Error ? error.message : String(error)))

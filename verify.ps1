@@ -130,7 +130,7 @@ $expected = [ordered]@{
     'blackpig-subagent-model.mjs' = 46845  # 2026-12-27 实测（1.2.11：删协调者快照 reminder 注入，不再 import coordinatorReminderOf）
     'client.js'           = 104269  # 2026-12-27 实测（1.2.10：预算面板精简；remote:models 兼容解析）
     'guard-v10.mjs'       = 217121  # 2026-12-27 实测（1.2.11：精简 guard 未完全生效提示）
-    'blackpig-roster.mjs' = 284137  # 2026-12-27 实测（1.2.11：名册头部/短提示/TOOL_INDEX_NOTES/match 描述精简）
+    'blackpig-roster.mjs' = 284920  # 2026-12-27 实测（1.2.12：名册加 Model pool 段、删派活模型回执行；函数导出供离线取证）
     'tool-first-match.mjs' =   10361  # 2026-12-26 实测（1.2.7：no-tool-or-skill-selected 补 nextAction；字节以本表为准）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 54145  # 2026-12-26 实测（恢复修复后；字节以本表为准）
@@ -138,8 +138,8 @@ $expected = [ordered]@{
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  30155  # 2026-12-27 实测（1.2.11：提醒文案精简；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4508  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 156789  # 2026-12-27 实测（1.2.11：待齐/idle 短唤醒文案精简）
-    'blackpig-budget.mjs' = 31582  # 2026-12-27 实测（1.2.11：删协调者快照、仅超限短唤醒、worker checkpoint + BUDGET CHECK、GRANTED 行）
+    'blackpig-task-list.mjs' = 156791  # 2026-12-27 实测（1.2.12：model_index 描述改指名册 Model pool）
+    'blackpig-budget.mjs' = 33010  # 2026-12-27 实测（1.2.12：单 worker 3 次 + 全局 10 次反思提醒，触发后计数清零重计）
     'blackpig-coverage-gate.mjs' = 14553  # 2026-12-27 实测（1.2.11：GATE_MESSAGE 精简）
     'blackpig-msg-ack.mjs' =  34197  # 2026-12-27 实测（1.2.11：唤醒/图例文案精简）
     'blackpig-crash-reconcile.mjs' = 60042  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
@@ -1188,6 +1188,13 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             "typeof raw === 'string' ? raw.trim() !== '' : raw !== undefined && raw !== null",
             'const result = matchModes(snapshot, args.match)',
             'empty tools/skills (or only `task`) is ignored and falls back.',
+            'Model pool (for model_index):',
+            'await modelPoolRosterLines(ctx, sessionId, exec?.signal)',
+            'const pool = await readRootModelPool(ctx, sessionId)',
+            'const catalog = await modelEffortCatalogOf(ctx, entry.provider, entry.model, signal)',
+            'efforts = ` [efforts: ${ids.join(''|'')}${def}]`',
+            '? `; default=${catalog.defaultEffort}`',
+            'lines.push(`${i + 1}. ${entry.provider}/${entry.model}${note}${efforts}`)',
             'blackpig-roster-index',
             'match ignored: no tools/skills selected — using the roster fallback (hint if already in context, full index otherwise)',
             "return typeof sid === 'string' && sid !== '' ? 'sid:' + sid : agent",
@@ -1235,7 +1242,9 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'Select the required tool and skill indices, then call `match` for the smallest available mode.',
             'Tool roster is already in your context. Use it there; pass refresh:true to get a fresh full index.',
             'dispatches nothing; empty selection falls back to the index.',
-            "Read-only; never dispatches or mutates agent/task state."
+            "Read-only; never dispatches or mutates agent/task state.",
+            ('Dispatch ' + 'model (actual for a new ' + 'worker)'),
+            'Set reasoning_effort from this list when it has several efforts.'
         )) {
             if ($rosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含 q15 已删旧串: $legacy") }
         }
@@ -2187,7 +2196,7 @@ process.exit(failures === 0 ? 0 : 1)
             'deadlineMs: {',
             'REQUIRED to dispatch: positive ms deadline, no default; below 60000 becomes 60000.',
             'model_index: {',
-            'REQUIRED to dispatch: 1-based index in the user-selected global model pool',
+            'REQUIRED to dispatch: 1-based index in the Model pool shown in the roster',
             'deadlineMs is required (a positive number of milliseconds) and has no default; nothing was registered.',
             'deadline-required',
             "required: ['text', 'tokensUsed', 'tokenLimit', 'tokensRemaining', 'status', 'usageMissing']",
@@ -2603,6 +2612,8 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($needle in @(
             'export const BUDGET_WARN_RATIO = 0.8',
             'export const BUDGET_TOKEN_LIMIT_MAX = 1000000000',
+            'export const OVER_LIMIT_WARN_COUNT = 3',
+            'export const OVER_LIMIT_TOTAL_WARN = 10',
             'export const BUDGET_INVALID = ''budget-invalid''',
             'export const BUDGET_STATE_KEY = Symbol.for(''dsh-blackpig-mode:budget:v2'')',
             'export function normalizeBudget(raw)',
@@ -2629,7 +2640,13 @@ process.exit(failures === 0 ? 0 : 1)
             'export function budgetSummaryOf(childSessionId)',
             'export function workerMilestoneOf(record)',
             'export function settleWorkerBudget(childSessionId)',
-            'export function coordinatorWakeText(record)',
+            'export function coordinatorWakeText(record, overCount',
+            'overCount >= OVER_LIMIT_WARN_COUNT',
+            'Over-limit ×${overCount} on this worker — reconsider your budget estimate, or split/re-scope the brief (or reassign).',
+            'Session over-limit wakes: ${totalCount} — reconsider the dispatch strategy and per-worker budget sizing.',
+            'const totalCount = budgetState().overLimitTotal + 1',
+            'record.overLimitCount = overCount >= OVER_LIMIT_WARN_COUNT ? 0 : overCount',
+            'budgetState().overLimitTotal = totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount',
             'if (record.coordWoken === true || !budgetOverLimit(record)) return false',
             '[BUDGET-WAKE] Worker ${id8} over limit: ${figures.used}/${figures.limit} (over by ${over}). Ask for a BUDGET CHECK before adding budget.',
             '[BUDGET-WAKE] Worker ${id8} at limit: ${figures.used}/${figures.limit} (no overage). Ask for a BUDGET CHECK before adding budget.',
@@ -2643,7 +2660,7 @@ process.exit(failures === 0 ? 0 : 1)
             'export function handleBudgetSessionEvent(',
             'Soft guidance, not a hard cap:',
             '% checkpoint:',
-            'agent.followup(noticeMessage(coordinatorWakeText(record)))',
+            'agent.followup(noticeMessage(coordinatorWakeText(record, overCount, totalCount)))',
             "ctx.on('agent/status', (payload) => {",
             "ctx.on('subagent/end', (info) => {",
             'systemPrompt.context({',
@@ -2666,6 +2683,9 @@ process.exit(failures === 0 ? 0 : 1)
             }
             foreach ($addNeedle in @('record.coordWoken = false')) {
                 if (-not $addFnBody.Contains($addNeedle)) { [void]$worklogProblems.Add("addWorkerBudget 缺追加后重置 $addNeedle") }
+            }
+            if ($addFnBody.Contains('overLimitCount')) {
+                [void]$worklogProblems.Add('addWorkerBudget 不得重置 overLimitCount（反复超限计数跨额度累计）')
             }
             if ($addFnBody.Contains('coordinatorReminder') -or $addFnBody.Contains('coordOverText')) {
                 [void]$worklogProblems.Add('addWorkerBudget 仍引用已删除的协调者快照文本')

@@ -1230,6 +1230,34 @@ const PTC_EXPLANATION = [
  * @param rows - `[{ id, tools, skills?, live, source? }]`，顺序即 registry 顺序。
  * @returns `{ text, degraded }`。
  */
+/**
+ * 名册里的 Model pool 段（首回合注入与 blackpig_query({refresh:true}) 共用同一渲染源）：
+ * 逐条输出 1-based 序号 + provider/model + 用户备注 + 该模型可用 efforts。
+ * 池读不到 ⇒ 空段；单模型 efforts 读不到 ⇒ 省略它的 efforts（不编造）。
+ */
+export async function modelPoolRosterLines(ctx, sessionId, signal) {
+  const pool = await readRootModelPool(ctx, sessionId)
+  if (!Array.isArray(pool) || pool.length === 0) return []
+  const lines = ['Model pool (for model_index):']
+  for (let i = 0; i < pool.length; i++) {
+    const entry = pool[i] ?? {}
+    let efforts = ''
+    try {
+      const catalog = await modelEffortCatalogOf(ctx, entry.provider, entry.model, signal)
+      if (catalog.ok === true && Array.isArray(catalog.efforts) && catalog.efforts.length > 0) {
+        const ids = catalog.efforts.map((effort) => effort.id)
+        const def = typeof catalog.defaultEffort === 'string' && catalog.defaultEffort !== ''
+          ? `; default=${catalog.defaultEffort}`
+          : ''
+        efforts = ` [efforts: ${ids.join('|')}${def}]`
+      }
+    } catch { /* omit efforts when the catalog cannot be read */ }
+    const note = typeof entry.note === 'string' && entry.note !== '' ? ` — ${entry.note}` : ''
+    lines.push(`${i + 1}. ${entry.provider}/${entry.model}${note}${efforts}`)
+  }
+  return lines
+}
+
 function renderRows(rows) {
   const degraded = []
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -3485,9 +3513,13 @@ export function apply(ctx, config) {
       }
     }
     const rendered = renderRows(live)
+    let sessionId = ''
+    try { sessionId = callerSessionIdsOf(exec?.agent ?? null)[0] ?? '' } catch { sessionId = '' }
+    const poolLines = sessionId === '' ? [] : await modelPoolRosterLines(ctx, sessionId, exec?.signal)
+    const message = poolLines.length === 0 ? rendered.text : `${rendered.text}\n\n${poolLines.join('\n')}`
     return {
       ok: true,
-      message: rendered.text,
+      message,
       ...rendered.degraded.length === 0 ? {} : { degraded: rendered.degraded },
     }
   }
@@ -3755,11 +3787,9 @@ export function apply(ctx, config) {
         // 不能把 matchModes 的 fingerprint/neededTools/neededSkills/minToolCount/matched/tied
         // 原样摊进返回值（宿主报 INVALID_TOOL_OUTPUT）。这些值全部已由 formatMatchReceipt
         // 写进 message 正文（大脑照抄即可），这里只回 schema 声明的 ok/message/reason/nextAction。
-        let matchEffortBrief = ''
-        try { matchEffortBrief = await describeCallerEffortBrief(ctx, sender, exec?.signal) } catch { matchEffortBrief = '' }
         return {
           ok: result.ok === true,
-          message: formatMatchReceipt(result, sessionId, matchEffortBrief),
+          message: formatMatchReceipt(result, sessionId),
           ...result.ok !== true && typeof result.reason === 'string' ? { reason: result.reason } : {},
           ...typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {},
         }
@@ -3811,7 +3841,7 @@ export function apply(ctx, config) {
   }
 
   /** 工具优先匹配回执文案（纯 ASCII 英文，机器可读码一字不改）。 */
-  function formatMatchReceipt(result, sessionId, effortBrief = '') {
+  function formatMatchReceipt(result, sessionId) {
     if (result.ok !== true) {
       const misses = (result.rejected || [])
         .filter((r) => Array.isArray(r.missingTools) && r.missingTools.length > 0)
@@ -3844,7 +3874,6 @@ export function apply(ctx, config) {
       result.tied ? 'Several modes tie - pick any; do not add your own preference.' : '',
       `Dispatch with blackpig_start_task (tools.indices + task); matchFingerprint: ${result.fingerprint}.`,
       'The grant is bound to this session + task + roster version; expires in 15 minutes or on restart; re-match if any changes.',
-      effortBrief === '' ? '' : `Dispatch model (actual for a new worker): ${effortBrief}. Set reasoning_effort from this list when it has several efforts.`,
     ].filter(Boolean).join('\n')
   }
 
@@ -4338,13 +4367,10 @@ export function apply(ctx, config) {
       if (forceReuseChoice && !hasReuse && !hasFresh) {
         if (inputPaths.length === 0) {
           // 旧闸原文逐字保留：无 INPUT 路径 ⇒ 完全维持现有行为。
-          let callerEffortBrief = ''
-          try { callerEffortBrief = await describeCallerEffortBrief(ctx, parent, exec?.signal) } catch { callerEffortBrief = '' }
           return failure(
             'reusable-worker-exists',
             `${reusable.length} reusable worker(s) exist. Think about which one, if any, did related work. ` +
-              'If you do not remember, call blackpig_query with near:"<path>". Pass reuseId or fresh.' +
-              (callerEffortBrief === '' ? '' : `\nDispatch model (actual for a new worker): ${callerEffortBrief}`),
+              'If you do not remember, call blackpig_query with near:"<path>". Pass reuseId or fresh.',
             { stop: true, degraded: ['reuse-choice-required'] },
           )
         }
@@ -4363,15 +4389,12 @@ export function apply(ctx, config) {
         })
         const strongCount = related.filter((item) => item.hits.some((hit) => STRONG_KINDS.has(hit.kind))).length
         const weakOnlyCount = related.length - strongCount
-        let callerEffortBrief = ''
-        try { callerEffortBrief = await describeCallerEffortBrief(ctx, parent, exec?.signal) } catch { callerEffortBrief = '' }
         return failure(
           'reusable-worker-exists',
           `${reusable.length} reusable worker(s) exist, ${related.length} of which touched this brief's INPUT` +
             ` (${strongCount} read/searched it, ${weakOnlyCount} only wrote it).` +
             '\ncandidates that touched the INPUT path (id8 + hit path + kind):\n' + lines.join('\n') + '\n' +
-            'if none fit, pass `fresh: true`; to check which worker did this job use `blackpig_query({near:"<path>"})`.' +
-            (callerEffortBrief === '' ? '' : `\nDispatch model (actual for a new worker): ${callerEffortBrief}`),
+            'if none fit, pass `fresh: true`; to check which worker did this job use `blackpig_query({near:"<path>"})`.',
           { stop: true, degraded: ['reuse-choice-required'] },
         )
       }
@@ -5077,7 +5100,7 @@ export function apply(ctx, config) {
     if (!bindDispatchSelection(reservedChildId, boundSelection)) {
       return failure(
         'model-switch-unavailable',
-        'the per-dispatch model selection could not be bound to a fresh child id; no worker was dispatched.',
+        'the model choice for this dispatch could not be bound to a fresh child id; no worker was dispatched.',
         { stop: false, presetId, degraded: ['model-switch-unavailable'] },
       )
     }
@@ -5339,7 +5362,7 @@ export function apply(ctx, config) {
         ok: false,
         reason: result.reason,
         stop: false,
-        message: formatMatchReceipt(result, sessionId, ''),
+        message: formatMatchReceipt(result, sessionId),
         ...(typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {}),
       }
     }

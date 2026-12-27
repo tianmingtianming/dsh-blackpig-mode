@@ -2339,7 +2339,7 @@ const START_TOOL_DESCRIPTION =
   'Start ONE new worker (one per call); optionally create/update the task list via `items` first. ' +
   'Pass `tools.indices` and/or `skills.indices` from `blackpig_query()` — never a preset or mode code. ' +
   '`brief` must contain TASK: / INPUT: / OUT:. Dispatch requires explicit positive `budget.token_limit`, ' +
-  '`deadlineMs`, and `model_index` (1-based from the user-selected global model pool); `task`, and ' +
+  '`deadlineMs`, and `model_index` (1-based index in the Model pool shown in the roster); `task`, and ' +
   '`reasoning_effort` when the model exposes efforts, are also required. `reasoning_effort` must stay within ' +
   'the user\'s per-model ceiling (`ceiling=`). Briefs are self-contained; the worker cannot see this conversation. ' +
   'A receipt without `childSessionId` means nothing was dispatched; follow up with `blackpig_send_to_subagent`.'
@@ -2443,7 +2443,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           model_index: {
             type: 'integer',
             minimum: 1,
-            description: 'REQUIRED to dispatch: 1-based index in the user-selected global model pool; invalid/missing is refused before side effects.',
+            description: 'REQUIRED to dispatch: 1-based index in the Model pool shown in the roster; invalid/missing is refused before side effects.',
           },
         },
         required: [],
