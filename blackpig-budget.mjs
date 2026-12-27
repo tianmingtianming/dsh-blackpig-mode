@@ -8,11 +8,13 @@
  *   · **四类 token 分别计量**：`inputTokens` / `cacheReadTokens` / `cacheWriteTokens` /
  *     `outputTokens` 分别累加，并保留一个合计 `tokens` 用于额度判断；缓存 token 必须计入。
  *     拿不到 usage 的模型调用不会伪造数字，记入 `usageMissing` 标记（展示上明确标注）。
- *   · **80% 双端提醒**：worker 越过 80% 时在自己 agent scope 上注册一条一次的可撤回
- *     runtime-context 提醒；根协调者（`callerSessionId`）也收到一条提醒。超过额度后
- *     只再给协调者一条超限提醒。**绝不自动停止 / 截断 / 中断 / 降级任何调用**。
+ *   · **80% 提醒与一次协调者唤醒**：worker 在 20/40/60/80/100% 各刷新同一可撤回
+ *     runtime-context 快照；根协调者（`callerSessionId`）在 80% 装一条可撤回快照，
+ *     并在 idle 时用 followup 唤醒一次（每个 worker 只一次），由协调者自行决定收尾
+ *     或追加预算。超过额度只更新快照、不再唤醒。**绝不自动停止 / 截断 / 中断 / 降级任何调用**。
  *   · **追加额度**：`blackpig_send_to_subagent` 的 `budget_add` 显式追加 `token_limit`
- *     （加到现有额度），**不清零已用计数**；写入成功才生效，成功后允许新额度下再次提醒。
+ *     （加到现有额度），**不清零已用计数**；写入成功才生效，成功后撤下旧提醒并允许
+ *     新额度下重新显示 80% 快照；协调者唤醒标记不重置（每 worker 仍只唤醒一次）。
  *   · **不建新持久台账**：额度与计数只在进程内（`globalThis[Symbol.for(...)]`），
  *     key 是 childSessionId；重启即遗忘（不写 missions / worklog / 新文件）。
  *   · **计数来源**：profile 层监听 `session/event` —— `assistant/message` 记一次模型调用并
@@ -185,7 +187,7 @@ function makeRecord({ childId, callerSessionId, task, roundId, tokenLimit }) {
     coordWarnText: '',
     coordOverWarned: false,
     coordOverText: '',
-    coordOverWoken: false,
+    coordWoken: false,
     settled: false,
     settledAt: 0,
     createdAt: now,
@@ -233,7 +235,7 @@ export function addWorkerBudget({ childId, tokenAdd = 0 } = {}) {
   if (add === 0) return record
   record.tokenLimit += add
   // 新额度是一段新的软预算：旧提醒文本撤下（追加后的新余额随 brief 正文下发），
-  // 允许新额度下再次越过阈值时给一次新提醒。已用计数绝不清零。
+  // 允许新额度下重新显示 80% 快照。coordWoken 不重置：协调者每个 worker 只唤醒一次。
   record.warned = false
   record.warnPending = false
   record.warnText = ''
@@ -242,7 +244,6 @@ export function addWorkerBudget({ childId, tokenAdd = 0 } = {}) {
   record.coordWarnText = ''
   record.coordOverWarned = false
   record.coordOverText = ''
-  record.coordOverWoken = false
   record.settled = false
   record.settledAt = 0
   record.updatedAt = Date.now()
@@ -470,7 +471,7 @@ export function budgetReminderText(record, milestone) {
   )
 }
 
-/** 根协调者 80% 提醒正文（冻结在 worker 首次越线那一刻；明确 worker 不会被自动停止）。 */
+/** 根协调者 80% 快照正文（冻结在 worker 首次越线那一刻；明确 worker 不会被自动停止）。 */
 export function coordinatorReminderText(record) {
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
@@ -478,11 +479,12 @@ export function coordinatorReminderText(record) {
   const id8 = String(record.childId ?? '').slice(0, 8)
   return (
     `[BUDGET] Worker ${id8} reached ${Math.round(BUDGET_WARN_RATIO * 100)}%: ${figures.text} (${rem} left). ` +
-    'Not auto-stopped; decide whether to let it wrap up or grant more with `blackpig_send_to_subagent`\'s `budget_add`.'
+    'Not auto-stopped; ask the worker via `blackpig_send_to_subagent` what is happening and whether its direction needs adjusting, then decide. ' +
+    'Adding budget or wrapping up are only outcomes.'
   )
 }
 
-/** 根协调者超限提醒正文（只提醒；明确 worker 不会被自动停止）。 */
+/** 根协调者超限快照正文（只更新快照、不再唤醒；明确 worker 不会被自动停止）。 */
 export function coordinatorOverLimitText(record) {
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
@@ -490,19 +492,21 @@ export function coordinatorOverLimitText(record) {
   const id8 = String(record.childId ?? '').slice(0, 8)
   return (
     `[BUDGET] Worker ${id8} ${over > 0 ? `over token limit: ${figures.text} (over by ${over})` : `reached token limit: ${figures.text}`}. ` +
-    "Not auto-stopped; decide whether to stop it, let it wrap up, or grant more with `blackpig_send_to_subagent`'s `budget_add`."
+    'Not auto-stopped; ask the worker via `blackpig_send_to_subagent` what is happening and whether its direction needs adjusting, then decide. ' +
+    'Adding budget or wrapping up are only outcomes.'
   )
 }
 
-/** Followup text used only when a worker actually exceeds its limit. */
-export function coordinatorOverWakeText(record) {
+/** Followup text sent once per worker when it reaches 80% of its soft limit. */
+export function coordinatorWakeText(record) {
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
-  const over = Math.max(0, figures.used - figures.limit)
+  const rem = Math.max(0, figures.limit - figures.used)
   const id8 = String(record.childId ?? '').slice(0, 8)
   return (
-    `[BUDGET-WAKE] Worker ${id8} exceeded its token limit by ${over}. Not auto-stopped. ` +
-    "Decide now: stop it, let it wrap up, or add budget via `blackpig_send_to_subagent`'s `budget_add`."
+    `[BUDGET-WAKE] Worker ${id8} reached ${Math.round(BUDGET_WARN_RATIO * 100)}%: ${figures.text} (${rem} left). Not auto-stopped. ` +
+    'Ask the worker via `blackpig_send_to_subagent` what is happening and whether its direction needs adjusting, then decide. ' +
+    'Adding budget or wrapping up are only outcomes; no need to ask the user.'
   )
 }
 
@@ -620,15 +624,14 @@ export function apply(ctx, config) {
   }
 
   /**
-   * Wake an idle coordinator once when a worker's usage is strictly above its
+   * Wake an idle coordinator once per worker when usage reaches 80% of the
    * soft limit. A busy coordinator reads the snapshot on its next step; an
-   * offline one is retried when it appears or returns to idle.
+   * offline one is retried when it appears or returns to idle. Above 100%
+   * only the snapshot updates; there is no second wake.
    */
-  const wakeOverIfIdle = (record) => {
+  const wakeCoordinatorIfIdle = (record) => {
     if (record === undefined || record === null || record.settled === true) return false
-    if (record.coordOverWoken === true || !budgetOverLimit(record)) return false
-    const used = Number.isFinite(record.tokens) ? record.tokens : 0
-    if (!(used > record.tokenLimit)) return false
+    if (record.coordWoken === true || !budgetThresholdReached(record)) return false
     const rootId = typeof record.callerSessionId === 'string' ? record.callerSessionId : ''
     if (rootId === '') return false
     const agent = liveAgentOf(rootId)
@@ -640,15 +643,14 @@ export function apply(ctx, config) {
     let status
     try { status = agent.status } catch { return false }
     if (status !== 'idle') return false
-    record.coordOverText = coordinatorOverLimitText(record)
     try {
-      agent.followup(noticeMessage(coordinatorOverWakeText(record)))
+      agent.followup(noticeMessage(coordinatorWakeText(record)))
     } catch (error) {
       warn(`budget wakeup failed for worker ${String(record.childId ?? '').slice(0, 8)}: ` +
         (error instanceof Error ? error.message : String(error)))
       return false
     }
-    record.coordOverWoken = true
+    record.coordWoken = true
     record.updatedAt = Date.now()
     return true
   }
@@ -782,7 +784,7 @@ export function apply(ctx, config) {
         if (agent !== undefined && agent !== null) installWorkerSnapshot(agent, childId)
         tryInstallWarning(agent, childId)
         tryWarnCoordinator(record)
-        wakeOverIfIdle(record)
+        wakeCoordinatorIfIdle(record)
       } catch (error) {
         warn(`handling session/event failed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -822,7 +824,7 @@ export function apply(ctx, config) {
     const coordinatorRecords = recordsOfCoordinator(sessionId)
     if (coordinatorRecords.length > 0) {
       installCoordinatorSnapshot(sessionId, agent)
-      for (const coordinatorRecord of coordinatorRecords) wakeOverIfIdle(coordinatorRecord)
+      for (const coordinatorRecord of coordinatorRecords) wakeCoordinatorIfIdle(coordinatorRecord)
     }
   }
 
@@ -866,7 +868,7 @@ export function apply(ctx, config) {
         if (payload?.status !== 'idle') return
         const rootId = sessionIdOfAgent(payload?.agent)
         if (rootId === '') return
-        for (const record of recordsOfCoordinator(rootId)) wakeOverIfIdle(record)
+        for (const record of recordsOfCoordinator(rootId)) wakeCoordinatorIfIdle(record)
       } catch { /* ignore */ }
     })
   } catch { /* ignore */ }

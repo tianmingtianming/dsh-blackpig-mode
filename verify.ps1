@@ -139,20 +139,20 @@ $expected = [ordered]@{
     'blackpig-ctx-reminder.mjs' =  30207  # 2026-12-27 实测（1.2.10：三个 context 标 required；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4497  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
     'blackpig-task-list.mjs' = 146655  # 2026-12-27 实测（1.2.10：预算 summary schema 精简 + 工具文案压缩）
-    'blackpig-budget.mjs' = 35002  # 2026-12-27 实测（1.2.10：20% worker checkpoints、>100% wake、settle 清理）
+    'blackpig-budget.mjs' = 35450  # 2026-12-27 实测（1.2.10：20% worker checkpoints、>100% wake、settle 清理）
     'blackpig-coverage-gate.mjs' = 14577  # 2026-12-27 实测（1.2.10：context required）
     'blackpig-msg-ack.mjs' =  34327  # 2026-12-27 实测（1.2.10：context required）
     'blackpig-crash-reconcile.mjs' = 60110  # 2026-12-11 实测（原 52667：2026-12-10 结算漏报放宽之后过期）
     'blackpig-file-guard.mjs' = 213817  # 2026-12-27 实测（1.2.10：两个 context required）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   = 144822  # 2026-12-27 实测（1.2.10：ctx-high context required）
-    'subtalk.mjs'         = 90627  # 2026-12-27 实测（1.2.10：send/stop 工具文案压缩）
+    'subtalk.mjs'         = 90682  # 2026-12-27 实测（1.2.10：send/stop 工具文案压缩）
     'file-info.mjs'       = 40352  # 2026-12-27 实测（1.2.10：工具文案压缩）
     'section-mute.mjs'    =  18498  # 2026-12-27 实测（1.2.10：静音 tool:pty / tool:pty-panel）
     'compat.mjs'          = 78784  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
     'package.json'        = 1679  # 2026-12-27 实测（LF 入库口径）：version 1.2.10，files[] 29 项（含 blackpig-budget.mjs）；无 BOM
-    'README.md'           =  30409  # 2026-12-27 实测（当前文档；skipSizeCheck）
-    'CHANGELOG.md'        = 188458  # 2026-12-27 实测（当前文档；skipSizeCheck）
+    'README.md'           =  31324  # 2026-12-27 实测（当前文档；skipSizeCheck）
+    'CHANGELOG.md'        = 189048  # 2026-12-27 实测（当前文档；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28868  # 记录值（2026-12-27 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -2577,7 +2577,10 @@ process.exit(failures === 0 ? 0 : 1)
             'export function budgetSummaryOf(childSessionId)',
             'export function workerMilestoneOf(record)',
             'export function settleWorkerBudget(childSessionId)',
-            'export function coordinatorOverWakeText(record)',
+            'export function coordinatorWakeText(record)',
+            'if (record.coordWoken === true || !budgetThresholdReached(record)) return false',
+            'ask the worker via `blackpig_send_to_subagent` what is happening and whether its direction needs adjusting, then decide',
+            'Adding budget or wrapping up are only outcomes; no need to ask the user.',
             'tokensUsed: used',
             'tokensRemaining: Math.max(0, limit - used)',
             'export function budgetHintText(',
@@ -2588,7 +2591,7 @@ process.exit(failures === 0 ? 0 : 1)
             'export function handleBudgetSessionEvent(',
             'Soft guidance, not a hard cap:',
             '% checkpoint:',
-            'agent.followup(noticeMessage(coordinatorOverWakeText(record)))',
+            'agent.followup(noticeMessage(coordinatorWakeText(record)))',
             "ctx.on('agent/status', (payload) => {",
             "ctx.on('subagent/end', (info) => {",
             'systemPrompt.context({',
@@ -2596,8 +2599,19 @@ process.exit(failures === 0 ? 0 : 1)
         )) {
             if (-not $budgetText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-budget.mjs 缺 $needle") }
         }
-        foreach ($banned in @('subagents.interrupt(', 'agent.stop(', 'agent.cancel(', 'fs.writeFileSync(', 'ctx.tools', 'DEFAULT_BUDGET_MODEL_CALLS', 'DEFAULT_BUDGET_TOOL_CALLS')) {
+        foreach ($banned in @('subagents.interrupt(', 'agent.stop(', 'agent.cancel(', 'fs.writeFileSync(', 'ctx.tools', 'DEFAULT_BUDGET_MODEL_CALLS', 'DEFAULT_BUDGET_TOOL_CALLS', 'coordOverWoken', 'coordinatorOverWakeText', 'exceeded its token limit by')) {
             if ($budgetText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-budget.mjs 不许硬停/发消息/注册工具/落盘: $banned") }
+        }
+        $addFnStart = $budgetText.IndexOf('export function addWorkerBudget(')
+        if ($addFnStart -lt 0) {
+            [void]$worklogProblems.Add('blackpig-budget.mjs 缺 addWorkerBudget 函数')
+        } else {
+            $addFnEnd = $budgetText.IndexOf("`nexport function ", $addFnStart + 10)
+            if ($addFnEnd -lt 0) { $addFnEnd = $budgetText.Length }
+            $addFnBody = $budgetText.Substring($addFnStart, $addFnEnd - $addFnStart)
+            if ($addFnBody -match 'coordWoken\s*=\s*false') {
+                [void]$worklogProblems.Add('addWorkerBudget 重置了 coordWoken（80% 协调者唤醒应在每个 worker 生命周期只发生一次）')
+            }
         }
         if ($budgetText.Contains('C:\Users\')) { [void]$worklogProblems.Add('blackpig-budget.mjs 硬编码了 C:\Users\ 路径') }
         if ($budgetText.Contains('record.modelUsed * 5 >= record.modelLimit * 4')) {

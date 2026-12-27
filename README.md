@@ -35,7 +35,7 @@
 - **主会话（制片，黑猪 `blackpigmodel`）只做判断与调度**：它不能直接读正文、不能跑命令、不能改文件，只保留很少的验证入口——查文件是否存在/类型/大小（`blackpig_file_info`）、看图（`read_image`）。需要看正文或查具体事实时，制片把任务派给摄影、美术、剪辑、录音等子代理，让各部门带回结论、证据和文件路径。
 - **证据与验收**：现行不再使用 `basis` / `reason` 字段；任务条目由 `blackpig_progress_update` 标 `answered` / `dropped` 结项，没有派过 worker 的任务不能直接标完成（`answered-without-dispatch` 仍拒）。worker 仍需在报告里给出可核验证据（path:line、字节数、命令输出等）。 〔2026-12-26 改·事实〕
 - **选合适的部门**：派活唯一入口是 `blackpig_start_task`（`blackpig_new_task_list` 改名而来，`blackpig_subagent_preset` 已删除），**一次只派一个新 worker**，需要第二个就再次发起。黑猪按可用工具和技能挑选最小覆盖模式（`blackpig_query` 给出工具 / 技能序号索引与模式名册，`match` 返回最小模式和 `matchFingerprint`），不是按模型名字猜。默认新开（`fresh:true`），复用已有可续 worker 需显式 `reuseId`，复用筛选条件保留。 〔2026-12-26 改·事实〕
-- **预算与 token**：每次派活必须显式传 `budget:{ token_limit }`，无默认额度；token 按 input / cacheRead / cacheWrite / output 四类分别计量后汇总，缓存 token 必须计入。模型可见文本、回执、任务清单与面板只展示总量 / 额度、剩余或超出、状态和 usage 缺失标记，不展示四类拆分、模型 / 工具 / step 次数。worker 在 20% / 40% / 60% / 80% / 100% 各刷新同一可撤回快照（不新增 followup）；协调者 80% 只写快照，**超过 100% 才用 followup 唤醒空闲大脑**；绝不自动停止、截断或中断。worker 结算或追加额度后撤下旧提醒。`deadlineMs` 显式必填、无默认，超时只提醒大脑、不停止 worker。 〔2026-12-27 改·事实〕
+- **预算与 token**：每次派活必须显式传 `budget:{ token_limit }`，无默认额度；token 按 input / cacheRead / cacheWrite / output 四类分别计量后汇总，缓存 token 必须计入。模型可见文本、回执、任务清单与面板只展示总量 / 额度、剩余或超出、状态和 usage 缺失标记，不展示四类拆分、模型 / 工具 / step 次数。worker 在 20% / 40% / 60% / 80% / 100% 各刷新同一可撤回快照（不新增 followup）；worker 达到 80% 时，若协调者空闲，用一次 followup 唤醒协调者（每个 worker 生命周期仅一次）：协调者先向 worker 询问进展与方向是否需要调整，再自行决定怎么做——追加预算或收尾只是可能的结果，无需问用户；超过 100% 不再唤醒，只更新超限快照；绝不自动停止、截断或中断。worker 结算或追加额度后撤下旧提醒（已唤醒标记不重置）。`deadlineMs` 显式必填、无默认，超时只提醒大脑、不停止 worker。 〔2026-12-27 改·事实〕
 - **派活契约与模型池**：brief 仍必须同时含 `TASK` / `INPUT` / `OUT`；`report_mode` 已删除，不再传，补证直接发普通 `blackpig_send_to_subagent` 消息。面板模型池可多选，但每次派活必须用 `model_index`（1 起始）从池里选一个模型；模型备注全局保存、仅作大脑参考，不参与校验或拦截；每个模型的推理上限继续生效，`reasoning_effort` 超过上限会被拒。 〔2026-12-26 改·事实〕
 - **上下文复用与 65% 例外**：已知上下文占用达到 65% 的 worker 不再承接新任务，避免把快装满的脑子继续灌满。例外是**同一个 durable task 的补充、纠错与收尾**：同一任务继续办不受新任务复用硬线阻断。任务、问题编号与 worker 自动登记，失败发送不会产生假的 running 行。
 - **任务数与 worker 数分开算**：任务清单只记录真正派出去的工作（dispatch-only）；纯聊天、普通问候不会凭空建清单。一个任务可关联多个 worker，运行中任务数按未结束任务计数，运行中 worker 数按不同 worker ID 去重计数，超时标记 worker 数与运行中相同 ID 时只算运行中。
@@ -46,20 +46,20 @@
 
 - 工具面：`blackpig_start_task` 是新建任务与首次派活的唯一入口（`blackpig_new_task_list` 的正式改名），`blackpig_subagent_preset` 已删除；`blackpig_query` / `blackpig_send_to_subagent` / `blackpig_progress_update` / `blackpig_stop_subagent` 保留。协调者另放行 5 个 `timeline_*` 规划工具；`todo_write` 指令已移除。
 - 派活：一次只派一个 worker；brief 必含 `TASK` / `INPUT` / `OUT`；不传 `report_mode`，补证走普通 `blackpig_send_to_subagent` 消息；无可见 `close`。
-- 预算：`budget:{ token_limit }` 显式必填、无默认；四类 token 内部汇总、缓存计入；worker 每 20% 刷新一次快照；协调者 80% 只写快照，超过 100% 唤醒空闲大脑；先生成快照再 followup，不自动停止；worker 结算或加额度后撤下提醒；不展示四类拆分和调用次数；`deadlineMs` 显式无默认、超时只提醒。
+- 预算：`budget:{ token_limit }` 显式必填、无默认；四类 token 内部汇总、缓存计入；worker 每 20% 刷新一次快照；worker 达到 80% 唤醒空闲协调者一次（每个 worker 生命周期仅一次），由协调者先向 worker 询问实情与方向是否需要调整，再自行决定（追加预算或收尾只是可能的结果，无需问用户）；超过 100% 只更新超限快照、不再唤醒；先生成快照再 followup，不自动停止；worker 结算或加额度后撤下快照提醒，已唤醒标记不重置；不展示四类拆分和调用次数；`deadlineMs` 显式无默认、超时只提醒。
 - 模型：面板全局模型池可多选，每次派活必须用 `model_index`（1 起始）选一个模型；全局备注仅给大脑参考；每模型推理上限继续生效。
 - 结项：无 `basis` / `reason` 字段，任务由 `blackpig_progress_update` 结项；复用筛选条件保留。
 - 下文 `已发布的能力` 中 1.2.9 及更早段落与各历史版本小节是发布时点的记录，旧参数名只在历史语境出现；1.2.10 小节是现行契约。 〔2026-12-27 改·事实〕
 
 ### 已发布的能力与 1.2.10 当前版本
 
-1.2.10 在已发布的 1.2.9 之上适配 DSH 0.4.0-rc.1、加入预算超限唤醒并压缩上下文与工具 schema。当前版本为 1.2.10，1.2.9 为已发布历史版本；详见 `CHANGELOG.md` 的 1.2.10 与 1.2.9 条。 〔2026-12-27 改·事实〕
+1.2.10 在已发布的 1.2.9 之上适配 DSH 0.4.0-rc.1、加入预算 80% 协调者唤醒并压缩上下文与工具 schema。当前版本为 1.2.10，1.2.9 为已发布历史版本；详见 `CHANGELOG.md` 的 1.2.10 与 1.2.9 条。 〔2026-12-27 改·事实〕
 
 ### 1.2.10 适配 DSH 0.4.0-rc.1、预算唤醒与上下文精简
 
 - **兼容**：`blackpig_query({search})` 在 0.4.0 用 `session.readEvents()` / `snapshotEvents()` 取事件（旧宿主回退 `session.log`），恢复排除本次调用的上界；客户端优先取 `remote:models` 并兼容旧点号键。
 - **上下文**：协调者放行 `timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`，人格移除 `todo_write` 指令（Timeline 由自身 guidance 指导）；`includeRuntimeContext:false` 关闭宿主可选 runtime-context，黑猪自有 10 个 context 全部 `required:true`，因此 task-list、预算、待齐、空闲、上下文、消息确认、stale guard 等提醒仍保留；静音 `tool:pty` / `tool:pty-panel`。
-- **预算**：worker 在 20% / 40% / 60% / 80% / 100% 刷新同一份可撤回快照；协调者 80% 仅快照，超过 100% 才 `followup` 唤醒空闲协调者（一次）；worker 结算或追加额度时撤下旧提醒；提醒只保留总量 / 额度、剩余或超出、状态与 usage 缺失标记；`blackpig_query` 明细、回执与面板均不再显示四类 token 拆分和 model/tool/step 计数。
+- **预算**：worker 在 20% / 40% / 60% / 80% / 100% 刷新同一份可撤回快照；worker 达到 80% 时 `followup` 唤醒空闲协调者（每个 worker 生命周期一次；`[BUDGET-WAKE]`；忙碌/离线保留快照并在 idle/created/pre-step 重试）；唤醒后协调者先通过 `blackpig_send_to_subagent` 询问 worker 实情与方向是否需要调整，再自行决定——追加预算或收尾只是可能的结果，无需询问用户；超过 100% 不再唤醒，只更新超限快照；worker 结算或追加额度时撤下旧快照提醒，已唤醒标记不重置；提醒只保留总量 / 额度、剩余或超出、状态与 usage 缺失标记；`blackpig_query` 明细、回执与面板均不再显示四类 token 拆分和 model/tool/step 计数。
 - **工具 schema**：压缩黑猪自定义工具的描述与参数说明，参数名、必填项、枚举、拒绝码与行为不变。
 - **遗留**：`check.ps1` 接受现代 profile 的顶层 `- id:` patch 数组（旧式 `- insert:` + `plugins:` 仍检查）；修正 1.2.9 的候选 / 未发布旧文案。 〔2026-12-27 改·事实〕
 
