@@ -662,6 +662,7 @@ export function apply(ctx, config) {
       agentScope.systemPrompt.context({
         name: MSG_ACK_CONTEXT_NAME,
         order: 1020,
+        required: true,
         interpolate: false,
         text: () => {
           const bucket = state.bySender.get(senderId)

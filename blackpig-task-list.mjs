@@ -434,22 +434,14 @@ const OUTPUT_SCHEMA = {
                   description: 'Per-worker soft token budget (in-process record only; absent when no record exists).',
                   additionalProperties: false,
                   properties: {
-                    text: { type: 'string', description: 'One-line human-readable budget summary, including token breakdown, usage completeness and status.' },
+                    text: { type: 'string', description: 'One-line budget summary: total, limit, remaining/over, and status.' },
                     tokensUsed: { type: 'integer', description: 'Total tokens used (input + cacheRead + cacheWrite + output).' },
                     tokenLimit: { type: 'integer', description: 'Explicit token_limit (0 when unset).' },
                     tokensRemaining: { type: 'integer', description: 'Remaining tokens, floored at 0.' },
                     status: { type: 'string', enum: ['under-limit', 'near-limit', 'over-limit'], description: 'Soft status; never an automatic stop.' },
-                    tokensInput: { type: 'integer' },
-                    tokensCacheRead: { type: 'integer' },
-                    tokensCacheWrite: { type: 'integer' },
-                    tokensOutput: { type: 'integer' },
-                    modelCalls: { type: 'integer', description: 'Observed model calls (auxiliary).' },
-                    toolCalls: { type: 'integer', description: 'Observed tool calls (auxiliary).' },
-                    stepsObserved: { type: 'integer', description: 'Coarse count of agent/pre-step observations, not host-exact steps.' },
-                    usageCalls: { type: 'integer', description: 'Model calls that carried usable usage.' },
                     usageMissing: { type: 'integer', description: 'Model calls that carried no usable usage.' },
                   },
-                  required: ['text', 'tokensUsed', 'tokenLimit', 'tokensRemaining', 'status', 'tokensInput', 'tokensCacheRead', 'tokensCacheWrite', 'tokensOutput', 'modelCalls', 'toolCalls', 'stepsObserved', 'usageCalls', 'usageMissing'],
+                  required: ['text', 'tokensUsed', 'tokenLimit', 'tokensRemaining', 'status', 'usageMissing'],
                 },
               },
               required: ['childSessionId', 'status'],
@@ -2245,37 +2237,26 @@ function listWarn(ctx) {
   }
 }
 
-/** 工具描述 —— 两份都要写清「什么时候用哪一个」，闸门文案只给一句 fallback。 */
-const NEW_TOOL_DESCRIPTION =
-  'Open or extend this turn\'s task list: one entry per dispatched task (only when you decide to dispatch a worker — ' +
-  'undispatched discussion or consultation items do not belong here). Call it before dispatching whenever the user brings a NEW task. ' +
-  'Entries are `{ id, text }` with a stable short id (e.g. `q1`, `q2`) and the task in your own words. ' +
-  'This call never removes entries: ids you omit are kept, same-id entries are overwritten (their status is kept). ' +
-  'The receipt lists `kept` ids when that happened, so re-send a dropped entry\'s id with `blackpig_progress_update` ' +
-  'and `status: "dropped"` instead of relying on omission. Status starts at `open`; move it with `blackpig_progress_update`. ' +
-  'An entry left `open` for ' + OPEN_STALE_TURNS + ' turns with no worker on it is reported as [STALE-OPEN]; dispatch a worker for it or drop it.'
-
 const UPDATE_TOOL_DESCRIPTION =
-  'Move entries of this turn\'s task list to a new status: `answered` (you have the answer), `checking` (a worker is ' +
-  'verifying), `needs_user` (blocked on the user), `deferred` (explicitly paused on a named external dependency; `note` ' +
-  'must say what), `open` (release a `deferred`/`needs_user` item back to pending), `dropped` (no longer asked). Call it before answering when this ' +
-  'turn CONTINUES work already listed. `id` must be an id from `blackpig_start_task` or a previous receipt; ' +
-  'an unknown id is refused and the receipt names the ids that exist. Use `note` for the one-line why (optional). ' +
-  '`checking` is set automatically when a worker is dispatched, so you do not need to pass a childSessionId. ' +
-  '`answered` is refused with `question-workers-pending` while any worker registered on that entry is still running; ' +
-  'the refusal names each worker and how long it has run. Workers that failed, returned an empty report, or passed ' +
-  'their deadline are already settled (timeout only downgrades) and do not block `answered`. ' +
-  'A never-dispatched `open` entry cannot jump to `answered` (`answered-without-dispatch`): dispatch a worker for it or drop it.'
+  'Move task-list entries to a new status: `answered` (answer ready), `checking` (worker verifying), ' +
+  '`needs_user` (blocked on user), `deferred` (paused on a named external dependency; `note` required), ' +
+  '`open` (release a deferred/needs_user item back to pending), `dropped` (no longer asked). ' +
+  'Call before answering when this turn CONTINUES listed work. `id` must come from `blackpig_start_task` or a receipt; ' +
+  'unknown ids are refused and existing ids are listed. `note` is optional for non-answered statuses. ' +
+  '`checking` is automatic on dispatch. `answered` is refused (`question-workers-pending`) while a registered worker is running; ' +
+  'settled failed, empty-report, or timed-out workers do not block. A never-dispatched `open` entry cannot become `answered` ' +
+  '(`answered-without-dispatch`): dispatch a worker or drop it.'
 
 /** 首次任务派活工具（`blackpig_start_task`）的模型可见说明。 */
 const START_TOOL_DESCRIPTION =
-  'Start ONE new worker for this task (one worker per call), optionally creating/updating the task list first with `items`. ' +
-  'Pass `tools.indices` (and/or `skills.indices`) from `blackpig_query()` (the numbered roster) so the system picks the first minimal covering mode internally - never pass a preset or mode code. ' +
-  '`brief` must contain TASK: / INPUT: / OUT: sections. `budget: { token_limit }` is required with an explicit positive integer (no default). ' +
-  '`deadlineMs` is required with an explicit positive millisecond value (no default). `model_index` is required: the 1-based index of the model chosen from the user-selected global model pool (1 = first selected model). ' +
-  '`reasoning_effort` stays under the user\'s per-model ceiling. The brief is self-contained; the worker cannot see this conversation. ' +
-  'A successful dispatch receipt always contains `childSessionId`; no `childSessionId` means nothing was dispatched. ' +
-  'For follow-ups to an existing worker use `blackpig_send_to_subagent`; mark conclusions with `blackpig_progress_update`.'
+  'Start ONE new worker (one per call); optionally create/update the task list via `items` first. ' +
+  'Pass `tools.indices` and/or `skills.indices` from `blackpig_query()` — never a preset or mode code. ' +
+  '`brief` must contain TASK: / INPUT: / OUT:. Dispatch requires explicit positive `budget.token_limit`, ' +
+  '`deadlineMs`, and `model_index` (1-based from the user-selected global model pool); `task`, and ' +
+  '`reasoning_effort` when the model exposes efforts, are also required. `reasoning_effort` must stay within ' +
+  'the user\'s per-model ceiling (`ceiling=`). Briefs are self-contained; the worker cannot see this conversation. ' +
+  'A receipt without `childSessionId` means nothing was dispatched. Follow up with `blackpig_send_to_subagent`; ' +
+  'record conclusions with `blackpig_progress_update`.'
 
 /**
  * 注册两个清单工具。
@@ -2296,26 +2277,26 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             type: 'array',
             minItems: 1,
             maxItems: TASK_LIST_MAX_ITEMS,
-             description: 'At least one `{ id, text, task? }`: the questions you understand this turn to be about. `task` is the durable slug used by dispatches and sends.',
+            description: 'One or more `{ id, text, task? }` questions for this turn. `task` is the durable slug used by dispatches and sends.',
             items: {
               type: 'object',
               additionalProperties: false,
               properties: {
-                id: { type: 'string', description: 'Stable short id, e.g. `q1`. Reuse an existing id to overwrite it.' },
+                id: { type: 'string', description: 'Stable short id, e.g. `q1`; reusing it overwrites.' },
                 text: { type: 'string', description: 'The question in one line.' },
-                task: { type: 'string', description: 'Optional durable task slug [a-z0-9._-] <=64; bind once when the question is created so reuse and direct sends can be validated against it.' },
+                task: { type: 'string', description: 'Optional durable slug `[a-z0-9._-]` <=64; bind at creation for reuse/direct-send validation.' },
               },
               required: ['id', 'text'],
             },
           },
           detail: {
             type: 'boolean',
-            description: 'Pass true for the FULL list (all items, including unchanged completed ones, plus kept ids). Default returns only changes, unfinished items and anomalies.',
+            description: 'true: full list (all items plus kept ids); default: changes, unfinished items, anomalies.',
           },
           tools: {
             type: 'object',
             additionalProperties: false,
-            description: 'The numbered tools this job needs (indices from the roster); required when dispatching.',
+            description: 'Numbered tools needed for this job (indices from the roster); required to dispatch.',
             properties: {
               indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } },
               names: { type: 'array', items: { type: 'string' } },
@@ -2324,7 +2305,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           skills: {
             type: 'object',
             additionalProperties: false,
-            description: 'Optional numbered skills this job needs; empty indices/names do not count as a selection.',
+            description: 'Optional numbered skills needed; empty indices/names do not count as a selection.',
             properties: {
               indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } },
               names: { type: 'array', items: { type: 'string' } },
@@ -2332,41 +2313,41 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           brief: {
             type: 'string',
-            description: 'The complete, self-contained task, labelled `TASK:` / `INPUT:` / `OUT:`. The worker cannot see this conversation; name absolute paths in INPUT and required RESULT / EVIDENCE / FILES in OUT.',
+            description: 'Complete, self-contained task in `TASK:` / `INPUT:` / `OUT:`. The worker cannot see this conversation; name absolute paths and required RESULT / EVIDENCE / FILES.',
           },
           task: {
             type: 'string',
-            description: 'Stable task slug [a-z0-9._-] <=64 for this job (required when dispatching); one label per job.',
+            description: 'Stable task slug `[a-z0-9._-]` <=64, one per job; required to dispatch.',
           },
           question: {
             type: 'string',
-            description: 'Task-list entry id this worker answers (e.g. `q3`). Defaults to the single item id when this call creates exactly one item.',
+            description: 'Task-list entry id answered (e.g. `q3`); defaults to the only item id when this call creates one.',
           },
           description: {
             type: 'string',
-            description: 'A short (3-5 word) label for display.',
+            description: 'Short (3-5 word) display label.',
           },
           budget: {
             type: 'object',
             additionalProperties: false,
             required: ['token_limit'],
-            description: 'REQUIRED on every dispatch: `{ token_limit: positive integer }`. Explicit token limit with no default; soft guidance only - workers are never stopped or truncated.',
+            description: 'REQUIRED to dispatch: `{ token_limit }` positive integer, no default; soft limit, never auto-stops.',
             properties: {
               token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },
             },
           },
           deadlineMs: {
             type: 'number',
-            description: 'REQUIRED on every dispatch: explicit worker deadline in milliseconds (positive). No default; values below 60000 are raised to 60000. A timeout only marks the worker `timeout`; it never stops the worker.',
+            description: 'REQUIRED to dispatch: positive ms deadline, no default; below 60000 becomes 60000. Timeout only marks `timeout`; never stops.',
           },
           reasoning_effort: {
             type: 'string',
-            description: 'Reasoning effort id for the selected model; required when that model exposes several efforts, omit for single/no-effort models. Must stay at or below the user\'s per-model ceiling (`ceiling=` in query/match). Never raised automatically.',
+            description: 'Reasoning effort id: required when the selected model exposes several; omit for single/no-effort. Must not exceed the user\'s per-model `ceiling=`; never auto-raised.',
           },
           model_index: {
             type: 'integer',
             minimum: 1,
-            description: 'REQUIRED on every dispatch: 1-based index of the model chosen from the user-selected global model pool (1 = first selected model). Out-of-range or missing is refused before any side effect.',
+            description: 'REQUIRED to dispatch: 1-based index in the user-selected global model pool; invalid/missing is refused before side effects.',
           },
         },
         required: [],
@@ -2445,18 +2426,18 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           updates: {
             type: 'array',
             minItems: 1,
-            description: 'At least one `{ id, status, note? }`.',
+            description: 'One or more `{ id, status, note? }`.',
             items: {
               type: 'object',
               additionalProperties: false,
               properties: {
-                id: { type: 'string', description: 'An id already in this turn\'s list.' },
+                id: { type: 'string', description: 'Existing task-list id.' },
                 status: {
                   type: 'string',
                   enum: [...TASK_STATUSES],
-                  description: 'answered | checking | needs_user | dropped.',
+                  description: TASK_STATUSES.join(' | ') + '.',
                 },
-                note: { type: 'string', description: 'Optional one-line reason for non-answered statuses (required for deferred).' },
+                note: { type: 'string', description: 'One-line reason for non-answered statuses; required for deferred.' },
               },
               required: ['id', 'status'],
             },

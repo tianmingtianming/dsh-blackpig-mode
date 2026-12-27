@@ -3092,8 +3092,13 @@ async function queryOwnSessionLog(ctx, sender, q, callId) {
   let selfSeq = null
   if (typeof callId === 'string' && callId !== '') {
     try {
-      // `agent.session.log` 是宿主的 append-only 事件数组（只读地扫，不改、不触发副作用）。
-      const log = sender?.session?.log
+      // DSH 0.4.0 removed the public `session.log`; read a snapshot through the
+      // supported read API, keeping the old field as a fallback for older hosts.
+      const session = sender?.session
+      let log
+      if (typeof session?.readEvents === 'function') log = await session.readEvents()
+      else if (typeof session?.snapshotEvents === 'function') log = session.snapshotEvents()
+      else log = session?.log
       if (Array.isArray(log)) {
         for (let i = log.length - 1; i >= 0; i--) {
           const event = log[i]
@@ -5402,21 +5407,14 @@ export function apply(ctx, config) {
     ctx.tools.register({
       name: QUERY_TOOL_NAME,
       description:
-        // 批三（改动 11 配套）：描述只写「什么时候用哪个模式」（选择判据），字段格式交给参数描述。
-        // 2026-12-01：原 never writes 不实——无参名册会 capture 探针并写 tools 缓存，据实描述该唯一副作用。
-        'Read-only; never dispatches tasks/messages/interrupts or changes agent/task state. ' +
-        '`match: {tools:{indices|names},skills?:{indices|names},task}` → minimal modes covering tools/skills + `matchFingerprint`. ' +
-        '`no arguments` or `{}` → global tool/skill index; before first dispatch or if lost/stale. ' +
-        'Never send `match` with no tools/skills selected; an empty `match` (empty indices/names or only task) is ignored and falls back as no match. ' +
-        '`near: <absolute path>` → workers whose work touched it; before dispatch or after `reusable-worker-exists`. ' +
-        // 2026-12-01：near:* 实际过滤 ctx >= 65% 的 worker，不再声称 FULL worker list。
-        '`near: *` → workers below 65% context with label/status/ctx; who\'s working/stuck; cheap, read-only. ' +
-        // 2026-12-01：detail 超过 64 KB 会截断为头 32 KB + 尾 4 KB，不再声称 full。
-        '`detail: <id>` → worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, `[truncated: ...]`), ctx usage; never re-dispatch to re-read. ' +
-        '`search: <keyword>` → hits in your own history; not files. ' +
-        'Precedence: match → detail → search → near → tool index (ignored named); an empty `match` is ignored and falls back to the remaining lookup modes. ' +
-        // 2026-12-01：no-arg 名册是唯一会碰盘的模式（实测工具面 + 写缓存），收尾句据实修正。
-        'A roster lookup (no arguments, `{}`, or an empty `match`) touches disk (`capture: true`, writes tools cache); the rest is read-only.',
+        'Read-only; never dispatches or mutates agent/task state. ' +
+        '`match: {tools:{indices|names},skills?:{indices|names},task}` returns every minimal covering mode + `matchFingerprint`; ' +
+        'empty tools/skills (or only `task`) is ignored and falls back. No arguments/`{}` returns the global tool/skill index ' +
+        '(use before first dispatch or when lost/stale; may capture and write the tools cache). ' +
+        '`near: <absolute path>` finds workers touching it; `near:"*"` lists workers below 65% context with label/status/ctx. ' +
+        '`detail: <id>` returns a worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, marked `[truncated: ...]`) and ctx; ' +
+        'never re-dispatch just to re-read. `search: <keyword>` searches your own history, not files. ' +
+        'Precedence: match → detail → search → near → tool index.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -5424,29 +5422,28 @@ export function apply(ctx, config) {
           near: {
             type: 'string',
             description:
-              // 2026-12-01：实际是双向前缀匹配；文件会命中记录其父目录的 worker，且 "*" 同样过滤 ctx >= 65%。
-              'An absolute path this job will touch; bidirectional prefix matching: a file path also matches workers that recorded its parent directory. "*" lists workers in this tree below 65% context with label/status/ctx; no path detail. Optional: omit it (or pass an empty string) for the global tool/skill index; a non-empty relative path or a non-string value is refused.',
+              'Absolute path this job will touch; bidirectional prefix matching (a file matches workers recording its parent directory). ' +
+              '`*` lists workers below 65% context with label/status/ctx. Optional; empty/omitted gives the global index; relative/non-string is refused.',
           },
           detail: {
             type: 'string',
             description:
-              // 2026-12-01：id8 前缀解析只查直接子会话目录；孙代理必须给完整 childSessionId。
-              'Address a worker by full childSessionId. A DIRECT child also resolves by id8 or unambiguous prefix; grandchildren need the full childSessionId — prefix/id8 resolution searches only the direct-child session directory. Returns its last assistant message plus ctx.',
+              'Worker childSessionId. A DIRECT child also resolves by id8 or unambiguous prefix; grandchildren require the full id. Returns its last assistant message and ctx.',
           },
           search: {
             type: 'string',
             description:
-              'Full-text keyword in your own conversation history (seq / type / time / snippet, at most 10 hits).',
+              'Full-text keyword in your own history (seq/type/time/snippet, at most 10 hits).',
           },
           // 工具优先匹配：只匹配、不派活；成功回执给全部最小模式短码 + matchFingerprint。
           match: {
             type: 'object',
-            description: 'Tool-first matching for the numbered tools (and optional skills) this job needs. Returns EVERY minimal fully-covering mode and a matchFingerprint; picks no mode and dispatches nothing. Never send `match` with empty tools/skills; an empty `match` (empty indices/names or only task) is ignored and falls back to detail/search/near/roster as if omitted.',
+            description: 'Tool-first match for numbered tools (and optional skills): returns every minimal covering mode + matchFingerprint; dispatches nothing. Empty tools/skills (or only task) is ignored and falls back.',
             additionalProperties: false,
             properties: {
-              tools: { type: 'object', description: 'The numbered tools this job needs: at least one non-empty index or name; empty indices/names do not count as a selection.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
-              skills: { type: 'object', description: 'Optional numbered skills: at least one non-empty index or name when present; empty indices/names do not count as a selection.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
-              task: { type: 'string', description: 'The task slug this match is for; required; binds the dispatch grant to that task.' },
+              tools: { type: 'object', description: 'Numbered tools needed: at least one non-empty index or name.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
+              skills: { type: 'object', description: 'Optional numbered skills; when present, at least one non-empty index or name.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
+              task: { type: 'string', description: 'Task slug this match is for; required; binds the dispatch grant to that task.' },
             },
           },
         },

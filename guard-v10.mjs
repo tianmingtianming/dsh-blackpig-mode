@@ -292,7 +292,12 @@ const DEFAULT_KEEP = [
 
   // ── 交互与自我管理 ──
   'ask_user_question',
-  'todo_write',
+  // Timeline planning tools the coordinator may see.
+  'timeline_tree',
+  'timeline_tasks',
+  'timeline_pull',
+  'timeline_read',
+  'timeline_reply',
   'present',
   // `exit_plan_mode` is registered conditionally by dsh-plan-mode (only once plan mode
   // has been entered). Keeping it in the retain set does not make it appear — it only
@@ -304,8 +309,8 @@ const DEFAULT_KEEP = [
   // 三个工具实测 schema 成本：create_goal 577 B + get_goal 170 B + update_goal 984 B
   // = **1,731 B ≈ 433 token**。不算便宜，但换的是跨轮次的意图记忆：
   //   · 黑猪按任务书干活，一个任务常跨十几轮。没有 goal，它每轮只能从
-  //     `todo_write` 和对话里推断「我们到底在做什么」；
-  //   · `todo_write` 记的是**步骤**，goal 记的是**目的**。两者不重复。
+  //     Timeline 和对话里推断「我们到底在做什么」；
+  //   · Timeline 记的是**步骤**，goal 记的是**目的**。两者不重复。
   //   · 这三个由 `tool-goal` 插件提供，而那行本来就在 preset 里挂着（白装了很久），
   //     现在只是把它接上，不新增插件行。
   //
@@ -552,7 +557,6 @@ const TRIM_EXEMPT_TOOLS = new Set([
   'send_message', // 13 B
   'interrupt_agent',
   'job_kill',
-  'todo_write', // 57 B
   'present', // 61 B
   'ask_user_question',
   'exit_plan_mode',

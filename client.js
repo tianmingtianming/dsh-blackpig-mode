@@ -452,25 +452,14 @@ window.__ModuleLoader__.load({
           tokensUsed: num('tokensUsed'),
           tokenLimit: num('tokenLimit'),
           status: typeof value.status === 'string' ? value.status : '',
-          tokensInput: num('tokensInput'),
-          tokensCacheRead: num('tokensCacheRead'),
-          tokensCacheWrite: num('tokensCacheWrite'),
-          tokensOutput: num('tokensOutput'),
-          modelCalls: num('modelCalls'),
-          toolCalls: num('toolCalls'),
-          stepsObserved: num('stepsObserved'),
-          usageCalls: num('usageCalls'),
           usageMissing: num('usageMissing'),
         };
       };
       const panelBudgetLine = budget => {
         const limit = budget.tokenLimit > 0 ? String(budget.tokenLimit) : '未设';
-        const usage = budget.usageMissing > 0
-          ? `usage ${budget.usageCalls}/${budget.modelCalls}（缺失 ${budget.usageMissing}）`
-          : `usage 完整 ${budget.usageCalls}/${budget.modelCalls}`;
-        return `token ${budget.tokensUsed}/${limit} · ${budget.status || 'unknown'} · ${usage}`;
+        const gap = budget.usageMissing > 0 ? ` · usage 缺失 ${budget.usageMissing}` : '';
+        return `token ${budget.tokensUsed}/${limit} · ${budget.status || 'unknown'}${gap}`;
       };
-      const panelBudgetAuxLine = budget => `model calls ${budget.modelCalls} · tool calls ${budget.toolCalls} · steps observed ${budget.stepsObserved}`;
       const panelTaskDisplay = item => {
         const status = panelWorkerState(item?.status);
         if (status === 'answered') return { label: '已完成', cls: 'done' };
@@ -615,12 +604,10 @@ window.__ModuleLoader__.load({
             note !== '' && h('span', { className: `${PANEL_SLUG}-workerLabel` }, note),
             h('span', { className: `${PANEL_SLUG}-workerId`, title: fullId || undefined }, panelWorkerShortId(fullId)),
             h('span', { className: `${PANEL_SLUG}-workerState ${visual}`, ...stateProps }, panelWorkerStatusLabel(stateKey)),
-            h('div', { className: `${PANEL_SLUG}-workerBudget`, title: budget?.text || undefined, 'data-budget-status': budget?.status, 'data-budget-tokens': budget ? `${budget.tokensUsed}/${budget.tokenLimit}` : undefined, 'data-budget-usage': budget ? `${budget.usageCalls}/${budget.modelCalls}/${budget.usageMissing}` : undefined },
+            h('div', { className: `${PANEL_SLUG}-workerBudget`, title: budget?.text || undefined, 'data-budget-status': budget?.status, 'data-budget-tokens': budget ? `${budget.tokensUsed}/${budget.tokenLimit}` : undefined, 'data-budget-usage': budget ? String(budget.usageMissing) : undefined },
               budget === null
                 ? h('span', null, '无预算记录')
-                : h(React.Fragment, null,
-                  h('span', { 'data-budget-tokens-line': 'true' }, panelBudgetLine(budget)),
-                  h('span', { 'data-budget-aux-line': 'true' }, panelBudgetAuxLine(budget)))),
+                : h('span', { 'data-budget-tokens-line': 'true' }, panelBudgetLine(budget))),
             h('button', {
               type: 'button',
               className: `${PANEL_SLUG}-workerOpen`,
@@ -1000,7 +987,12 @@ window.__ModuleLoader__.load({
         }, [sessionId]);
 
         const refreshCatalog = useCallback((clearFirst) => {
-          const models = ctx.remote?.models;
+          let models
+          try {
+            models = ctx.get?.('remote:models') ?? ctx.get?.('remote.models') ?? ctx.remote?.models
+          } catch {
+            models = ctx.remote?.models
+          }
           if (typeof models?.catalog !== 'function') {
             if (clearFirst) setCatalog(undefined);
             return;
@@ -1667,7 +1659,9 @@ window.__ModuleLoader__.load({
     // Local visual hiding only; accessible errors remain live.
     const suddenStyle = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' };
 
-    exports.inject = ['slots', 'connection', 'remote', 'remote.models'];
+    // `remote:models` is the DSH 0.4 key; `remote.models` remains the 0.3 fallback.
+    // Both are resolved at call time so the client works across the transition.
+    exports.inject = ['slots', 'connection', 'remote'];
     exports.apply = apply;
     return module.exports;
   },

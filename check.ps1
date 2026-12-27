@@ -212,7 +212,8 @@ if (-not (Test-Path -LiteralPath $patchPath)) {
     $decls = @(Find-PresetDeclaration -Path $patchPath)
     # 2026-11-07（R18）：轻量 YAML 语法健全性检查（零新依赖，不是完整解析）。
     # 之前 3/7 只做正则，语法坏掉的 patch 会被当成「没有 blackpigmodel 声明」→ 假 READY。
-    # 查三条硬错：tab 缩进 / 顶层 - insert: 与 plugins: 结构 / 以引号开头的值是否闭合。
+    # 查硬错：tab 缩进 / 顶层 patch 结构 / 以引号开头的值是否闭合。
+    # 现代 profile 是顶层 `- id:` patch 数组；旧式 inline preset 才要求 `- insert:` + `plugins:`。
     # 关键：block scalar（`key: |` / `|-` / `>` / `>-`）的正文是自由散文，必须整体跳过，
     # 否则里面成对的 " 与 ' 会被当成未闭合。合法 patch 不产生任何输出。
     $patchSyntaxIssue = $null
@@ -265,8 +266,21 @@ if (-not (Test-Path -LiteralPath $patchPath)) {
             if ($synQuotePending) { $patchSyntaxIssue = '末尾仍有未闭合的引号值' }
             if ($null -eq $patchSyntaxIssue) {
                 $synJoined = ($synLines -join "`n")
-                if ($synJoined -notmatch '(?m)^\s*-\s*insert\s*:') { $patchSyntaxIssue = '找不到顶层 - insert: 结构' }
-                elseif ($synJoined -notmatch '(?m)^\s*plugins\s*:') { $patchSyntaxIssue = '找不到顶层 plugins: 结构' }
+                $synHasInsert = $synJoined -match '(?m)^\s*-\s*insert\s*:'
+                $synHasPlugins = $synJoined -match '(?m)^\s*plugins\s*:'
+                $synHasIdEntry = $synJoined -match '(?m)^\s*-\s+id\s*:'
+                if ($synHasInsert -and -not $synHasPlugins) {
+                    $patchSyntaxIssue = '- insert: 块缺少 plugins: 结构'
+                } elseif (-not $synHasInsert -and $synHasPlugins) {
+                    $patchSyntaxIssue = '有 plugins: 结构但找不到顶层 - insert: 结构'
+                } elseif (-not $synHasInsert -and -not $synHasIdEntry) {
+                    $synHasContent = $false
+                    foreach ($synLine in $synLines) {
+                        $synTrimmed = ([string]$synLine).Trim()
+                        if ($synTrimmed -ne '' -and -not $synTrimmed.StartsWith('#')) { $synHasContent = $true; break }
+                    }
+                    if ($synHasContent) { $patchSyntaxIssue = '找不到顶层 - id: 补丁项或 - insert: 结构' }
+                }
             }
         }
     }

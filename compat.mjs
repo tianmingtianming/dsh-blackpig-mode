@@ -576,7 +576,7 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
       'An abbreviated id (a prefix) is only accepted when it matches exactly one child of yours; ' +
       'if the value you hold is truncated or decorated, do not retry it: re-read the original ' +
       'dispatch receipt (the blackpig_start_task result; blackpig_query can look up workers you previously dispatched) and copy the full id verbatim. ' +
-      'The blackpig task list tracks dispatched tasks only; todo_write is only for multi-stage, cross-round, dependency, or batched execution plans, not a per-worker id book.' + candidateNote,
+      'The blackpig task list tracks dispatched tasks only; Timeline is only for multi-stage, cross-round, dependency, or batched execution plans, not a per-worker id book.' + candidateNote,
   )
   error.name = UNRESOLVED_TARGET
   error.code = UNRESOLVED_TARGET

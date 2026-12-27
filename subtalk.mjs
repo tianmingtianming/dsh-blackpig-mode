@@ -627,16 +627,12 @@ export function apply(ctx, config) {
     ctx.tools.register({
       name: TOOL_NAME,
       description:
-        'Follow-up to a worker started via `blackpig_start_task`; pass its `childSessionId` as `agent_id`. ' +
-        // 2026-12-01：底层 sendMessage 只支持直接父 ↔ 直接子；原整棵树可寻址的描述不实。
-        'Only a DIRECT child is addressable: send to your immediate children; for a grandchild, message its parent and ask it to forward. ' +
-        'WHAT THE RETURN PROVES: `messageId` = host admission only → the message is in the inbox, ' +
-        'NOT that the child stopped or read it. It delivers WITHOUT interrupting unless you pass `interrupt: true`: ' +
-        'then a cancel request goes to the host (no receipt): `interruptRequested=true` / `interruptVerified=false` means requested, not confirmed. ' +
-        'TIMING: an interrupted running child receives this at its NEXT TURN, not the step boundary → ' +
-        'the in-flight action may finish before your correction is read. ' +
-        'OUT must name the evidence form: path:line, byte counts, or exact counts. ' +
-        'Prefer the notes file from an earlier inventory worker over re-reading source.',
+        'Follow up with a worker started by `blackpig_start_task`; pass its `childSessionId` as `agent_id`. ' +
+        'Only a DIRECT child is addressable; for a grandchild, message its parent to forward. ' +
+        'Receipt `messageId` proves host inbox admission only, not that the child read or stopped. ' +
+        'Delivery does not interrupt unless `interrupt: true`; then a cancel is requested ' +
+        '(`interruptRequested=true`, `interruptVerified=false`), and a running child reads this at its NEXT TURN. ' +
+        'OUT must name verifiable evidence (path:line, byte counts, or exact counts); prefer earlier notes over re-reading source.',
       // ⚠️ 2026-11-06 通用化：目标参数改成「两种名字都收」。
       //   · 旧宿主（rc.1 及以前）只有 agent_id（会话 id）；
       //   · 新宿主（master，预计 rc.2）改叫 agent 且语义变成**名字**。
@@ -652,49 +648,43 @@ export function apply(ctx, config) {
           },
           message: {
             type: 'string',
-            description: 'The message body to deliver — the follow-up instruction, correction, or request for supplementary evidence itself, not a file path. ' +
-              'For a supplement/correction on the task already bound to this worker, plain prose is enough (no `TASK:` / `INPUT:` / `OUT:` sections required) and `task` may be omitted when the worker is bound to exactly one task (ambiguous bindings are refused as `task-ambiguous`). ' +
-              'For NEW work (an unbound worker or a different task), use the three-section brief contract: `TASK:` what to do, `INPUT:` the absolute paths it should read, ' +
-              '`OUT:` what must come back — the worker cannot see this conversation, so a brief missing any of the three is refused with `brief-not-structured`. ' +
-              'A new task must name the same durable `task` id used by the original dispatch; only supplements/corrections on that bound task may resume a high-context worker. ' +
-              'The TASK line is the durable task identity: start it with a normalized stable slug (letters/digits/dot/underscore/hyphen), e.g. `TASK: occ-a supplement for panel`.',
+            description:
+              'Message body to deliver, not a file path. For a supplement/correction to a worker already bound to this task, plain prose is enough ' +
+              '(`task` optional when exactly one task is bound; ambiguous bindings are refused as `task-ambiguous`). ' +
+              'For NEW work, send a self-contained brief: `TASK:` / `INPUT:` (absolute paths) / `OUT:` (required result and evidence); ' +
+              'incomplete briefs are refused as `brief-not-structured`. New work must use the same durable `task` id as the original dispatch; ' +
+              'only same-task supplements may resume a high-context worker. Start `TASK:` with the normalized stable slug, ' +
+              'e.g. `TASK: occ-a supplement for panel`.',
           },
           task: {
             type: 'string',
-            description: 'Durable task id for this send. Required for new work. For a bound same-task supplement it may be omitted when the worker is bound to exactly one durable task (derived automatically; multiple bound tasks are refused as `task-ambiguous`); when passed for a follow-up/correction it must match the task already bound to the target worker.',
+            description: 'Durable task id; required for new work. May be omitted for a same-task supplement when exactly one task is bound (ambiguous → `task-ambiguous`); if passed, it must match the bound task.',
           },
           interrupt: {
             type: 'boolean',
             description:
-              'Default false: the message is delivered and read at the next natural step. ' +
-              'Pass true to cancel a running call first - a correction stuck behind a long tool call; the host gives no receipt, ' +
-              'and the child stops only at its next observation of the signal.',
+              'Default false: deliver at the next natural step. true: request cancellation first (no host receipt; the child stops only at its next signal observation).',
           },
           question: {
             type: 'string',
-            description: 'For NEW work, the registered question id this send binds to. Its task field must equal the durable task slug. Omit for same-task followups.',
+            description: 'For NEW work: registered question id to bind; its task must equal the durable slug. Omit for same-task follow-ups.',
           },
           reasoning_effort: {
             type: 'string',
             description:
-              'Same rules as `blackpig_start_task`\'s `reasoning_effort` (one real id from the model\'s `efforts=` ' +
-              'list; REQUIRED when the model exposes several efforts; no auto, no silent downgrade; the user\'s per-model `ceiling=` ' +
-              'is a hard cap; busy workers are never re-tuned). If the effort is applied but the message fails, the receipt ' +
-              'says `effort-applied-send-failed` - do not blind-resend. Optional only for a pure supplement/steer to a BUSY ' +
-              'same-task worker.',
+              'Same rules as `blackpig_start_task` (`efforts=` id; required for multi-effort models; no auto or silent downgrade; ' +
+              'the per-model `ceiling=` is a hard cap; busy workers are never re-tuned). If effort applies but send fails, ' +
+              'the receipt says `effort-applied-send-failed` — do not blind-resend. Optional only for a pure supplement/steer to a BUSY same-task worker.',
           },
           budget_add: {
             type: 'object',
             additionalProperties: false,
             required: ['token_limit'],
             description:
-              `Optional ADDITIONAL token limit for this worker: \`{ token_limit: integer 1..${BUDGET_TOKEN_LIMIT_MAX} }\`. ` +
-              'Adds explicitly to the current token limit and NEVER resets the used counters; the updated balance is ' +
-              'appended to the message and shown in the receipt. Omit for no addition (current limit continues). ' +
-              'Soft guidance only: never stops, truncates or interrupts; a granted addition withdraws the old reminders ' +
-              'and allows new 80% reminders if the new limit is crossed. `model_calls` / `tool_calls` / `step` are ' +
-              'auxiliary display counts only, not limits. Invalid values are refused with `budget-invalid` before any ' +
-              'side effect.',
+              `Optional ADDITIONAL token limit for this worker (\`{ token_limit: 1..${BUDGET_TOKEN_LIMIT_MAX} }\`). ` +
+              'Adds to the current limit and never resets used tokens; the updated balance is appended to the message and shown in the receipt. ' +
+              'Soft only: never stops, truncates or interrupts; a grant withdraws old reminders and permits new 80% reminders. ' +
+              'Invalid values are refused with `budget-invalid` before any side effect.',
             properties: {
               token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },
             },
@@ -1451,12 +1441,10 @@ export function apply(ctx, config) {
     ctx.tools.register({
       name: INTERRUPT_TOOL_NAME,
       description:
-        'Stop the current turn of a worker started via `blackpig_start_task`, keeping its inbox and ' +
-        'descendants intact. COORDINATOR-ONLY. CANNOT confirm the stop: the host returns nothing and ' +
-        'an unknown/ended target is a silent no-op, so `stopRequested` + `verified=false` is never a ' +
-        'claim it stopped; it checks existence first and refuses rather than faking success. ' +
-        '`blackpig_send_to_subagent` interrupts only when you pass `interrupt: true`; use this tool to stop ' +
-        'a child WITHOUT sending it anything.',
+        'Stop a worker\'s current turn; its inbox and descendants stay intact. Coordinator-only. ' +
+        'The host returns nothing and an unknown/ended target is a silent no-op, so `stopRequested` with ' +
+        '`verified=false` never proves a stop; existence is checked first and failures are refused rather than faked. ' +
+        'Use this to stop without sending anything; `blackpig_send_to_subagent` interrupts only with `interrupt: true`.',
       // 同 blackpig_send_to_subagent：两种名字都收，由 compat.applyToTools 统一算 required。
       parameters: applyToTools({
         type: 'object',

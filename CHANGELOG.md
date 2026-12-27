@@ -1,8 +1,20 @@
 # Changelog — dsh-blackpig-mode
 
-本卡最近全文复核：2026-12-26
+本卡最近全文复核：2026-12-27
 
-## 2026-12-26（1.2.9 发布候选，尚未发布验证：新派活契约 —— `blackpig_start_task` 首派 / 单 worker / 显式 `token_limit` 与 `deadlineMs` / 全局模型池 / 无 `report_mode`·`basis`·`reason`·`close`）
+## 2026-12-27（1.2.10：适配 DSH 0.4.0-rc.1 / Timeline 放行 / runtime-context 总开关 / 预算超限唤醒与提示精简 / 工具 schema 压缩 / check.ps1 修正）
+
+- **0.4.0 兼容**：`blackpig_query({search})` 改用 `session.readEvents()` / `snapshotEvents()` 取事件（旧宿主回退 `session.log`），恢复 `selfSeq` 上界；客户端优先解析 `remote:models`，保留旧 `remote.models` 回退。
+- **Timeline 与提示面**：协调者 allow 名单与 `DEFAULT_KEEP` 加入 `timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`，人格移除 `todo_write` 指令与 allow/keep 项（Timeline 由自身 guidance 指导）；`section-mute` 静音未放行的 `tool:pty` / `tool:pty-panel`。
+- **runtime-context**：persona 设 `includeRuntimeContext:false`；黑猪自有 10 个 runtime-context 全部标 `required:true`（guard 状态原已 required），确保任务闸门、预算、待齐、空闲、上下文、消息确认、stale guard 等不被总开关过滤；不再依赖空 context 覆盖 `harness:source` / `app:web-surface`。
+- **预算**：worker 在 20% / 40% / 60% / 80% / 100% 各刷新同一份可撤回快照；协调者 80% 只写快照，超过 100% 才 `followup` 唤醒（仅 `idle` 时；`[BUDGET-WAKE]`，每 worker 一次，忙碌/离线时保留快照并在后续 idle/created/pre-step 重试）；worker `subagent/end` 与 `budget_add` 撤下陈旧提醒；协调者快照同 worker 超限时只列超限文本。提示、回执、任务清单和面板只显示总量 / 额度、剩余或超出、状态与 usage 缺失标记，移除四类 token 拆分和 model/tool/step 辅助计数。
+- **工具 schema**：压缩 `blackpig_start_task` / `blackpig_send_to_subagent` / `blackpig_query` / `blackpig_progress_update` / `blackpig_file_info` / `blackpig_stop_subagent` 的描述与参数说明；参数名、枚举、必填项、拒绝码与执行逻辑不变。
+- **旧文档 / check**：`check.ps1` 接受现代 profile 的顶层 `- id:` patch 数组，只有出现 `- insert:` / `plugins:` 旧结构时才按旧规则校验；README 当前版本与安装命令更新到 1.2.10，1.2.9 候选文案改注为已发布历史。
+- **验证**：`node --check` 全部源码模块通过；`verify.ps1 -Profile verify -StrictSizes` 离线副本 **FAIL 0 / WARN 0 / exit 0**；`check.ps1 -Profile desktop` **READY / exit 0**（不再因现代 profile 无顶层 `- insert:` 误报）；DSH 0.4.0-rc.1 离线真宿主（`_bp-vhome` verify profile + Timeline / terminal bundle，stub provider，无外联）抓到首请求 17 个工具（含 5 个 `timeline_*`）且不再含 terminal/todo_write；首请求 `timeline:planning` 在、`tool:pty`/`tool:pty-panel` 不在，`harness:source`/`app:web-surface`/sandbox/approval 可选 runtime-context 全部不在，working-directory 与 task-list-state 在；把真实协调者会话的假 worker 预算推到 1001/1000 后，`agent.followup` 产生第二次真实 stub 请求，含 `[BUDGET-WAKE]` 与 `[BUDGET] Worker`。worker 20% checkpoint 文本走模块探针验证。验证边界：未跑真实模型、未装生产、未发布、未重启。 〔2026-12-27 改·事实〕
+
+## 2026-12-26（1.2.9 已发布：新派活契约 —— `blackpig_start_task` 首派 / 单 worker / 显式 `token_limit` 与 `deadlineMs` / 全局模型池 / 无 `report_mode`·`basis`·`reason`·`close`）
+
+> 2026-12-27 注：1.2.9 已发布并装入；以下“发布候选 / 未发布 / 未验证”措辞为发布前历史记录。
 
 - **工具面**：`blackpig_start_task` 成为新建任务与首次派活唯一入口（由 `blackpig_new_task_list` 改名，`blackpig_subagent_preset` 删除）；`blackpig_query` / `blackpig_send_to_subagent` / `blackpig_progress_update` / `blackpig_stop_subagent` 保留；一次派活只启动一个 worker，brief 仍必须含 `TASK` / `INPUT` / `OUT`。
 - **源码 · 派活与结项**：`blackpig-task-list.mjs` 注册 `blackpig_start_task` / `blackpig_progress_update`；`blackpig-roster.mjs` 不再注册旧派活工具，改为供 `blackpig_start_task` 调用的内部名册匹配与派活执行（一次只派一个 worker）；`subtalk.mjs` 只注册 `blackpig_send_to_subagent` / `blackpig_stop_subagent`，删除 `report_mode` / `close` 参数与 `blackpig_subagent_preset` 文案。派活必填 `budget:{ token_limit }`、`deadlineMs`、`model_index`（1 起始，全局模型池内选一个）；运行中同任务补充可省略 `task`（多绑定拒 `task-ambiguous`）；冷恢复前新增 provider 可用性闸（`reuse-provider-unavailable`）；补证走普通 `blackpig_send_to_subagent` 消息；结项无 `basis` / `reason`，由 `blackpig_progress_update` 标 `answered` / `dropped`。

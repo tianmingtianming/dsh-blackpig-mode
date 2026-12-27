@@ -517,6 +517,7 @@ function installCtxHighSnapshot(ctx, agent) {
     agentScope.systemPrompt.context({
       name: CTX_HIGH_CONTEXT_NAME,
       order: CTX_HIGH_CONTEXT_ORDER,
+      required: true,
       interpolate: false,
       text: () => {
         const id = sessionIdOf(agent)

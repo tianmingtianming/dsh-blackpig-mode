@@ -157,18 +157,16 @@ const PARAMETERS = {
       type: 'array',
       items: { type: 'string' },
       description:
-        'Paths to report on, resolved by the filesystem backend (relative paths use the session working directory). ' +
-        'Required unless `list` is true.',
+        'Paths to inspect, resolved by the filesystem backend (relative paths use the session working directory); required unless `list` is true.',
     },
     path: {
       type: 'string',
-      description: 'Directory to list when `list` is true; defaults to the session working directory.',
+      description: 'Directory to list with `list`; defaults to the session working directory.',
     },
     list: {
       type: 'boolean',
       description:
-        '`true` lists the immediate entries of `path` (name, dir or file, bytes; never content, never recursion). ' +
-        'Omit it to report metadata for `paths`.',
+        '`true` lists immediate entries of `path` (name, dir/file, bytes; never content/recursion). Omit to inspect `paths`.',
     },
     // 2026-12-01：删除 recursive 保留参数；该工具从不递归，参数本身是死配置。
   },
@@ -798,13 +796,10 @@ export function apply(ctx, config) {
     ctx.tools.register({
       name: TOOL_NAME,
       description:
-        // 2026-12-01：描述补上 metadata 模式 256 路径上限，并移除已删的 recursive 说明。
-        'Read-only metadata (byte count, kind) for paths, or list a directory. Default: one entry per path — ' +
-        'file → byte count (or explicit unknown-size marker, never a fabricated 0); directory → marked as such; ' +
-        'missing/uninspectable → reported, never as 0. With `list: true`, pass one `path`; get immediate entries ' +
-        '(name, dir/file, bytes) — names only, never content, never recursion; capped at 200 entries / 8192 bytes, ' +
-        'truncated with a total. Metadata mode accepts at most 256 paths. Nothing is read into the conversation ' +
-        'or modified.',
+        'Read-only metadata (bytes, kind) for paths, or a directory listing. Default: one entry per path; ' +
+        'missing/uninspectable is reported, never as 0 or a guessed size. `list:true` takes one `path` and returns ' +
+        'immediate entries (name, dir/file, bytes) — no content or recursion; capped at 200 entries / 8192 bytes. ' +
+        'Metadata accepts at most 256 paths. Nothing is read into the conversation or modified.',
       parameters: PARAMETERS,
       output: {
         schema: OUTPUT_SCHEMA,

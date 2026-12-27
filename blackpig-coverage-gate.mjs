@@ -238,6 +238,7 @@ function installSnapshot(ctx, agent, toolSurfaceOk) {
     agentScope.systemPrompt.context({
       name: GATE_CONTEXT_NAME,
       order: 1000,
+      required: true,
       interpolate: false,
       text: () => {
         const preset = presetAllows(ctx, agent)

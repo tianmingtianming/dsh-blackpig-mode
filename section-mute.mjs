@@ -86,14 +86,17 @@ const TARGETS = [
  * 判据（逐条，2026-12-13 实测核对）：
  *   · tool:pwsh      —— 只讲命令退出码；协调者没有命令工具，整段不适用。
  *   · tool:bash      —— 同上（Windows 下本就不出现，列着防御跨平台 profile）。
- *   · tool:jobs      —— 只讲后台 job 的 job_output / job_kill；协调者没有 job 工具。
- *   · tool:web_fetch —— 只讲 web_fetch 的信任边界；协调者没有 web_fetch。
- */
+   *   · tool:jobs      —— 只讲后台 job 的 job_output / job_kill；协调者没有 job 工具。
+   *   · tool:web_fetch —— 只讲 web_fetch 的信任边界；协调者没有 web_fetch。
+   *   · tool:pty / tool:pty-panel —— 终端工具没有进入协调者 allow 名单。
+   */
 const MUTE_SECTIONS = new Set([
   'tool:pwsh',
   'tool:bash',
   'tool:jobs',
   'tool:web_fetch',
+  'tool:pty',
+  'tool:pty-panel',
 ])
 
 /**

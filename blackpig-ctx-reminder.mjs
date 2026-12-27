@@ -400,6 +400,7 @@ function installSnapshot(ctx, agent, toolSurfaceOk) {
     agentScope.systemPrompt.context({
       name: CTX_CONTEXT_NAME,
       order: 1010,
+      required: true,
       interpolate: false,
       text: () => {
         const preset = presetAllows(ctx, agent)
@@ -416,6 +417,7 @@ function installSnapshot(ctx, agent, toolSurfaceOk) {
     agentScope.systemPrompt.context({
       name: PENDING_CONTEXT_NAME,
       order: 1011,
+      required: true,
       interpolate: false,
       text: () => {
         const preset = presetAllows(ctx, agent)
@@ -429,6 +431,7 @@ function installSnapshot(ctx, agent, toolSurfaceOk) {
     agentScope.systemPrompt.context({
       name: IDLE_CHECK_CONTEXT_NAME,
       order: 1012,
+      required: true,
       interpolate: false,
       text: () => {
         const preset = presetAllows(ctx, agent)

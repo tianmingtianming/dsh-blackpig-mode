@@ -276,7 +276,7 @@ export const READONLY_VIOLATION_TAG = '[READONLY-VIOLATED]'
  * 那些仍要声明，声明的是它将要落的目录。
  */
 const SCOPE_EXEMPT = new Set([
-  'read', 'grep', 'glob', 'read_image', 'skill', 'todo_write',
+  'read', 'grep', 'glob', 'read_image', 'skill',
   'job_list', 'job_output', 'list_agents', 'web_fetch', 'blackpig_scope',
   // 2026-12-14 批次 2.5：只读查询 / 状态回读。
   'blackpig_file_info', 'blackpig_query',
@@ -285,7 +285,7 @@ const SCOPE_EXEMPT = new Set([
   'remote_list_hosts', 'remote_get_operation', 'remote_list_presets',
   'remote_list_sessions', 'remote_list_workspaces', 'remote_read_session',
   'remote_wait_sessions',
-  // 2026-12-14 批次 2.5：不落盘的状态 / 控制（todo_write 的先例：内部状态不算写文件）。
+// 2026-12-14 批次 2.5：不落盘的状态 / 控制（内部状态不算写文件）。
   'blackpig_progress_update', 'blackpig_start_task',
   'blackpig_send_to_subagent', 'blackpig_stop_subagent',
   'send_message', 'wait_agent', 'ask_user_question', 'present',
@@ -761,6 +761,7 @@ function installStaleSnapshot(ctx, agent) {
     agentScope.systemPrompt.context({
       name: STALE_GUARD_CONTEXT_NAME,
       order: STALE_GUARD_CONTEXT_ORDER,
+      required: true,
       interpolate: false,
       text: () => {
         // 降级是机器级事实（`~/.dsh` 写不进去 ⇒ 所有会话一起失效），所以不看是哪个
@@ -3490,6 +3491,7 @@ function installWorkerShellHints(ctx, warn) {
           agentScope.systemPrompt.context({
             name: SHELL_OPENING_CONTEXT_NAME,
             order: SHELL_OPENING_CONTEXT_ORDER,
+            required: true,
             interpolate: false,
             text: () => (isControlledWorker(agent) ? SHELL_OPENING_HINT : ''),
           })
