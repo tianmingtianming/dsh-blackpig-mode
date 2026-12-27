@@ -206,10 +206,10 @@ export function reportFormatLine(text) {
  * @param {{ childId?: string, roundId?: string, text?: string, at?: number }} input
  * @returns {string} 标注文本（拿不到 childId 时返回 ''）。
  */
-export function noteReportFormat({ childId, roundId, text, at } = {}) {
+export function noteReportFormat({ childId, roundId, text, at, annotation: annotationOverride } = {}) {
   try {
     if (typeof childId !== 'string' || childId === '') return ''
-    const annotation = reportFormatLine(text)
+    const annotation = typeof annotationOverride === 'string' && annotationOverride !== '' ? annotationOverride : reportFormatLine(text)
     if (annotation === '') return ''
     const state = reportFormatStateOf()
     state.byChild.delete(childId)
@@ -304,16 +304,104 @@ export const QUESTION_WORKER_READ_ERROR = 'read-error'
 export const DEFAULT_QUESTION_SWEEP_MS = 30000
 export const QUESTION_SWEEP_ENV = 'DSH_BLACKPIG_QUESTION_SWEEP_MS'
 
+// ── 2026-12-28 report_limit（用户批准）：协调者每次派活给出的报告上限 ─────────────
+/** worker 任务文本里自动追加的一行（逐字）。 */
+export function reportLimitLine(limit) {
+  return `REPORT LIMIT: ≤ ${limit.max_lines} lines, ≤ ${limit.max_chars} chars. Lead with RESULT; one line per item; evidence = key numbers/file:line only; no raw logs or whole-file dumps. Details stay with you — the coordinator will ask if needed.`
+}
+/** 校验 `{ max_lines, max_chars }` 均为正整数。 */
+export function parseReportLimit(raw) {
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: '`report_limit` is required: pass `{ max_lines: <positive integer>, max_chars: <positive integer> }`; nothing was done.' }
+  }
+  const maxLines = raw.max_lines
+  const maxChars = raw.max_chars
+  if (!Number.isInteger(maxLines) || maxLines < 1 || !Number.isInteger(maxChars) || maxChars < 1) {
+    return { ok: false, message: '`report_limit` is invalid: `max_lines` and `max_chars` must both be positive integers; nothing was done.' }
+  }
+  return { ok: true, value: { max_lines: maxLines, max_chars: maxChars } }
+}
+/** 任务→报告上限台账（进程内，按 callerSessionId + task）。 */
+function reportLimitsState() {
+  const key = 'dsh-blackpig-mode:report-limits:v1'
+  let state = globalThis[key]
+  if (!(state instanceof Map)) { state = new Map(); globalThis[key] = state }
+  return state
+}
+export function setTaskReportLimit(callerSessionId, task, limit) {
+  if (typeof callerSessionId !== 'string' || callerSessionId === '' || typeof task !== 'string' || task === '' || !limit) return
+  reportLimitsState().set(callerSessionId + '\n' + task, limit)
+}
+export function taskReportLimitOf(callerSessionId, task) {
+  if (typeof callerSessionId !== 'string' || callerSessionId === '' || typeof task !== 'string' || task === '') return undefined
+  return reportLimitsState().get(callerSessionId + '\n' + task)
+}
+/** 超限返工消息（逐字；N/M 取该任务 report_limit 值）。 */
+export function REPORT_LIMIT_REWORK_TEXT(maxLines, maxChars) {
+  return `report over limit: cut to ≤${maxLines} lines / ≤${maxChars} chars (keep details on your side) and resend; if you believe the extra length is necessary, keep it, say why in one line, and resend as is.`
+}
+/** 统计最终报告的行数（按 \n 切分）与字符数（UTF-16 code units 长度）。 */
+export function reportLimitCounts(text) {
+  const body = typeof text === 'string' ? text : ''
+  return { lines: body === '' ? 0 : body.split(/\r?\n/).length, chars: body.length }
+}
+/** childSessionId → report_limit 台账（进程内；派活/追问时绑定）。 */
+function childReportLimitsState() {
+  const key = 'dsh-blackpig-mode:child-report-limits:v1'
+  let state = globalThis[key]
+  if (!(state instanceof Map)) { state = new Map(); globalThis[key] = state }
+  return state
+}
+export function setChildReportLimit(childId, limit) {
+  if (typeof childId !== 'string' || childId === '' || !limit) return
+  childReportLimitsState().set(childId, { max_lines: limit.max_lines, max_chars: limit.max_chars })
+}
+export function childReportLimitOf(childId) {
+  if (typeof childId !== 'string' || childId === '') return undefined
+  return childReportLimitsState().get(childId)
+}
+/** 每个 child+round 是否已就超限返工过一次（进程内）。 */
+function reportLimitAttemptsState() {
+  const key = 'dsh-blackpig-mode:report-limit-attempts:v1'
+  let state = globalThis[key]
+  if (!(state instanceof Map)) { state = new Map(); globalThis[key] = state }
+  return state
+}
+/**
+ * report_limit 超限判定：未超/无上限照常；首次超限给返工消息（一次）；第二次一律收并带
+ * over-limit 标记（附理由照透）。不硬删、不截断。
+ * @returns `{ status: 'none' | 'ok' | 'rework' | 'over-limit', counts?, limit?, message?, reason? }`
+ */
+export function evaluateReportLimit({ childId, roundId, text } = {}) {
+  const limit = childReportLimitOf(childId)
+  if (limit === undefined) return { status: 'none' }
+  const counts = reportLimitCounts(text)
+  const over = counts.lines > limit.max_lines || counts.chars > limit.max_chars
+  if (!over) return { status: 'ok', counts, limit }
+  // 按 child 记（不按 round）：返工后的第二次提交可能落在新 roundId 上，按 round 记会
+  // 再次触发返工形成死循环；按 child 记保证每个 worker 只被返工一次，第二次一律收。
+  const key = childId
+  const attempts = reportLimitAttemptsState()
+  if (!attempts.has(key)) {
+    attempts.set(key, { at: Date.now(), counts })
+    return { status: 'rework', counts, limit, message: REPORT_LIMIT_REWORK_TEXT(limit.max_lines, limit.max_chars) }
+  }
+  const body = typeof text === 'string' ? text : ''
+  const reason = body.split(/\r?\n/).map((line) => line.trim())
+    .find((line) => line !== '' && /\b(over limit|reason|because|necessarily)\b/i.test(line)) ?? ''
+  return { status: 'over-limit', counts, limit, marker: 'over-limit', reason: reason.slice(0, 200) }
+}
+
 /** 提醒行前缀（英文；机器可读，逐字不改）。 */
 export const PENDING_MARKER = '[PENDING]'
 
 /** 待齐提醒的抬头：证据没回来之前不许作答（英文，面向大脑）。 */
 export const PENDING_REMINDER_HEADER =
-  'Investigation is NOT back. Do not answer, do not conclude, do not guess, and do not soften it into "probably / should / might be" while any worker here is still running. Do not forecast the outcome, do not sketch an "if this does not work" branch, and do not promise how you will report a failure later — each of those is a conclusion about evidence you do not have. A dispatch is not news: speak only when the user needs it to act, and otherwise wait for the investigation to end.'
+  'Investigation is NOT back. Do not answer, conclude, or guess while any worker here is still running. No outcome forecasts, no "if this fails" branches, no failure-report promises. Speak only when the user must act; else wait for the investigation to end.'
 
 /** 待齐提醒的落款：让协调者自己判手里的证据够不够开口。 */
 export const PENDING_REMINDER_FOOTER =
-  'Judge for yourself whether the evidence you hold is enough to speak — if it is not, say plainly that it is still being checked, or that you are not sure.'
+  'Judge whether the evidence you hold is enough to speak; if not, say plainly it is still being checked, or that you are not sure.'
 
 /** 任何「还在跑」的 worker 都让 answered 被拒：错误码（单一权威来源，roster/测试都取自这里）。 */
 export const QUESTION_WORKERS_PENDING = 'question-workers-pending'
@@ -1472,9 +1560,8 @@ export function questionWorkerLine(item, now) {
  * 「报告已回、缺的是下一步决定」必须和「没回来」的 PENDING 抬头分开说。
  */
 export const REPORT_WAITING_NEXT =
-  'The report is in hand. Next, choose one: dispatch implementation or acceptance work on it ' +
-  '(follow up the reporting worker with blackpig_send_to_subagent, or dispatch a new worker), ' +
-  'mark it answered with a note, set needs_user with the reason, set deferred with the named dependency, or drop it. ' +
+  'The report is in hand. Next: dispatch implementation or acceptance work (follow up the reporting worker with blackpig_send_to_subagent, or start a new worker), ' +
+  'mark it answered, set needs_user, set deferred with the named dependency, or drop it. ' +
   'Do not answer from a partial report.'
 
 /**
@@ -1492,7 +1579,7 @@ export function checkingReportedLine(item) {
   const workers = Array.isArray(item.workers) ? item.workers : []
   if (workers.length === 0) return ''
   if (!workers.every((worker) => worker?.status === QUESTION_WORKER_REPORTED)) return ''
-  return `${REPORT_WAITING_MARKER} ${String(item.id)}: all ${workers.length} worker(s) reported but this item is still checking. ${REPORT_WAITING_NEXT}`
+  return `${REPORT_WAITING_MARKER} ${String(item.id)}: all ${workers.length} reported; still checking. ${REPORT_WAITING_NEXT}`
 }
 
 /**
@@ -1507,7 +1594,7 @@ export function openReportedLine(item) {
   const workers = Array.isArray(item.workers) ? item.workers : []
   if (workers.length === 0) return ''
   if (!workers.every((worker) => worker?.status === QUESTION_WORKER_REPORTED)) return ''
-  return `${REPORT_WAITING_MARKER} ${String(item.id)}: all ${workers.length} worker(s) reported but this item is still open. ${REPORT_WAITING_NEXT}`
+  return `${REPORT_WAITING_MARKER} ${String(item.id)}: all ${workers.length} reported; still open. ${REPORT_WAITING_NEXT}`
 }
 
 /**
@@ -2242,7 +2329,7 @@ const UPDATE_TOOL_DESCRIPTION =
   '`needs_user` (blocked on user), `deferred` (paused on a named external dependency; `note` required), ' +
   '`open` (release a deferred/needs_user item back to pending), `dropped` (no longer asked). ' +
   'Call before answering when this turn CONTINUES listed work. `id` must come from `blackpig_start_task` or a receipt; ' +
-  'unknown ids are refused and existing ids are listed. `note` is optional for non-answered statuses. ' +
+  'unknown ids are refused and existing ids are listed. `note` is required for `deferred`, optional for other statuses. ' +
   '`checking` is automatic on dispatch. `answered` is refused (`question-workers-pending`) while a registered worker is running; ' +
   'settled failed, empty-report, or timed-out workers do not block. A never-dispatched `open` entry cannot become `answered` ' +
   '(`answered-without-dispatch`): dispatch a worker or drop it.'
@@ -2255,8 +2342,7 @@ const START_TOOL_DESCRIPTION =
   '`deadlineMs`, and `model_index` (1-based from the user-selected global model pool); `task`, and ' +
   '`reasoning_effort` when the model exposes efforts, are also required. `reasoning_effort` must stay within ' +
   'the user\'s per-model ceiling (`ceiling=`). Briefs are self-contained; the worker cannot see this conversation. ' +
-  'A receipt without `childSessionId` means nothing was dispatched. Follow up with `blackpig_send_to_subagent`; ' +
-  'record conclusions with `blackpig_progress_update`.'
+  'A receipt without `childSessionId` means nothing was dispatched; follow up with `blackpig_send_to_subagent`.'
 
 /**
  * 注册两个清单工具。
@@ -2313,7 +2399,17 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           brief: {
             type: 'string',
-            description: 'Complete, self-contained task in `TASK:` / `INPUT:` / `OUT:`. The worker cannot see this conversation; name absolute paths and required RESULT / EVIDENCE / FILES.',
+            description: 'Self-contained brief in `TASK:` / `INPUT:` / `OUT:`; the worker cannot see this conversation.',
+          },
+          report_limit: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['max_lines', 'max_chars'],
+            description: 'REQUIRED: `{ max_lines, max_chars }` positive integers; the worker gets a REPORT LIMIT line in its task text.',
+            properties: {
+              max_lines: { type: 'integer', minimum: 1 },
+              max_chars: { type: 'integer', minimum: 1 },
+            },
           },
           task: {
             type: 'string',
@@ -2359,10 +2455,20 @@ export function registerTaskListTools(ctx, warn = () => {}) {
       isConcurrencySafe: () => true,
       async execute(args, exec) {
         try {
+          const reportLimitCheck = parseReportLimit(args?.report_limit)
+          if (reportLimitCheck.ok !== true) return refuse('report-limit-invalid', reportLimitCheck.message)
+          const reportLimit = reportLimitCheck.value
           const hasItems = args?.items !== undefined && args?.items !== null
           const hasBrief = typeof args?.brief === 'string' && args.brief.trim() !== ''
           if (!hasItems && !hasBrief) {
-            return refuse('start-task-empty', 'Provide `items` (task list) and/or `tools`/`brief`/`budget`/`deadlineMs`/`model_index` to start a worker.')
+            const missing = []
+            if (!hasItems) missing.push('items')
+            if (!hasBrief) missing.push('brief')
+            if (args?.tools === undefined || args?.tools === null) missing.push('tools')
+            if (args?.budget === undefined || args?.budget === null) missing.push('budget')
+            if (args?.deadlineMs === undefined || args?.deadlineMs === null) missing.push('deadlineMs')
+            if (args?.model_index === undefined || args?.model_index === null) missing.push('model_index')
+            return refuse('start-task-empty', `missing ${missing.join(', ')}: provide \`items\` (task list) and/or \`tools\`/\`brief\`/\`budget\`/\`deadlineMs\`/\`model_index\` to start a worker.`)
           }
           let listReceipt
           if (hasItems) {
@@ -2371,7 +2477,19 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             const originRequest = latestHumanRequestOf(exec)
             listReceipt = applyNewItems(sessionIdOfAgent(exec?.agent), validated.items, currentTurnOf(exec), { detail: args?.detail === true, request: originRequest, warn })
           }
-          if (!hasBrief) return listReceipt
+          if (!hasBrief) {
+            const missingFields = ['brief']
+            const sel = args?.tools
+            const hasTools = sel && typeof sel === 'object'
+              && ((Array.isArray(sel.indices) && sel.indices.length > 0) || (Array.isArray(sel.names) && sel.names.length > 0))
+            if (!hasTools) missingFields.push('tools')
+            const baseMessage = listReceipt?.message === undefined ? '' : String(listReceipt.message)
+            return {
+              ...(listReceipt ?? {}),
+              ok: false,
+              message: `no worker dispatched: missing ${missingFields.join(', ')}${baseMessage === '' ? '' : '\n' + baseMessage}`,
+            }
+          }
           const sessionId = sessionIdOfAgent(exec?.agent)
           let question = typeof args?.question === 'string' ? args.question.trim() : ''
           if (question === '' && hasItems) {
@@ -2381,10 +2499,12 @@ export function registerTaskListTools(ctx, warn = () => {}) {
               : []
             if (ids.length === 1) question = ids[0]
           }
+          const taskForLimit = typeof args?.task === 'string' ? args.task.trim() : ''
+          if (taskForLimit !== '') setTaskReportLimit(sessionId, taskForLimit, reportLimit)
           const dispatch = await startTaskThroughRoster({
             tools: args?.tools,
             skills: args?.skills,
-            brief: args?.brief,
+            brief: hasBrief ? `${String(args.brief)}\n\n${reportLimitLine(reportLimit)}` : args?.brief,
             task: args?.task,
             question,
             description: args?.description,
@@ -2394,6 +2514,9 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             model_index: args?.model_index,
           }, exec)
           const dispatchOut = dispatch !== null && typeof dispatch === 'object' ? { ...dispatch } : {}
+          if (typeof dispatchOut.childSessionId === 'string' && dispatchOut.childSessionId !== '') {
+            setChildReportLimit(dispatchOut.childSessionId, reportLimit)
+          }
           delete dispatchOut.presetId
           delete dispatchOut.control
           const lines = []
@@ -2437,7 +2560,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
                   enum: [...TASK_STATUSES],
                   description: TASK_STATUSES.join(' | ') + '.',
                 },
-                note: { type: 'string', description: 'One-line reason for non-answered statuses; required for deferred.' },
+                note: { type: 'string', description: 'One-line reason; required for `deferred`, optional for other statuses.' },
               },
               required: ['id', 'status'],
             },
@@ -2522,7 +2645,6 @@ export function applyNewItems(sessionId, items, turn, options = {}) {
   }
   if (!detail && merged.kept.length > 0) parts.push(`${merged.kept.length} existing item(s) omitted from this call are kept.`)
   if (hiddenCompleted > 0) parts.push(`${hiddenCompleted} already completed item(s) unchanged: pass detail:true for the full list.`)
-  parts.push('Move the unfinished ones with blackpig_progress_update before you answer.')
   return {
     ok: true,
     message: parts.join(' '),
@@ -2557,9 +2679,8 @@ const idleWakeState = new Map()
 export const IDLE_CHECK_MARKER = '[IDLE-CHECK]'
 /** 短唤醒正文（状态与下一步动作放在 `blackpig:idle-check` runtime-context 快照里，不留在永久 followup）。 */
 export const IDLE_CHECK_WAKE_TEXT =
-  `${IDLE_CHECK_MARKER} Unfinished task items remain and no real waiting object exists. ` +
-  'Read the runtime-context snapshot (blackpig:idle-check) for the pending items and allowed next actions; act in this turn. ' +
-  'Do not end your turn waiting in prose.'
+  `${IDLE_CHECK_MARKER} Unfinished task items remain; no real waiting object exists. ` +
+  'See the blackpig:idle-check snapshot for pending items and next actions; act this turn.'
 /** sessionId -> 最近一个正常 completed 的回合号（等待 status 回落 idle 后判）。 */
 const pendingIdleCheck = new Map()
 /** 哪些条目算「未结」：不是 answered / dropped。 */
@@ -2578,6 +2699,69 @@ function waitingObjectsOf(ctx, sessionId, agent) {
   if (bucket !== undefined) {
     for (const item of bucket.items) {
       if (workerRunningOn(item)) found.push(`worker-running:${String(item.id)}`)
+    }
+  }
+  // ①-b 真实运行态兜底：cold-resume（send_to_subagent 恢复为 running）后，任务清单里
+  // 缓存的 worker.status 可能仍是 finished；宿主 agents 注册表里该子会话已经在跑
+  // （blackpig_query({near:"*"}) 也以它为准）。以注册表真实状态算等待对象，避免误发
+  // [IDLE-CHECK]；注册表读不到时只要有未结 worker 条目就按 unknown 不唤（同 ③④⑤ 原则）。
+  let liveAgents
+  try {
+    liveAgents = ctx?.reflect?.get?.('agents', false)
+    if (liveAgents === undefined || liveAgents === null) liveAgents = typeof ctx?.get === 'function' ? ctx.get('agents') : undefined
+  } catch {
+    liveAgents = undefined
+  }
+  const itemsWithWorkers = (bucket?.items ?? []).filter((item) => itemUnfinished(item) && (
+    (Array.isArray(item.workers) && item.workers.length > 0)
+    || (typeof item.worker === 'string' && item.worker !== '')
+  ))
+  if (liveAgents !== undefined && liveAgents !== null && typeof liveAgents.get === 'function') {
+    for (const item of itemsWithWorkers) {
+      for (const worker of Array.isArray(item.workers) ? item.workers : []) {
+        const childId = typeof worker?.childSessionId === 'string' ? worker.childSessionId : ''
+        if (childId === '') continue
+        let live
+        try { live = liveAgents.get(childId) } catch { continue }
+        if (live === undefined || live === null) continue
+        const liveStatus = typeof live.status === 'string' ? live.status : ''
+        const fiberState = typeof live?.fiber?.state === 'string' ? live.fiber.state : ''
+        if (liveStatus === 'running' || fiberState === 'running') {
+          found.push(`worker-live-running:${String(item.id)}:${childId.slice(0, 8)}`)
+        }
+      }
+    }
+  } else if (itemsWithWorkers.length > 0) {
+    found.push('workers-unknown')
+  }
+  // ①-c 树内任意 live running worker 都算真实等待对象（不只本会话未结条目绑定的）：
+  // send 后续派活会重新拉起挂在 answered/dropped 任务名下的 worker，它在宿主里 running
+  // 就说明树里还有活干，此时不能发 [IDLE-CHECK]。沿 session.header.parentSession 上溯。
+  if (liveAgents !== undefined && liveAgents !== null && typeof liveAgents.get === 'function') {
+    try {
+      const all = typeof liveAgents.list === 'function' ? liveAgents.list() : []
+      for (const live of Array.isArray(all) ? all : []) {
+        if (live === null || typeof live !== 'object') continue
+        const liveStatus = typeof live.status === 'string' ? live.status : ''
+        const fiberState = typeof live?.fiber?.state === 'string' ? live.fiber.state : ''
+        if (liveStatus !== 'running' && fiberState !== 'running') continue
+        let node = live
+        for (let depth = 0; depth < 32 && node !== null && typeof node === 'object'; depth += 1) {
+          const header = node?.session?.header ?? {}
+          const parentId = typeof header.parentSession === 'string' ? header.parentSession : ''
+          if (parentId === '') break
+          if (parentId === sessionId) {
+            found.push(`worker-tree-running:${String(live.id ?? header.id ?? '?').slice(0, 8)}`)
+            break
+          }
+          let parentAgent
+          try { parentAgent = liveAgents.get(parentId) } catch { parentAgent = undefined }
+          if (parentAgent === undefined || parentAgent === null) break
+          node = parentAgent
+        }
+      }
+    } catch {
+      found.push('workers-unknown')
     }
   }
   // ② 收件箱里还有没被领取的消息：宿主自己会唤醒，不需要再发一条。
@@ -2731,10 +2915,9 @@ function attemptIdleWake(ctx, warn, sessionId) {
   const pending = items.filter(itemUnfinished).map((it) => `${String(it.id)} [${String(it.status)}]`).join(', ')
   try {
     setIdleCheckReminder(sessionId,
-      `${IDLE_CHECK_MARKER} Unfinished task items: ${pending}. No real waiting object exists ` +
-      '(no running worker, job, approval, pending message, or goal). Next actions: dispatch a worker; ' +
-      'mark an item answered; set needs_user with the reason; set deferred with the named dependency; ' +
-      'or drop it. Do not end your turn waiting in prose. This reminder is sent once for this unchanged state.')
+      `${IDLE_CHECK_MARKER} Unfinished: ${pending}. No real waiting object exists. Next: dispatch a worker; ` +
+      'mark answered; set needs_user with reason; set deferred with named dependency; or drop it. ' +
+      'Sent once for this unchanged state.')
     agent.followup({
       id: `bp-idle-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
       role: 'user',

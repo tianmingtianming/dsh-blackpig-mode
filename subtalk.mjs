@@ -115,7 +115,7 @@ import {
   inspectChildModel,
 } from './blackpig-roster.mjs'
 // 问题维度：accepted 投递 = 同一个 child 的新一轮开工，要把已结算的 worker 重新登记为 running。
-import { reactivateQuestionWorkersForChild, roundIdOfChild, sessionIdOfAgent } from './blackpig-task-list.mjs'
+import { parseReportLimit, reactivateQuestionWorkersForChild, reportLimitLine, roundIdOfChild, sessionIdOfAgent, setChildReportLimit, setTaskReportLimit, taskReportLimitOf } from './blackpig-task-list.mjs'
 import { reactivateMissionRounds, readMissions } from './blackpig-missions.mjs'
 // 用户选定的「子代理思考强度上限」：读在 profile 层（blackpig-subagent-model.mjs 的
 // readCallerEffortCeiling，纯函数），判据在纯叶子 blackpig-effort-ceiling.mjs。
@@ -650,15 +650,25 @@ export function apply(ctx, config) {
             type: 'string',
             description:
               'Message body to deliver, not a file path. For a supplement/correction to a worker already bound to this task, plain prose is enough ' +
-              '(`task` optional when exactly one task is bound; ambiguous bindings are refused as `task-ambiguous`). ' +
               'For NEW work, send a self-contained brief: `TASK:` / `INPUT:` (absolute paths) / `OUT:` (required result and evidence); ' +
               'incomplete briefs are refused as `brief-not-structured`. New work must use the same durable `task` id as the original dispatch; ' +
               'only same-task supplements may resume a high-context worker. Start `TASK:` with the normalized stable slug, ' +
-              'e.g. `TASK: occ-a supplement for panel`.',
+              'e.g. `TASK: occ-a supplement for panel`; only the first `[a-z0-9._-]+` token after `TASK:` is the task id — ' +
+              'the rest of the line is ignored for matching, so a malformed/non-slug token never matches a task.',
           },
           task: {
             type: 'string',
             description: 'Durable task id; required for new work. May be omitted for a same-task supplement when exactly one task is bound (ambiguous → `task-ambiguous`); if passed, it must match the bound task.',
+          },
+          report_limit: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['max_lines', 'max_chars'],
+            description: 'Required for NEW work; omit on a same-task supplement to reuse the stored limit (pass to override). `{ max_lines, max_chars }` positive integers.',
+            properties: {
+              max_lines: { type: 'integer', minimum: 1 },
+              max_chars: { type: 'integer', minimum: 1 },
+            },
           },
           interrupt: {
             type: 'boolean',
@@ -874,6 +884,32 @@ export function apply(ctx, config) {
         const taskSlug = suppliedTask !== '' ? suppliedTask : (boundTasks.tasks.length === 1 ? boundTasks.tasks[0] : '')
         const bound = taskSlug !== '' && isTaskBoundToChild(callerSessionId, taskSlug, targetId)
         const differentTask = taskSlug !== '' && childHasDifferentTask(callerSessionId, taskSlug, targetId)
+        const explicitReportLimit = args?.report_limit === undefined ? undefined : parseReportLimit(args.report_limit)
+        if (explicitReportLimit !== undefined && explicitReportLimit.ok !== true) {
+          return {
+            ok: false,
+            refused: true,
+            reason: `report-limit-invalid: ${explicitReportLimit.message}`,
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: target.state,
+          }
+        }
+        const reportLimitValue = explicitReportLimit?.ok === true
+          ? explicitReportLimit.value
+          : taskReportLimitOf(callerSessionId, taskSlug)
+        if (!bound && reportLimitValue === undefined) {
+          return {
+            ok: false,
+            refused: true,
+            reason: 'report-limit-required: `report_limit` is required for new work — pass `{ max_lines, max_chars }` positive integers; nothing was sent',
+            interruptRequested: false,
+            interruptVerified: false,
+            targetState: target.state,
+          }
+        }
+        if (reportLimitValue !== undefined) setTaskReportLimit(callerSessionId, taskSlug, reportLimitValue)
+        if (reportLimitValue !== undefined && typeof targetId === 'string' && targetId !== '') setChildReportLimit(targetId, reportLimitValue)
         if (!bound) {
           const briefGapsFound = briefGaps(args.message)
           if (briefGapsFound.length > 0) {
@@ -1230,7 +1266,8 @@ export function apply(ctx, config) {
           : (addToken > 0
             ? { ...budgetStateBefore, tokenLimit: budgetStateBefore.tokenLimit + addToken }
             : budgetStateBefore)
-        const deliveredMessage = appendBudgetHint(args.message, budgetPreview, { addedTokens: addToken })
+        const reportLimitAppend = reportLimitValue === undefined ? '' : `\n\n${reportLimitLine(reportLimitValue)}`
+        const deliveredMessage = appendBudgetHint(String(args.message) + reportLimitAppend, budgetPreview, { addedTokens: addToken })
         let sent
         try {
           sent = await callSendMessage(compatView.ctx, {

@@ -52,7 +52,7 @@ export function explicitTaskSlug(rawTask, message) {
 /** Natural-language TASK: brief identity. Used only for same-task followups; never to create a new binding. */
 export function briefTaskSlug(message) {
   if (typeof message !== 'string') return ''
-  const line = message.match(/(?:^|\n)[ \t]*TASK[ \t]*:[ \t]*([^\n]+)/)
+  const line = message.match(/(?:^|\n)[ \t]*TASK[ \t]*:[ \t]*([a-z0-9._-]{1,64})/)
   return line ? normalizeTaskSlug(line[1]) : ''
 }
 

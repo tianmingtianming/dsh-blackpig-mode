@@ -234,8 +234,10 @@ export function addWorkerBudget({ childId, tokenAdd = 0 } = {}) {
   const add = Number.isInteger(tokenAdd) && tokenAdd > 0 ? tokenAdd : 0
   if (add === 0) return record
   record.tokenLimit += add
-  // 新额度是一段新的软预算：旧提醒文本撤下（追加后的新余额随 brief 正文下发），
-  // 允许新额度下重新显示 80% 快照。coordWoken 不重置：协调者每个 worker 只唤醒一次。
+  // 新额度 = 旧额度 + 新增（已用 tokens 保留）。这是一段新的软预算阶段：worker 侧与
+  // 协调者侧所有去重/快照状态全部重置，并立刻按「已用量 / 新额度」重算阈值与快照文本。
+  // coordWoken 也归零：追加后若仍 ≥80%/≥100%，下一次阈值判定或空闲检查要能再次唤醒
+  // 协调者；若低于阈值则快照撤空、不唤醒。add=0/非法时不重置任何状态（记录原样返回）。
   record.warned = false
   record.warnPending = false
   record.warnText = ''
@@ -244,9 +246,19 @@ export function addWorkerBudget({ childId, tokenAdd = 0 } = {}) {
   record.coordWarnText = ''
   record.coordOverWarned = false
   record.coordOverText = ''
+  record.coordWoken = false
   record.settled = false
   record.settledAt = 0
   record.updatedAt = Date.now()
+  // 立即按新 limit 重算协调者快照（行/字符显示随新额度刷新，不残留旧数字/旧标签）。
+  if (budgetThresholdReached(record)) {
+    record.coordWarnText = coordinatorReminderText(record)
+    record.coordWarned = true
+  }
+  if (budgetOverLimit(record)) {
+    record.coordOverText = coordinatorOverLimitText(record)
+    record.coordOverWarned = true
+  }
   return record
 }
 
@@ -455,19 +467,19 @@ export function budgetReminderText(record, milestone) {
   const balance = over > 0 ? `over by ${over}` : `${rem} left`
   if (step >= 100) {
     return (
-      `[BUDGET] 100% checkpoint: ${figures.text} (${balance}). Soft limit; wrap up now with concrete results and ` +
-      'remaining gaps, or ask for more in your report - you cannot raise it yourself.'
+      `[BUDGET] 100% checkpoint: ${figures.text} (${balance}). Soft limit; wrap up now with results and ` +
+      'remaining gaps, or ask for more.'
     )
   }
   if (step >= 80) {
     return (
-      `[BUDGET] ${step}% checkpoint: ${figures.text} (${rem} left). Soft limit; wrap up soon with concrete results and ` +
-      'remaining gaps, or ask for more in your report - you cannot raise it yourself.'
+      `[BUDGET] ${step}% checkpoint: ${figures.text} (${rem} left). Soft limit; wrap up soon with results and ` +
+      'remaining gaps, or ask for more.'
     )
   }
   return (
-    `[BUDGET] ${step}% checkpoint: ${figures.text} (${rem} left). Soft limit; pace the work, and ask for more ` +
-    'in your report if needed - you cannot raise it yourself.'
+    `[BUDGET] ${step}% checkpoint: ${figures.text} (${rem} left). Soft limit; pace the work; ` +
+    'ask for more in your report if needed.'
   )
 }
 
@@ -477,11 +489,8 @@ export function coordinatorReminderText(record) {
   const figures = budgetFiguresOf(record)
   const rem = Math.max(0, figures.limit - figures.used)
   const id8 = String(record.childId ?? '').slice(0, 8)
-  return (
-    `[BUDGET] Worker ${id8} reached ${Math.round(BUDGET_WARN_RATIO * 100)}%: ${figures.text} (${rem} left). ` +
-    'Not auto-stopped; ask the worker via `blackpig_send_to_subagent` what is happening and whether its direction needs adjusting, then decide. ' +
-    'Adding budget or wrapping up are only outcomes.'
-  )
+  const used = `${figures.used}/${figures.limit > 0 ? String(figures.limit) : '(unset)'}${usageGapOf(record)}`
+  return `[BUDGET] Worker ${id8} ${Math.round(BUDGET_WARN_RATIO * 100)}%: ${used} (${rem} left). Not auto-stopped.`
 }
 
 /** 根协调者超限快照正文（只更新快照、不再唤醒；明确 worker 不会被自动停止）。 */
@@ -490,11 +499,10 @@ export function coordinatorOverLimitText(record) {
   const figures = budgetFiguresOf(record)
   const over = Math.max(0, figures.used - figures.limit)
   const id8 = String(record.childId ?? '').slice(0, 8)
-  return (
-    `[BUDGET] Worker ${id8} ${over > 0 ? `over token limit: ${figures.text} (over by ${over})` : `reached token limit: ${figures.text}`}. ` +
-    'Not auto-stopped; ask the worker via `blackpig_send_to_subagent` what is happening and whether its direction needs adjusting, then decide. ' +
-    'Adding budget or wrapping up are only outcomes.'
-  )
+  const used = `${figures.used}/${figures.limit > 0 ? String(figures.limit) : '(unset)'}${usageGapOf(record)}`
+  return over > 0
+    ? `[BUDGET] Worker ${id8} over limit: ${used} (over by ${over}).`
+    : `[BUDGET] Worker ${id8} at limit: ${used}.`
 }
 
 /** Followup text sent once per worker when it reaches 80% of its soft limit. */

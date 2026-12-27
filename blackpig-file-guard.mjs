@@ -698,9 +698,9 @@ function staleRetryDue(record) {
 /** `[STALE-GUARD-OFF]` 文案（固定模板，≤220 字符；不含时间戳/随机量）。 */
 function staleDegradedMessage(code) {
   return (
-    `${STALE_DEGRADED_MARKER} the write-time baseline check is degraded: the baseline file is not writable` +
-    ` (${code}, ${STALE_DEGRADED_THRESHOLD} times in a row). No write is version-checked right now.` +
-    'Optional: check write permission on ~\\.dsh\\blackpig-stale-guard\\, or ignore it (writing itself is unaffected).'
+    `${STALE_DEGRADED_MARKER} baseline check degraded: baseline file not writable` +
+    ` (${code}, ${STALE_DEGRADED_THRESHOLD} times in a row); no write is version-checked now.` +
+    'Optional: fix write permission on ~\\.dsh\\blackpig-stale-guard\\, or ignore.'
   )
 }
 
@@ -799,8 +799,8 @@ function noticeMessage(text) {
  */
 function staleWakeMessage() {
   return (
-    'blackpig-file-guard: read the current snapshot in this turn\'s runtime context ' +
-    '(the `blackpig-stale-guard` entry). This notice only wakes you; it is not the current state.'
+    'blackpig-file-guard: read the `blackpig-stale-guard` snapshot in this turn\'s runtime context; ' +
+    'this notice only wakes you, not the current state.'
   )
 }
 

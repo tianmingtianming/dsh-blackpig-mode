@@ -28,8 +28,8 @@ export const MAX_INJECTIONS_PER_TURN = 1
 export const GATE_MARKER = '[TASK-LIST-STATE]'
 /** Snapshot text when the coordinator has not assembled this turn's list. */
 export const GATE_MESSAGE =
-  '[TASK-LIST-STATE] missing: this turn\'s task list has not been assembled. '
-  + 'Call blackpig_start_task (new task) or blackpig_progress_update (continuing) before dispatching.'
+  '[TASK-LIST-STATE] missing: this turn\'s task list is not assembled. '
+  + 'Call blackpig_start_task (new) or blackpig_progress_update (continuing) before dispatching.'
 /** Snapshot text after the list is assembled (empty text means no contribution at all). */
 export const GATE_DONE_TEXT = ''
 /** Registered context name (unique per agent scope). */

@@ -921,10 +921,24 @@ export function apply(ctx) {
     }
     const bucket = taskListOf(sessionId);
     const rawItems = Array.isArray(bucket?.items) ? bucket.items : [];
+    // 真实运行态：面板状态以宿主 agents 注册表为准（send 后续派活可能把 worker 重新拉回
+    // running，而任务清单缓存里仍是 reported/finished）。
+    const liveAgentsForPanel = (() => {
+      try { return (typeof ctx.get === 'function' ? ctx.get('agents') : undefined) ?? ctx.reflect?.get?.('agents', false); } catch { return undefined; }
+    })();
+    const liveRunningOf = (childId) => {
+      try {
+        const liveAgent = liveAgentsForPanel?.get?.(childId);
+        if (liveAgent === undefined || liveAgent === null) return false;
+        const liveStatus = typeof liveAgent.status === 'string' ? liveAgent.status : '';
+        const fiberState = typeof liveAgent?.fiber?.state === 'string' ? liveAgent.fiber.state : '';
+        return liveStatus === 'running' || fiberState === 'running';
+      } catch { return false; }
+    };
     const items = rawItems.map(item => {
       const workers = Array.isArray(item?.workers) ? item.workers.map(w => ({
         childSessionId: String(w?.childSessionId ?? ''),
-        status: String(w?.status ?? 'running'),
+        status: liveRunningOf(String(w?.childSessionId ?? '')) ? 'running' : String(w?.status ?? 'running'),
         ...(Number.isFinite(w?.startedAt) ? { startedAt: w.startedAt } : {}),
         ...(Number.isFinite(w?.settledAt) ? { settledAt: w.settledAt } : {}),
         ...(() => {

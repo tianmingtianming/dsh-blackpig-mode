@@ -1249,9 +1249,8 @@ function guardInstallStatusText(agent) {
       : ''
     return (
       `Black Pig guard is NOT fully engaged for this session (state: ${record.state}). ` +
-      'The tool list above may therefore be larger than what you are allowed to use: ' +
-      'tools outside the coordinator keep-list are still rejected at execution time, so do not try them — ' +
-      'delegate that work instead. ' +
+      'The tool list may be larger than allowed; tools outside the coordinator keep-list are still rejected at execution, ' +
+      'so do not try them — delegate instead. ' +
       `Hidden tools: ${list}.${unknown}` +
       (typeof record.error === 'string' && record.error !== '' ? ` Host error: ${record.error}` : '')
     )

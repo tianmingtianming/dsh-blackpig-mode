@@ -187,9 +187,9 @@ export const MSG_ACK_WAKE_MARKER = '[MSG-ACK-WAKE]'
  */
 export function wakeTextOf(label, timeoutMs) {
   const minutes = Math.max(1, Math.round((Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 60_000))
-  return `${MSG_ACK_WAKE_MARKER} message ${label} has been unclaimed by the target for over ${minutes} minute(s).`
-    + 'this is a hint, not a failure; **do not resend this message**. To confirm state use blackpig_query({near:"*"}).'
-    + 'this notice only wakes you; current state is the runtime-context snapshot.'
+  return `${MSG_ACK_WAKE_MARKER} message ${label} unclaimed for over ${minutes} minute(s).`
+    + 'this is a hint, not a failure; **do not resend**. Confirm state via blackpig_query({near:"*"}).'
+    + 'this notice only wakes you; state is the runtime-context snapshot.'
 }
 
 /**

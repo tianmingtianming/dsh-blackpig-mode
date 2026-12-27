@@ -1039,7 +1039,7 @@ async function collectLive(ctx, selfId, options = {}) {
 // 批三（改动 7）：这三个工具不在黑猪工具面上（guard 摘掉 / PTC 硬拒），所以它们的说明只能写在名册的全局索引里：
 // 它们是模型最容易拿来「自己造工具」的三条路 —— 注记只解释黄线，不改编号、不改模式行。
 const TOOL_INDEX_NOTES = new Map([
-  ['pwsh', 'builds anything, so it always looks sufficient — if a mode already lists the tools for this job, use that mode instead'],
+  ['pwsh', 'builds anything; prefer a mode that lists the job\'s tools'],
   ['run_code', 'builds anything through code — if a mode already lists the tools for this job, use that mode instead'],
   ['web_fetch', 'fetches one URL as text — it cannot click, log in, or render a page; use browser tools if the job needs those'],
 ])
@@ -1249,7 +1249,7 @@ function renderRows(rows) {
     'Tool roster (A numbering: first-seen order across presets; if the work needs a mode that is not in the roster, ask the user which mode to use instead of guessing an id)',
     // 工具优先（用户要求）：初始名册只列全局工具编号 + 必要功能说明 + 可选技能索引，
     // 绝不出现任何模式行。选模式由 blackpig_query({match}) 依据所需编号程序化完成。
-    'Select the required tool and skill indices, then call `match` for the smallest available mode. Only the latest match in this session is valid.',
+    'Select the required tool and skill indices, then call `match` for the smallest available mode.',
     '',
     `Global tool index (${numbering.size} tools):`,
     renderNumberedTable(numbering),
@@ -3493,6 +3493,140 @@ export function apply(ctx, config) {
     }
   }
 
+  // ── 2026-12-28 首回合编号名册注入（常驻；文本 == blackpig_query() 无参返回）──────
+  // 宿主 PromptContext.text 只接受 string | ((ctx) => string)（不能 async，见
+  // dsh-system-prompt/src/index.ts:120），且 context 文本在 assemble 里同步求值；
+  // 因此真正的首回合保证放在异步 `system-prompt/assemble` 瀑布里：先 await 名册渲染，
+  // 再改写已解析的 context 文本（名称已按 required:true 注册，抑制态仍被宿主保留）。
+  // 预热（apply 延后一拍 + agent/created）只作缓存兜底。
+  const rosterIndexCache = new Map()
+  const rosterIndexWarm = new Map()
+  const rosterIndexInstalled = new WeakSet()
+  const rosterIndexSessions = new Set()
+  let sharedRosterIndexText = ''
+  let sharedWarm = null
+  // 缓存 key 用会话 id 而不是 agent 对象：注册闭包里的 agent 与 pre-step 的 payload.agent
+  // 可能是不同对象，按对象 key 会永远命中不了。
+  const rosterIndexKeyOf = (agent) => {
+    const sid = agent?.session?.id ?? agent?.session?.header?.id ?? agent?.id
+    return typeof sid === 'string' && sid !== '' ? 'sid:' + sid : agent
+  }
+  const storeRosterIndexText = (agent, text) => {
+    if (typeof text !== 'string' || text === '') return false
+    rosterIndexCache.set(rosterIndexKeyOf(agent), text)
+    if (sharedRosterIndexText === '') sharedRosterIndexText = text
+    return true
+  }
+  const renderRosterTextNow = (exec) => renderRosterReceipt(exec).then((receipt) => {
+    const text = receipt && typeof receipt.message === 'string' ? receipt.message : ''
+    return text
+  }).catch((error) => {
+    warn(`rendering the roster index failed: ${error instanceof Error ? error.message : String(error)}`)
+    return ''
+  })
+  const renderRosterIndexFor = (key, exec, agentForKey = null) => {
+    const existing = rosterIndexWarm.get(key)
+    if (existing !== undefined) return existing
+    const pending = renderRosterReceipt(exec).then((receipt) => {
+      const text = receipt && typeof receipt.message === 'string' ? receipt.message : ''
+      if (text !== '') {
+        if (key === null) sharedRosterIndexText = text
+        else {
+          rosterIndexCache.set(key, text)
+          if (agentForKey !== null) storeRosterIndexText(agentForKey, text)
+        }
+      }
+      return text
+    }).catch((error) => {
+      warn(`prewarming the roster index failed: ${error instanceof Error ? error.message : String(error)}`)
+      return ''
+    }).finally(() => { rosterIndexWarm.delete(key) })
+    rosterIndexWarm.set(key, pending)
+    return pending
+  }
+  const installRosterIndex = (agent) => {
+    if (agent === undefined || agent === null) return
+    const scope = agent?.ctx
+    if (scope === undefined || scope === null || typeof scope.inject !== 'function') return
+    rosterIndexSessions.add(String(rosterIndexKeyOf(agent)))
+    scope.inject(['systemPrompt'], (agentScope) => {
+      agentScope.systemPrompt.context({
+        name: 'blackpig-roster-index',
+        order: 1000,
+        required: true,
+        interpolate: false,
+        text: () => {
+          const key = rosterIndexKeyOf(agent)
+          const cached = rosterIndexCache.get(key) || rosterIndexCache.get(agent) || sharedRosterIndexText
+          if (cached === '') {
+            warn(`roster index text requested before it was ready (key=${String(key)})`)
+            void renderRosterIndexFor(key, { agent })
+          }
+          return cached
+        },
+      })
+    })
+    rosterIndexInstalled.add(agent)
+    void renderRosterIndexFor(rosterIndexKeyOf(agent), { agent }, agent)
+  }
+  // 绑载即预热：延后一拍，避免在插件 apply 内同步等待服务；结果只作缓存兜底。
+  if (sharedWarm === null) {
+    const timer = setTimeout(() => { sharedWarm = renderRosterIndexFor(null, { agent: null }) }, 0)
+    timer.unref?.()
+  }
+  try {
+    const agentsService = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+    for (const agent of agentsService?.list?.() ?? []) installRosterIndex(agent)
+    ctx.on('agent/created', ({ agent }) => installRosterIndex(agent))
+    ctx.on('agent/disposed', ({ agent }) => { rosterIndexCache.delete(rosterIndexKeyOf(agent)) })
+  } catch (error) {
+    warn(`could not install the first-turn roster index: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  // 宿主 PromptContext.text 只能同步（dsh-system-prompt/src/index.ts:120），首回合 assemble
+  // （dsh-agent-loop/src/agent.ts:301）求值时缓存可能尚未就绪；assemble 之后、请求构造
+  // （:466）之前是 agent/pre-step（:303-316），紧接 :438-442 的 refreshContext 会按当前
+  // provider 快照重算 context.text，:441-464 再把重算后的 runtime-context 投影进首请求。
+  // 所以 pre-step 只负责 await 渲染写缓存，不再追加额外 user 消息——否则会与刷新后的
+  // runtime-context 各带一份名册（验收实测请求#1/#2 各多出一条 3829 字符副本）。
+  try {
+    ctx.on('agent/pre-step', async (payload, next) => {
+      const agent = payload?.agent
+      const key = agent === undefined || agent === null ? '' : String(rosterIndexKeyOf(agent))
+      const presetOfAgent = agent?.session?.header?.agentPreset
+      const isCoordinator = agent !== undefined && agent !== null
+        && (rosterIndexInstalled.has(agent) || rosterIndexSessions.has(key) || (typeof presetOfAgent === 'string' && presetOfAgent === selfId))
+      if (isCoordinator) {
+        try {
+          const text = await Promise.race([
+            renderRosterTextNow({ agent, signal: payload?.signal }),
+            new Promise((resolve) => { const t = setTimeout(() => resolve(''), 4000); t.unref?.() }),
+          ])
+          const stored = storeRosterIndexText(agent, text)
+          warn(`roster index agent/pre-step warm key=${key} chars=${text.length} stored=${stored}`)
+        } catch (error) {
+          warn(`prewarming the roster index at agent/pre-step failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      return typeof next === 'function' ? next() : undefined
+    }, { global: true })
+  } catch (error) {
+    warn(`could not subscribe to agent/pre-step for the roster index: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  /** 无参查询在「协调者已注入名册」时返回的短提示（逐字；不附工具/技能表）。
+   *  机制注：宿主 runtime-context 快照按内容去重（相同内容只保留一份，首次/内容变化/上下文里
+   *  没有时才注入），并非每回合重发，所以措辞不带 "each turn"。 */
+  const ROSTER_ALREADY_IN_CONTEXT_MESSAGE =
+    'Tool roster is already in your context. Use it there; pass refresh:true to get a fresh full index.'
+  /** 该调用者上下文里是否已有可用的名册注入（只对已注册且缓存非空的协调者生效）。 */
+  const rosterIndexInjectedFor = (exec) => {
+    const sender = exec?.agent ?? null
+    if (sender === null || sender === undefined) return false
+    const key = rosterIndexKeyOf(sender)
+    if (!rosterIndexInstalled.has(sender) && !rosterIndexSessions.has(String(key))) return false
+    const cached = rosterIndexCache.get(key) || rosterIndexCache.get(sender) || sharedRosterIndexText
+    return typeof cached === 'string' && cached !== ''
+  }
+
   /**
    * 2026-12-26（1.2.7）：`match` 是否携带**有效选择**。
    *
@@ -3601,6 +3735,7 @@ export function apply(ctx, config) {
     // 只匹配、不派活；成功时把 grant 写入进程内表（绑 session + task + need + 名册指纹 + bootId）。
     // 2026-12-26（1.2.7）：match 是对象但没有任何有效 tools/skills 选择时视为未提供，
     // 继续下面的 detail → search → near → 名册回退（不再落入 no-tool-or-skill-selected）。
+    let emptyMatchIgnored = false
     if (args?.match !== undefined && args.match !== null && typeof args.match === 'object') {
       if (matchHasSelection(args.match)) {
         const snapshot = await buildMatchSnapshot(exec)
@@ -3629,6 +3764,8 @@ export function apply(ctx, config) {
           ...result.ok !== true && typeof result.reason === 'string' ? { reason: result.reason } : {},
           ...typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {},
         }
+      } else {
+        emptyMatchIgnored = true
       }
     }
     const detail = typeof args?.detail === 'string' ? args.detail.trim() : ''
@@ -3642,7 +3779,8 @@ export function apply(ctx, config) {
     } else if (search !== '') {
       if (!nearBlank) ignored.push('near')
     }
-    const note = ignored.length === 0 ? '' : `\n(ignored: ${ignored.join(', ')} — precedence is detail → search → near → roster)`
+    const note = (ignored.length === 0 ? '' : `\n(ignored: ${ignored.join(', ')} — precedence is detail → search → near → roster)`)
+      + (emptyMatchIgnored ? '\nmatch ignored: no tools/skills selected — using the roster fallback (hint if already in context, full index otherwise)' : '')
     if (detail !== '') {
       const out = await queryWorkerDetail(ctx, detail, sender, exec?.signal)
       return { ...out, message: out.message + note }
@@ -3655,7 +3793,14 @@ export function apply(ctx, config) {
     //   · 省略 / null / 空字符串 / 全空白字符串 ⇒ 等价无参，回模式名册；
     //   · 非空相对路径、非字符串、或其它无法当绝对路径/`*` 的值 ⇒ 拒绝，回同一句拒错原文。
     if (nearBlank) {
+      const wantsRefresh = args?.refresh === true
+      if (!wantsRefresh && rosterIndexInjectedFor(exec)) {
+        return { ok: true, message: ROSTER_ALREADY_IN_CONTEXT_MESSAGE + note }
+      }
       const roster = await renderRosterReceipt(exec)
+      if (wantsRefresh && exec?.agent !== undefined && exec?.agent !== null) {
+        try { storeRosterIndexText(exec.agent, String(roster?.message ?? '')) } catch { /* 刷新缓存失败不影响本次返回 */ }
+      }
       return { ...roster, message: String(roster.message ?? '') + note }
     }
     const near = typeof nearRaw === 'string' ? nearRaw.trim() : ''
@@ -3686,7 +3831,7 @@ export function apply(ctx, config) {
         unknownTools.length ? `Unknown tools: ${unknownTools.join(', ')} - not in the current roster.` : '',
         unknownSkills.length ? `Unknown skills: ${unknownSkills.join(', ')} - not in the current roster.` : '',
         unknownTools.length || unknownSkills.length
-          ? 'An unknown name or index is never guessed at: names are case-insensitive and must match a listed name exactly; indices are the numbers in the tool/skill index (a skill label like `[s01]` may be passed as the integer 1 or the string "s01"). Call blackpig_query with no arguments and pick a listed entry.'
+          ? 'Unknown names/indices are never guessed: pick a listed entry.'
           : '',
         misses.length ? 'Closest missing tools: ' + misses.join('; ') : '',
         result.nextAction || '',
@@ -3698,7 +3843,7 @@ export function apply(ctx, config) {
     return [
       `Minimal mode(s) covering the requested tools (${result.minToolCount} tools, ${result.tied ? 'tied' : 'unique'}): ${codes}`,
       result.tied ? 'Several modes tie - pick any; do not add your own preference.' : '',
-      `To dispatch: use one mode-xxxxxxxx as preset, the SAME match (including task), and matchFingerprint: ${result.fingerprint}.`,
+      `Dispatch with blackpig_start_task (tools.indices + task); matchFingerprint: ${result.fingerprint}.`,
       'The grant is bound to this session + task + roster version; expires in 15 minutes or on restart; re-match if any changes.',
       effortBrief === '' ? '' : `Dispatch model (actual for a new worker): ${effortBrief}. Set reasoning_effort from this list when it has several efforts.`,
     ].filter(Boolean).join('\n')
@@ -5119,7 +5264,7 @@ export function apply(ctx, config) {
         childSessionId,
         message:
           `Started a "${presetId}" worker: ${childSessionId}. ` +
-          'Keep this childSessionId; `blackpig_send_to_subagent` takes it as `agent_id`, and also accepts this worker\'s agent name or an unambiguous id prefix. ' +
+          'Keep this childSessionId. ' +
           'It is a continuable subagent in this tree, not a member of a team: `blackpig_query` with `near:\'*\'` shows who is running right now, and a `running` row means it is working. Tell the user ' +
           'what you dispatched, ' +
           'then either end your turn (its completion notice will wake you) or do independent work ' +
@@ -5409,8 +5554,7 @@ export function apply(ctx, config) {
       description:
         'Read-only; never dispatches or mutates agent/task state. ' +
         '`match: {tools:{indices|names},skills?:{indices|names},task}` returns every minimal covering mode + `matchFingerprint`; ' +
-        'empty tools/skills (or only `task`) is ignored and falls back. No arguments/`{}` returns the global tool/skill index ' +
-        '(use before first dispatch or when lost/stale; may capture and write the tools cache). ' +
+        'empty tools/skills (or only `task`) is ignored and falls back. With no arguments/`{}` (or an empty match) it returns a one-line hint when the tool/skill index is already in your context; pass `refresh:true` to force the full index. Otherwise it renders the full global tool/skill index (injected at first turn; may capture and write the tools cache). ' +
         '`near: <absolute path>` finds workers touching it; `near:"*"` lists workers below 65% context with label/status/ctx. ' +
         '`detail: <id>` returns a worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, marked `[truncated: ...]`) and ctx; ' +
         'never re-dispatch just to re-read. `search: <keyword>` searches your own history, not files. ' +
@@ -5419,11 +5563,15 @@ export function apply(ctx, config) {
         type: 'object',
         additionalProperties: false,
         properties: {
+          refresh: {
+            type: 'boolean',
+            description: 'true: force rendering and returning the full tool/skill index even when the roster is already injected in your context (use after roster changes or context loss). Default false.',
+          },
           near: {
             type: 'string',
             description:
               'Absolute path this job will touch; bidirectional prefix matching (a file matches workers recording its parent directory). ' +
-              '`*` lists workers below 65% context with label/status/ctx. Optional; empty/omitted gives the global index; relative/non-string is refused.',
+              '`*` lists workers below 65% context with label/status/ctx. Optional; empty/omitted falls back to the roster response (hint if already in context, full index otherwise); relative/non-string is refused.',
           },
           detail: {
             type: 'string',
@@ -5438,12 +5586,12 @@ export function apply(ctx, config) {
           // 工具优先匹配：只匹配、不派活；成功回执给全部最小模式短码 + matchFingerprint。
           match: {
             type: 'object',
-            description: 'Tool-first match for numbered tools (and optional skills): returns every minimal covering mode + matchFingerprint; dispatches nothing. Empty tools/skills (or only task) is ignored and falls back.',
+            description: 'Match numbered tools/skills to the minimal covering mode + matchFingerprint; dispatches nothing; empty selection falls back to the index.',
             additionalProperties: false,
             properties: {
               tools: { type: 'object', description: 'Numbered tools needed: at least one non-empty index or name.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
               skills: { type: 'object', description: 'Optional numbered skills; when present, at least one non-empty index or name.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
-              task: { type: 'string', description: 'Task slug this match is for; required; binds the dispatch grant to that task.' },
+              task: { type: 'string', description: 'Task slug; required; binds the match to that task.' },
             },
           },
         },

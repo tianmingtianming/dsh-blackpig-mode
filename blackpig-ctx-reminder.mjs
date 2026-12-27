@@ -26,8 +26,8 @@ export const inject = []
 export const CTX_MARKER = '[CONTEXT-STATE]'
 /** 提醒正文（英文，逐字要求）。 */
 export const CTX_REMINDER_TEXT =
-  '[CONTEXT-STATE] Your context was just compacted / is nearly full — your memory of earlier turns may be unreliable. '
-  + 'Before relying on what you "remember", use blackpig_query({search: "<keyword>"}) to look it up in this session\'s log.'
+  '[CONTEXT-STATE] Your context was just compacted / is nearly full — memory of earlier turns may be unreliable. '
+  + 'Before relying on it, look it up with blackpig_query({search: "<keyword>"}) in this session\'s log.'
 /** 注册的 context 名。 */
 export const CTX_CONTEXT_NAME = 'blackpig:context-state'
 

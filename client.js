@@ -460,17 +460,23 @@ window.__ModuleLoader__.load({
         const gap = budget.usageMissing > 0 ? ` · usage 缺失 ${budget.usageMissing}` : '';
         return `token ${budget.tokensUsed}/${limit} · ${budget.status || 'unknown'}${gap}`;
       };
-      const panelTaskDisplay = item => {
+      const panelTaskDisplay = (item, options = {}) => {
         const status = panelWorkerState(item?.status);
+        const workers = (Array.isArray(item?.workers) ? item.workers : []).filter(worker => panelWorkerRawState(worker) !== 'stale');
+        const states = workers.map(worker => panelWorkerRawState(worker));
+        // 真实 running worker 优先：任务清单缓存状态可能滞后于宿主（send 后续派活）。
+        if (states.includes('running')) return { label: '进行中', cls: 'running' };
         if (status === 'answered') return { label: '已完成', cls: 'done' };
         if (status === 'dropped') return { label: '已放弃', cls: '' };
         if (status === 'needs_user') return { label: '待用户', cls: '' };
         if (status === 'deferred') return { label: '已暂缓', cls: '' };
-        const workers = (Array.isArray(item?.workers) ? item.workers : []).filter(worker => panelWorkerRawState(worker) !== 'stale');
-        const states = workers.map(worker => panelWorkerRawState(worker));
         if (states.length > 0) {
-          if (states.includes('running')) return { label: '进行中', cls: 'running' };
-          if (states.every(state => state === 'reported')) return { label: '已回报·待验收', cls: 'reported' };
+          if (states.every(state => state === 'reported')) {
+            if (options.treeRunning === true) {
+              return { label: '已回报·树内另有运行中 worker', cls: 'reported', hint: '树内仍有 worker 运行中，不等于全部完成。' };
+            }
+            return { label: '已回报·待验收', cls: 'reported' };
+          }
           const failed = states.filter(state => state === 'failed').length;
           const timedOut = states.filter(state => state === 'timeout').length;
           if (failed > 0 && timedOut > 0) return { label: '失败·超时', cls: 'bad', hint: '含超时标记；超时仅为未回报标记，worker 可能仍在运行。' };
@@ -619,9 +625,9 @@ window.__ModuleLoader__.load({
             }, '打开会话'));
         }));
       };
-      const panelTaskRowNode = (it, index, group, onOpenWorker) => {
+      const panelTaskRowNode = (it, index, group, onOpenWorker, treeRunning = false) => {
         const workers = Array.isArray(it.workers) ? it.workers : [];
-        const display = panelTaskDisplay(it);
+        const display = panelTaskDisplay(it, { treeRunning });
         return h('div', { key: it.id, className: `${PANEL_SLUG}-taskRow`, 'data-task-id': it.id, 'data-task-index': index, 'data-task-status': it.status, 'data-display-group': group, 'data-worker-count': workers.length },
           h('div', { className: `${PANEL_SLUG}-taskTop` },
             h('span', { className: `${PANEL_SLUG}-taskId` }, it.id),
@@ -634,7 +640,9 @@ window.__ModuleLoader__.load({
         h('span', null, '会话面板'),
         h('span', { className: `${PANEL_SLUG}-badge` }, '仅派活'),
         h('span', { className: `${PANEL_SLUG}-headMeta` }, String(sessionId).slice(0, 12)));
-      const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker, reminder }) => h('div', { className: `${PANEL_SLUG}-body` },
+      const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker, reminder }) => {
+        const treeRunning = orderedItems.some(({ it }) => (Array.isArray(it?.workers) ? it.workers : []).some(worker => panelWorkerRawState(worker) === 'running'));
+        return h('div', { className: `${PANEL_SLUG}-body` },
         err && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, `读取失败：${err}`),
         openError && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, openError),
         typeof reminder === 'string' && reminder !== '' && h('div', { 'data-root-reminder': 'true' },
@@ -645,7 +653,8 @@ window.__ModuleLoader__.load({
           h('div', { className: `${PANEL_SLUG}-box` },
             orderedItems.length === 0
               ? h('div', { className: `${PANEL_SLUG}-emptyNote` }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
-              : orderedItems.map(({ it, index, group }) => panelTaskRowNode(it, index, group, onOpenWorker)))));
+              : orderedItems.map(({ it, index, group }) => panelTaskRowNode(it, index, group, onOpenWorker, treeRunning)))));
+      };
 
       function SessionPanelChip(props) {
         const { sessionId, forceCompact = false } = props;
