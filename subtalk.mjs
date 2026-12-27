@@ -693,7 +693,8 @@ export function apply(ctx, config) {
             description:
               `Optional ADDITIONAL token limit for this worker (\`{ token_limit: 1..${BUDGET_TOKEN_LIMIT_MAX} }\`). ` +
               'Adds to the current limit and never resets used tokens; the updated balance is appended to the message and shown in the receipt. ' +
-              'Soft only: never stops, truncates or interrupts; a grant withdraws old reminders and permits a new 80% snapshot, but the coordinator is woken at most once per worker. ' +
+              'Soft only: never stops, truncates or interrupts; a grant withdraws old reminders and resets the once-per-cycle over-limit wake. ' +
+              'Use only after the worker answered a BUDGET CHECK; amount ≤ its NEED; the message must state the remaining items and what to cut. ' +
               'Invalid values are refused with `budget-invalid` before any side effect.',
             properties: {
               token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },

@@ -29,7 +29,7 @@ export const GATE_MARKER = '[TASK-LIST-STATE]'
 /** Snapshot text when the coordinator has not assembled this turn's list. */
 export const GATE_MESSAGE =
   '[TASK-LIST-STATE] missing: this turn\'s task list is not assembled. '
-  + 'Call blackpig_start_task (new) or blackpig_progress_update (continuing) before dispatching.'
+  + 'Call blackpig_start_task (new) or blackpig_progress_update (continuing) first.'
 /** Snapshot text after the list is assembled (empty text means no contribution at all). */
 export const GATE_DONE_TEXT = ''
 /** Registered context name (unique per agent scope). */

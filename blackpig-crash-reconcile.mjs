@@ -1039,7 +1039,7 @@ export async function scanOnce(ctx, agent, opts = {}) {
     return result
   }
 
-  const text = `${NOTICE_MARKER} after a DSH crash/kill, ${diff.length} subagent(s) were left unsettled (no subagent-settled, no watchdog ledger entry); logs show an unclosed or failed last turn:\n${lines.join('\n')}\nDecide: re-dispatch / give up.`
+  const text = `${NOTICE_MARKER} after a DSH crash/kill, ${diff.length} subagent(s) were left unsettled (no subagent-settled, no watchdog ledger entry); last turn unclosed/failed:\n${lines.join('\n')}\nDecide: re-dispatch / give up.`
   let delivered = false
   try {
     if (typeof agent.followup === 'function') {

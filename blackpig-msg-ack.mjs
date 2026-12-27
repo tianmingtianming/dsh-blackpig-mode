@@ -188,8 +188,8 @@ export const MSG_ACK_WAKE_MARKER = '[MSG-ACK-WAKE]'
 export function wakeTextOf(label, timeoutMs) {
   const minutes = Math.max(1, Math.round((Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 60_000))
   return `${MSG_ACK_WAKE_MARKER} message ${label} unclaimed for over ${minutes} minute(s).`
-    + 'this is a hint, not a failure; **do not resend**. Confirm state via blackpig_query({near:"*"}).'
-    + 'this notice only wakes you; state is the runtime-context snapshot.'
+    + 'this is a hint, not a failure; **do not resend**; state is in the runtime-context snapshot, or blackpig_query({near:"*"}).'
+    + ''
 }
 
 /**
@@ -386,7 +386,7 @@ export function renderSenderText(bucket, now, opts = {}) {
   // N = rows.length - maxListed 会随桶长度抖动 ⇒ 每变一次就新增一条快照；写成
   // `前 5 条` 也一样（maxListed 可配）。这一行不带 [MSG-STATE] 前缀：它不是某条消息的状态，
   // 带上会被探针/正则当成一条消息计数。
-  if (rows.length > maxListed) listed.push(' (more unclaimed messages, not listed)')
+  if (rows.length > maxListed) listed.push(' (more unclaimed, not listed)')
   // 一块文本、`\n` 分隔：快照只会「整体替换」，永远不会累积成 1/2/3 块。
   // legend 也必须是**固定字节**：旧版把 `alert after ${timeoutMs/1000}s` 写进来，虽然只在
   // 配置变化时才变，但它把「阈值」这件会变的事钉进了文案；现在阈值只由状态词体现。
@@ -394,7 +394,7 @@ export function renderSenderText(bucket, now, opts = {}) {
   // `text.includes('超时告警')` 判「这一条是不是告警」，legend 里带同一个词会让每一次
   // 请求都被判成告警（2026-12-04 实测踩到）。
   const legend = rows.some((r) => r.state === 'pending' || r.state === 'timeout')
-    ? `\n${MSG_ACK_MARKER} legend: unclaimed = the target has not started on your message; a line marked "alert" is past the alert threshold, everything else needs no action.`
+    ? `\n${MSG_ACK_MARKER} legend: unclaimed = target has not started on your message; "alert" = past the threshold; others need no action.`
     : ''
   return listed.join('\n') + legend
 }

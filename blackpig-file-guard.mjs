@@ -699,8 +699,8 @@ function staleRetryDue(record) {
 function staleDegradedMessage(code) {
   return (
     `${STALE_DEGRADED_MARKER} baseline check degraded: baseline file not writable` +
-    ` (${code}, ${STALE_DEGRADED_THRESHOLD} times in a row); no write is version-checked now.` +
-    'Optional: fix write permission on ~\\.dsh\\blackpig-stale-guard\\, or ignore.'
+    ` (${code}, ${STALE_DEGRADED_THRESHOLD} times); no write is version-checked now. ` +
+    'Optional: fix permission on ~\\.dsh\\blackpig-stale-guard\\, or ignore.'
   )
 }
 
@@ -799,7 +799,7 @@ function noticeMessage(text) {
  */
 function staleWakeMessage() {
   return (
-    'blackpig-file-guard: read the `blackpig-stale-guard` snapshot in this turn\'s runtime context; ' +
+    'blackpig-file-guard: read the `blackpig-stale-guard` snapshot; ' +
     'this notice only wakes you, not the current state.'
   )
 }

@@ -19,7 +19,7 @@ import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { taskListOf, legacyRequestForTurn } from './blackpig-task-list.mjs';
 import { ceilingOfOverride } from './blackpig-effort-ceiling.mjs';
-import { budgetSummaryOf, coordinatorReminderOf } from './blackpig-budget.mjs';
+import { budgetSummaryOf } from './blackpig-budget.mjs';
 
 export const name = 'blackpig-subagent-model';
 export const inject = [];
@@ -962,11 +962,9 @@ export function apply(ctx) {
     for (const item of items) {
       if (item.request !== '' && !requests.includes(item.request)) requests.push(item.request);
     }
-    const reminder = coordinatorReminderOf(sessionId);
     return {
       sessionId,
       originalRequest: requests.join('\n'),
-      ...(reminder === '' ? {} : { reminder }),
       items,
     };
   }

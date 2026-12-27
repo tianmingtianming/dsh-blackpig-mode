@@ -1039,9 +1039,9 @@ async function collectLive(ctx, selfId, options = {}) {
 // 批三（改动 7）：这三个工具不在黑猪工具面上（guard 摘掉 / PTC 硬拒），所以它们的说明只能写在名册的全局索引里：
 // 它们是模型最容易拿来「自己造工具」的三条路 —— 注记只解释黄线，不改编号、不改模式行。
 const TOOL_INDEX_NOTES = new Map([
-  ['pwsh', 'builds anything; prefer a mode that lists the job\'s tools'],
-  ['run_code', 'builds anything through code — if a mode already lists the tools for this job, use that mode instead'],
-  ['web_fetch', 'fetches one URL as text — it cannot click, log in, or render a page; use browser tools if the job needs those'],
+  ['pwsh', 'builds anything; prefer a mode listing the job\'s tools'],
+  ['run_code', 'builds anything via code; prefer a mode that already lists this job\'s tools'],
+  ['web_fetch', 'fetches one URL as text; cannot click, log in, or render; use browser tools if needed'],
 ])
 
 /** 三位补零编号。 */
@@ -1209,7 +1209,7 @@ const PTC_EXPLANATION = [
  *
  * 输出形状：
  *
- *     Tool roster (A numbering: first-seen order across presets; if the work needs a mode that is not in the roster, ask the user which mode to use instead of guessing an id)
+ *     Tool roster (A numbering: first-seen order across presets; a needed mode not in the roster: ask the user, never guess an id)
  *     Global tool index (N tools):
  *     [001] tool_a, [002] tool_b, …
  *
@@ -1246,10 +1246,9 @@ function renderRows(rows) {
   }
 
   const lines = [
-    'Tool roster (A numbering: first-seen order across presets; if the work needs a mode that is not in the roster, ask the user which mode to use instead of guessing an id)',
+    'Tool roster (A numbering: first-seen order across presets; a needed mode not in the roster: ask the user, never guess an id)',
     // 工具优先（用户要求）：初始名册只列全局工具编号 + 必要功能说明 + 可选技能索引，
     // 绝不出现任何模式行。选模式由 blackpig_query({match}) 依据所需编号程序化完成。
-    'Select the required tool and skill indices, then call `match` for the smallest available mode.',
     '',
     `Global tool index (${numbering.size} tools):`,
     renderNumberedTable(numbering),
@@ -3616,7 +3615,7 @@ export function apply(ctx, config) {
    *  机制注：宿主 runtime-context 快照按内容去重（相同内容只保留一份，首次/内容变化/上下文里
    *  没有时才注入），并非每回合重发，所以措辞不带 "each turn"。 */
   const ROSTER_ALREADY_IN_CONTEXT_MESSAGE =
-    'Tool roster is already in your context. Use it there; pass refresh:true to get a fresh full index.'
+    'Roster already in context; refresh:true for a fresh index.'
   /** 该调用者上下文里是否已有可用的名册注入（只对已注册且缓存非空的协调者生效）。 */
   const rosterIndexInjectedFor = (exec) => {
     const sender = exec?.agent ?? null
@@ -5552,7 +5551,7 @@ export function apply(ctx, config) {
     ctx.tools.register({
       name: QUERY_TOOL_NAME,
       description:
-        'Read-only; never dispatches or mutates agent/task state. ' +
+        'Read-only. ' +
         '`match: {tools:{indices|names},skills?:{indices|names},task}` returns every minimal covering mode + `matchFingerprint`; ' +
         'empty tools/skills (or only `task`) is ignored and falls back. With no arguments/`{}` (or an empty match) it returns a one-line hint when the tool/skill index is already in your context; pass `refresh:true` to force the full index. Otherwise it renders the full global tool/skill index (injected at first turn; may capture and write the tools cache). ' +
         '`near: <absolute path>` finds workers touching it; `near:"*"` lists workers below 65% context with label/status/ctx. ' +
@@ -5586,7 +5585,7 @@ export function apply(ctx, config) {
           // 工具优先匹配：只匹配、不派活；成功回执给全部最小模式短码 + matchFingerprint。
           match: {
             type: 'object',
-            description: 'Match numbered tools/skills to the minimal covering mode + matchFingerprint; dispatches nothing; empty selection falls back to the index.',
+            description: 'Match numbered tools/skills; empty selection falls back to the index.',
             additionalProperties: false,
             properties: {
               tools: { type: 'object', description: 'Numbered tools needed: at least one non-empty index or name.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },

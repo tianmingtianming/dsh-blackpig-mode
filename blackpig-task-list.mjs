@@ -397,11 +397,11 @@ export const PENDING_MARKER = '[PENDING]'
 
 /** 待齐提醒的抬头：证据没回来之前不许作答（英文，面向大脑）。 */
 export const PENDING_REMINDER_HEADER =
-  'Investigation is NOT back. Do not answer, conclude, or guess while any worker here is still running. No outcome forecasts, no "if this fails" branches, no failure-report promises. Speak only when the user must act; else wait for the investigation to end.'
+  'Investigation is NOT back. Do not answer, conclude, or guess while any worker here is still running; no outcome forecasts, no "if this fails" branches, no failure-report promises. Speak only when the user must act; else wait.'
 
 /** 待齐提醒的落款：让协调者自己判手里的证据够不够开口。 */
 export const PENDING_REMINDER_FOOTER =
-  'Judge whether the evidence you hold is enough to speak; if not, say plainly it is still being checked, or that you are not sure.'
+  'Judge whether your evidence is enough to speak; if not, say it is still being checked, or that you are unsure.'
 
 /** 任何「还在跑」的 worker 都让 answered 被拒：错误码（单一权威来源，roster/测试都取自这里）。 */
 export const QUESTION_WORKERS_PENDING = 'question-workers-pending'
@@ -1158,7 +1158,7 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
     item,
     workers,
     running,
-    line: `${PENDING_MARKER} ${String(item.id)}: ${running} running - this investigation has not come back yet; do not answer or conclude until it reports.`,
+    line: `${PENDING_MARKER} ${String(item.id)}: ${running} running - do not answer or conclude until it reports.`,
   }
 }
 
@@ -1482,7 +1482,7 @@ export function staleOpenLine(item, turns, options = {}) {
     : `${STALE_OPEN_MARKER} ${String(item.id)} is still open with no worker on it. `
   return head +
     'You said you would handle it — dispatch a worker for it, or drop it with `blackpig_progress_update`. ' +
-    'Do not report an item as done while it is still open.'
+    'Never report an open item as done.'
 }
 
 /**
@@ -2399,7 +2399,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           brief: {
             type: 'string',
-            description: 'Self-contained brief in `TASK:` / `INPUT:` / `OUT:`; the worker cannot see this conversation.',
+            description: 'Self-contained brief (`TASK:`/`INPUT:`/`OUT:`); the worker cannot see this conversation.',
           },
           report_limit: {
             type: 'object',
@@ -2680,7 +2680,7 @@ export const IDLE_CHECK_MARKER = '[IDLE-CHECK]'
 /** 短唤醒正文（状态与下一步动作放在 `blackpig:idle-check` runtime-context 快照里，不留在永久 followup）。 */
 export const IDLE_CHECK_WAKE_TEXT =
   `${IDLE_CHECK_MARKER} Unfinished task items remain; no real waiting object exists. ` +
-  'See the blackpig:idle-check snapshot for pending items and next actions; act this turn.'
+  'See the blackpig:idle-check snapshot; act this turn.'
 /** sessionId -> 最近一个正常 completed 的回合号（等待 status 回落 idle 后判）。 */
 const pendingIdleCheck = new Map()
 /** 哪些条目算「未结」：不是 answered / dropped。 */
@@ -2917,7 +2917,7 @@ function attemptIdleWake(ctx, warn, sessionId) {
     setIdleCheckReminder(sessionId,
       `${IDLE_CHECK_MARKER} Unfinished: ${pending}. No real waiting object exists. Next: dispatch a worker; ` +
       'mark answered; set needs_user with reason; set deferred with named dependency; or drop it. ' +
-      'Sent once for this unchanged state.')
+      'Sent once for this state.')
     agent.followup({
       id: `bp-idle-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
       role: 'user',
