@@ -99,36 +99,75 @@ window.__ModuleLoader__.load({
       `.${PANEL_SLUG}-secTitle{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dsw-alias-label-tertiary);margin:0 0 4px;min-width:0;overflow-wrap:anywhere;word-break:break-word}`,
       `.${PANEL_SLUG}-box{min-width:0;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-md);padding:8px 10px;background:var(--dsw-alias-bg-base,transparent);overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap}`,
       `.${PANEL_SLUG}-emptyNote{opacity:.7;overflow-wrap:anywhere;word-break:break-word}`,
-`.${PANEL_SLUG}-taskRow{display:flex;flex-direction:column;align-items:stretch;gap:4px;min-width:0;padding:8px 0;border-top:1px dashed var(--dsw-alias-border-l2,#2a3442)}`,
-`.${PANEL_SLUG}-taskRow:first-of-type{border-top:0}`,
-`.${PANEL_SLUG}-reqCard{display:flex;flex-direction:column;gap:4px;min-width:0;padding:6px 0;border-top:1px dashed var(--dsw-alias-border-l2,#2a3442)}`,
-`.${PANEL_SLUG}-reqCard:first-of-type{border-top:0}`,
-`.${PANEL_SLUG}-reqText{flex:1 1 160px;min-width:0;font-weight:600;line-height:18px;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
-`.${PANEL_SLUG}-taskTop{display:flex;flex-wrap:wrap;align-items:flex-start;gap:4px 8px;min-width:0}`,
-      `.${PANEL_SLUG}-taskId{flex:1 1 160px;min-width:0;font-weight:600;line-height:18px;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
-      `.${PANEL_SLUG}-statusPill{flex:0 1 auto;max-width:100%;margin-left:auto;font-size:10px;line-height:16px;border-radius:999px;padding:1px 7px;border:1px solid var(--dsw-alias-border-l2,#2a3442);color:var(--dsw-alias-label-secondary);text-align:center;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
-      `.${PANEL_SLUG}-statusPill.done{color:#58d29b;border-color:#2e6b52}`,
-      `.${PANEL_SLUG}-statusPill.running{color:#f0b35c;border-color:#6b4e27}`,
-      `.${PANEL_SLUG}-statusPill.reported{color:#8fb8ff;border-color:#35527a}`,
-      `.${PANEL_SLUG}-statusPill.timeout{color:#e0c36a;border-color:#6b5a27}`,
-      `.${PANEL_SLUG}-statusPill.bad{color:#f2788c;border-color:#6b2e3a}`,
-      `.${PANEL_SLUG}-taskText{min-width:0;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
-      `.${PANEL_SLUG}-taskMeta{min-width:0;opacity:.7;font-size:11px;line-height:16px;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
-      `.${PANEL_SLUG}-workers{display:flex;flex-direction:column;gap:2px;min-width:0}`,
-      `.${PANEL_SLUG}-worker{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;min-width:0;font-size:11px;line-height:16px}`,
-      `.${PANEL_SLUG}-workerLabel{min-width:0;color:var(--dsw-alias-label-secondary);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
-      `.${PANEL_SLUG}-workerId{min-width:0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;opacity:.8;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
-      `.${PANEL_SLUG}-workerState{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:break-word}`,
-      `.${PANEL_SLUG}-workerState.running{color:#f0b35c}`,
-      `.${PANEL_SLUG}-workerState.reported{color:#8fb8ff}`,
-      `.${PANEL_SLUG}-workerState.timeout{color:#e0c36a}`,
-      `.${PANEL_SLUG}-workerState.bad{color:#f2788c}`,
-      `.${PANEL_SLUG}-workerOpen{flex:0 0 auto;box-sizing:border-box;height:18px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:10px;line-height:16px;cursor:pointer;white-space:nowrap}`,
-      `.${PANEL_SLUG}-workerOpen:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}`,
+      // 2026-12-30 1.2.17 / q57 panel v2: R primary cards with done default-collapsed rows,
+      // compact single-line subtask rows (state dot/check + q id + title + id8 + budget pill + open icon),
+      // and collapsible sections for unassigned history and unattached running workers.
+      `.${PANEL_SLUG}-toolbar{display:flex;align-items:center;justify-content:flex-end;min-width:0;flex:0 0 auto}`,
+      `.${PANEL_SLUG}-expandDone{display:inline-flex;align-items:center;gap:6px;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;cursor:pointer;user-select:none}`,
+      `.${PANEL_SLUG}-expandDone input{accent-color:var(--dsw-alias-state-business-primary,#6ea8fe);margin:0;cursor:pointer}`,
+      `.${PANEL_SLUG}-reqList{display:flex;flex-direction:column;gap:8px;min-width:0}`,
+      `.${PANEL_SLUG}-rCard{min-width:0;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-md);background:rgba(255,255,255,.025);overflow:hidden}`,
+      `.${PANEL_SLUG}-rCard.is-done{border-color:#2e6b52;background:rgba(70,185,107,.06)}`,
+      `.${PANEL_SLUG}-rHead{box-sizing:border-box;width:100%;min-width:0;min-height:38px;display:flex;align-items:center;gap:8px;padding:7px 10px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}`,
+      `.${PANEL_SLUG}-rHead:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
+      `.${PANEL_SLUG}-rHead:focus-visible{outline:none;box-shadow:inset 0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}`,
+      `.${PANEL_SLUG}-rid{flex:0 0 auto;font:600 10px/1 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--dsw-alias-state-business-primary,#6ea8fe);background:rgba(110,168,254,.12);border:1px solid rgba(110,168,254,.22);padding:3px 5px;border-radius:4px;letter-spacing:.3px}`,
+      `.${PANEL_SLUG}-rCard.is-done .${PANEL_SLUG}-rid{color:#58d29b;background:rgba(88,210,155,.1);border-color:rgba(88,210,155,.22)}`,
+      `.${PANEL_SLUG}-rText{flex:1 1 auto;min-width:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;word-break:break-word}`,
+      `.${PANEL_SLUG}-doneSummary{display:none;flex:1 1 auto;min-width:0;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`,
+      `.${PANEL_SLUG}-doneOk{flex:0 0 auto;color:#58d29b;font-weight:600}`,
+      `.${PANEL_SLUG}-doneHint{flex:0 0 auto;margin-left:auto;color:var(--dsw-alias-label-tertiary);font-size:11px}`,
+      `.${PANEL_SLUG}-chip{flex:0 0 auto;font-size:10px;line-height:1;padding:4px 7px;border-radius:999px;white-space:nowrap;border:1px solid var(--dsw-alias-border-l2,#2a3442);color:var(--dsw-alias-label-secondary)}`,
+      `.${PANEL_SLUG}-chip.is-working{color:#8fb8ff;background:rgba(110,168,254,.12);border-color:rgba(110,168,254,.25)}`,
+      `.${PANEL_SLUG}-chip.is-done{color:#58d29b;background:rgba(88,210,155,.12);border-color:rgba(88,210,155,.25)}`,
+      `.${PANEL_SLUG}-chip.is-blocked{color:#f0b35c;background:rgba(240,179,92,.12);border-color:rgba(240,179,92,.25)}`,
+      `.${PANEL_SLUG}-chev{flex:0 0 auto;color:var(--dsw-alias-label-tertiary);font-size:10px;line-height:1;transition:transform .15s}`,
+      `.${PANEL_SLUG}-rCard.is-collapsed .${PANEL_SLUG}-chev{transform:rotate(-90deg)}`,
+      `.${PANEL_SLUG}-rCard.is-collapsed .${PANEL_SLUG}-rBody{display:none}`,
+      `.${PANEL_SLUG}-rCard.is-collapsed.is-done .${PANEL_SLUG}-rText,.${PANEL_SLUG}-rCard.is-collapsed.is-done .${PANEL_SLUG}-chip{display:none}`,
+      `.${PANEL_SLUG}-rCard.is-collapsed.is-done .${PANEL_SLUG}-doneSummary{display:flex}`,
+      `.${PANEL_SLUG}-rBody{border-top:1px solid var(--dsw-alias-border-l2,#2a3442);padding:4px 0 5px}`,
+      `.${PANEL_SLUG}-tasks{position:relative;margin-left:18px;padding-left:10px;min-width:0}`,
+      `.${PANEL_SLUG}-tasks::before{content:"";position:absolute;left:-6px;top:2px;bottom:8px;width:1px;background:var(--dsw-alias-border-l2,#2a3442)}`,
+      `.${PANEL_SLUG}-tasks::after{content:"";position:absolute;left:-6px;top:15px;width:7px;height:1px;background:var(--dsw-alias-border-l2,#2a3442)}`,
+      `.${PANEL_SLUG}-taskRow{display:flex;flex-direction:column;min-width:0}`,
+      `.${PANEL_SLUG}-taskLine{display:flex;align-items:center;gap:6px;min-width:0;min-height:30px;padding:3px 6px;border-radius:5px;font-size:11.5px;line-height:16px}`,
+      `.${PANEL_SLUG}-taskLine:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
+      `.${PANEL_SLUG}-taskLineMore{padding-left:20px;color:var(--dsw-alias-label-tertiary)}`,
+      `.${PANEL_SLUG}-state{flex:0 0 auto;width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;line-height:1;border-radius:50%}`,
+      `.${PANEL_SLUG}-state.is-done{color:#58d29b;background:rgba(88,210,155,.14)}`,
+      `.${PANEL_SLUG}-state.is-running{color:#6ea8fe}`,
+      `.${PANEL_SLUG}-state.is-running::before{content:"";width:7px;height:7px;border-radius:50%;background:#6ea8fe;box-shadow:0 0 0 3px rgba(110,168,254,.16)}`,
+      `.${PANEL_SLUG}-state.is-reported{color:#8fb8ff}`,
+      `.${PANEL_SLUG}-state.is-timeout{color:#e0c36a}`,
+      `.${PANEL_SLUG}-state.is-bad{color:#f2788c}`,
+      `.${PANEL_SLUG}-state.is-idle{color:var(--dsw-alias-label-tertiary)}`,
+      `.${PANEL_SLUG}-taskCont{flex:0 0 auto;color:var(--dsw-alias-label-tertiary);font-size:10px}`,
+      `.${PANEL_SLUG}-tid{flex:0 0 auto;font:600 10px/1 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--dsw-alias-label-secondary)}`,
+      `.${PANEL_SLUG}-tTitle{flex:1 1 40px;min-width:0;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`,
+      `.${PANEL_SLUG}-tMeta{flex:0 1 auto;display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden}`,
+      `.${PANEL_SLUG}-taskMeta{flex:0 0 auto;font-size:10px;line-height:15px;color:var(--dsw-alias-label-tertiary)}`,
+      `.${PANEL_SLUG}-workerLabel{flex:0 1 auto;min-width:0;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:15px;color:var(--dsw-alias-label-secondary)}`,
+      `.${PANEL_SLUG}-wid{flex:0 0 auto;font:10px/1 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--dsw-alias-label-tertiary);white-space:nowrap;padding:3px 4px;border-radius:4px;background:rgba(255,255,255,.03)}`,
+      `.${PANEL_SLUG}-budget{flex:0 0 auto;font:10px/1 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--dsw-alias-label-tertiary);white-space:nowrap;padding:3px 5px;border-radius:4px;background:rgba(255,255,255,.03)}`,
+      `.${PANEL_SLUG}-budget.is-over{color:#f2788c;background:rgba(229,91,91,.12);border:1px solid rgba(229,91,91,.28)}`,
+      `.${PANEL_SLUG}-overTag{flex:0 0 auto;font-size:9px;line-height:1;color:#f2788c;background:rgba(229,91,91,.12);border:1px solid rgba(229,91,91,.28);padding:2px 4px;border-radius:3px;white-space:nowrap}`,
+      `.${PANEL_SLUG}-workerOpen{flex:0 0 auto;box-sizing:border-box;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:12px;line-height:1;cursor:pointer;text-decoration:none}`,
+      `.${PANEL_SLUG}-workerOpen:hover:not(:disabled){background:rgba(110,168,254,.14);color:#8fb8ff}`,
       `.${PANEL_SLUG}-workerOpen:focus-visible{outline:none;box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}`,
       `.${PANEL_SLUG}-workerOpen:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}`,
-      `.${PANEL_SLUG}-workerBudget{flex:1 1 100%;min-width:0;font-size:10px;line-height:15px;color:var(--dsw-alias-label-tertiary);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
-      `.${PANEL_SLUG}-workerBudget span{display:block;min-width:0}`,
+      `.${PANEL_SLUG}-fold{min-width:0;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-base,transparent);overflow:hidden}`,
+      `.${PANEL_SLUG}-foldHead{display:flex;align-items:center;gap:7px;padding:8px 10px;min-width:0;font-size:11.5px;line-height:16px;color:var(--dsw-alias-label-secondary);list-style:none;cursor:pointer;user-select:none}`,
+      `.${PANEL_SLUG}-foldHead::-webkit-details-marker{display:none}`,
+      `.${PANEL_SLUG}-foldHead:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
+      `.${PANEL_SLUG}-foldCaret{color:var(--dsw-alias-label-tertiary);font-size:9px;transition:transform .15s}`,
+      `.${PANEL_SLUG}-fold[open] .${PANEL_SLUG}-foldCaret{transform:rotate(90deg)}`,
+      `.${PANEL_SLUG}-foldBadge{font:10px/1 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--dsw-alias-label-tertiary)}`,
+      `.${PANEL_SLUG}-foldList{padding:0 10px 7px;display:flex;flex-direction:column;gap:2px;min-width:0}`,
+      `.${PANEL_SLUG}-foldRow{display:flex;align-items:center;gap:8px;min-width:0;min-height:26px;font-size:11.5px;line-height:16px;color:var(--dsw-alias-label-secondary)}`,
+      `.${PANEL_SLUG}-oid{flex:0 0 auto;font:10px/1 ui-monospace,SFMono-Regular,Consolas,monospace;color:#8fb8ff;white-space:nowrap;padding:3px 5px;border-radius:4px;background:rgba(110,168,254,.1)}`,
+      `.${PANEL_SLUG}-olabel{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-primary)}`,
+      `.${PANEL_SLUG}-ostate{flex:0 0 auto;font-size:10px;color:#8fb8ff}`,
       `.${PANEL_SLUG}-kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px;padding:2px 0;min-width:0}`,
       `.${PANEL_SLUG}-k{color:var(--dsw-alias-label-tertiary);font-weight:600;white-space:nowrap}`,
       `.${PANEL_SLUG}-kv > :last-child{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}`,
@@ -461,8 +500,9 @@ window.__ModuleLoader__.load({
       const panelBudgetLine = budget => {
         const limit = budget.tokenLimit > 0 ? String(budget.tokenLimit) : '未设';
         const gap = budget.usageMissing > 0 ? ` · usage 缺失 ${budget.usageMissing}` : '';
-        return `token ${budget.tokensUsed}/${limit} · ${budget.status || 'unknown'}${gap}`;
+        return `${budget.tokensUsed}/${limit}${gap}`;
       };
+      const panelBudgetOver = budget => budget !== null && budget.tokenLimit > 0 && budget.tokensUsed > budget.tokenLimit;
       const panelTaskDisplay = (item, options = {}) => {
         const status = panelWorkerState(item?.status);
         const workers = (Array.isArray(item?.workers) ? item.workers : []).filter(worker => panelWorkerRawState(worker) !== 'stale');
@@ -491,6 +531,14 @@ window.__ModuleLoader__.load({
         }
         if (status === 'checking') return { label: '已登记', cls: '' };
         return { label: '待派活', cls: '' };
+      };
+      const panelRequirementChip = requirement => {
+        const status = String(requirement?.status ?? '').trim().toLowerCase();
+        const progress = String(requirement?.progress ?? '').trim();
+        const suffix = progress !== '' ? ` ${progress}` : '';
+        if (status === 'done') return { label: `已完成${suffix}`, cls: 'is-done' };
+        if (status === 'blocked') return { label: `已阻塞${suffix}`, cls: 'is-blocked' };
+        return { label: `进行中${suffix}`, cls: 'is-working' };
       };
       // Display-only grouping. Only answered/dropped are closed; every other
       // status (running/checking, open/awaiting dispatch, deferred, needs_user,
@@ -599,51 +647,82 @@ window.__ModuleLoader__.load({
 
       // Shared dialog pieces: the header chip dialog and the Picker-relocated dialog
       // render the same head, body, rows, counts and worker action.
-      const panelWorkerNodes = (item, onOpenWorker) => {
-        const workers = Array.isArray(item?.workers) ? item.workers : [];
-        if (workers.length === 0) return h('div', { className: `${PANEL_SLUG}-taskMeta` }, '无 worker');
-        return h('div', { className: `${PANEL_SLUG}-workers` }, workers.map((w, workerIndex) => {
-          const fullId = String(w?.childSessionId ?? '').trim();
-          const stateKey = panelWorkerRawState(w);
-          const visual = panelWorkerVisual(stateKey);
-          const note = panelWorkerAssignmentLabel(w);
-          const budget = panelBudgetOf(w);
-          const stateProps = stateKey === 'timeout' ? { title: '超时仅为未回报标记，worker 可能仍在运行。' } : {};
-          return h('div', { key: `${fullId || 'worker'}-${workerIndex}`, className: `${PANEL_SLUG}-worker`, 'data-worker-id': fullId, 'data-worker-state': stateKey },
-            note !== '' && h('span', { className: `${PANEL_SLUG}-workerLabel` }, note),
-            h('span', { className: `${PANEL_SLUG}-workerId`, title: fullId || undefined }, panelWorkerShortId(fullId)),
-            h('span', { className: `${PANEL_SLUG}-workerState ${visual}`, ...stateProps }, panelWorkerStatusLabel(stateKey)),
-            h('div', { className: `${PANEL_SLUG}-workerBudget`, title: budget?.text || undefined, 'data-budget-status': budget?.status, 'data-budget-tokens': budget ? `${budget.tokensUsed}/${budget.tokenLimit}` : undefined, 'data-budget-usage': budget ? String(budget.usageMissing) : undefined },
-              budget === null
-                ? h('span', null, '无预算记录')
-                : h('span', { 'data-budget-tokens-line': 'true' }, panelBudgetLine(budget))),
-            h('button', {
-              type: 'button',
-              className: `${PANEL_SLUG}-workerOpen`,
-              'data-dsh-blackpig-worker-open': fullId,
-              disabled: fullId === '',
-              title: fullId === '' ? '该 worker 没有子会话 ID，无法打开子会话。' : `在宿主界面打开子会话 ${fullId}`,
-              'aria-label': fullId === '' ? '无法打开子会话：缺少子会话 ID' : `打开子会话 ${panelWorkerShortId(fullId)}`,
-              onClick: event => { event.preventDefault(); event.stopPropagation(); if (typeof onOpenWorker === 'function') onOpenWorker(fullId); },
-            }, '打开会话'));
-        }));
+      const panelWorkerNodes = (worker, onOpenWorker) => {
+        const fullId = String(worker?.childSessionId ?? '').trim();
+        const stateKey = panelWorkerRawState(worker);
+        const stateLabel = panelWorkerStatusLabel(stateKey);
+        const note = panelWorkerAssignmentLabel(worker);
+        const budget = panelBudgetOf(worker);
+        const over = panelBudgetOver(budget);
+        const stateProps = stateKey === 'timeout' ? { title: '超时仅为未回报标记，worker 可能仍在运行。' } : {};
+        return h(React.Fragment, null,
+          note !== '' && h('span', { className: `${PANEL_SLUG}-workerLabel`, title: note }, note),
+          h('span', { className: `${PANEL_SLUG}-wid`, title: fullId === '' ? `worker：${stateLabel}` : `worker id8: ${fullId} · ${stateLabel}`, ...stateProps }, panelWorkerShortId(fullId)),
+          budget === null
+            ? h('span', { className: `${PANEL_SLUG}-budget is-missing`, title: '无预算记录' }, '无预算')
+            : h('span', {
+                className: `${PANEL_SLUG}-budget${over ? ' is-over' : ''}`,
+                title: `预算使用 ${budget.tokensUsed} / ${budget.tokenLimit > 0 ? budget.tokenLimit : '未设'}`,
+                'data-budget-status': budget.status,
+                'data-budget-tokens': `${budget.tokensUsed}/${budget.tokenLimit}`,
+                'data-budget-usage': String(budget.usageMissing),
+                'data-budget-tokens-line': 'true',
+              }, panelBudgetLine(budget)),
+          over && h('span', { className: `${PANEL_SLUG}-overTag`, title: '超出预算上限' }, '超限'),
+          h('button', {
+            type: 'button',
+            className: `${PANEL_SLUG}-workerOpen`,
+            'data-dsh-blackpig-worker-open': fullId,
+            disabled: fullId === '',
+            title: fullId === '' ? '该 worker 没有子会话 ID，无法打开子会话。' : `打开会话 ${fullId}`,
+            'aria-label': fullId === '' ? '无法打开子会话：缺少子会话 ID' : `打开会话 ${panelWorkerShortId(fullId)}`,
+            onClick: event => { event.preventDefault(); event.stopPropagation(); if (typeof onOpenWorker === 'function') onOpenWorker(fullId); },
+          }, '↗'));
       };
       const panelTaskRowNode = (it, index, group, onOpenWorker, treeRunning = false) => {
-        const workers = Array.isArray(it.workers) ? it.workers : [];
+        const workers = Array.isArray(it?.workers) ? it.workers : [];
         const display = panelTaskDisplay(it, { treeRunning });
-        return h('div', { key: it.id, className: `${PANEL_SLUG}-taskRow`, 'data-task-id': it.id, 'data-task-index': index, 'data-task-status': it.status, 'data-display-group': group, 'data-worker-count': workers.length },
-          h('div', { className: `${PANEL_SLUG}-taskTop` },
-            h('span', { className: `${PANEL_SLUG}-taskId` }, it.id),
-            h('span', { className: `${PANEL_SLUG}-statusPill${display.cls ? ` ${display.cls}` : ''}`, title: display.hint }, display.label)),
-          h('div', { className: `${PANEL_SLUG}-taskText` }, it.text),
-          panelWorkerNodes(it, onOpenWorker),
-          null);
+        const stateTone = display.cls === 'done' ? 'done'
+          : (display.cls === 'running' ? 'running'
+            : (display.cls === 'reported' ? 'reported'
+              : (display.cls === 'timeout' ? 'timeout'
+                : (display.cls === 'bad' ? 'bad' : 'idle'))));
+        const stateGlyph = stateTone === 'done' ? '✓'
+          : (stateTone === 'bad' ? '×'
+            : (stateTone === 'timeout' ? '!' : (stateTone === 'idle' ? '·' : '')));
+        const stateTitle = display.hint ? `${display.label} · ${display.hint}` : display.label;
+        const stateNode = h('span', { className: `${PANEL_SLUG}-state is-${stateTone}`, title: stateTitle, 'aria-label': display.label, 'data-task-display': display.label }, stateGlyph);
+        const idNode = h('span', { className: `${PANEL_SLUG}-tid`, title: it.id }, it.id);
+        const titleNode = h('span', { className: `${PANEL_SLUG}-tTitle`, title: it.text }, it.text);
+        const rowAttrs = { className: `${PANEL_SLUG}-taskRow`, 'data-task-id': it.id, 'data-task-index': index, 'data-task-status': it.status, 'data-display-group': group, 'data-worker-count': workers.length };
+        if (workers.length === 0) {
+          return h('div', { key: it.id, ...rowAttrs },
+            h('div', { className: `${PANEL_SLUG}-taskLine` },
+              stateNode, idNode, titleNode,
+              h('span', { className: `${PANEL_SLUG}-taskMeta` }, '无 worker')));
+        }
+        return h('div', { key: it.id, ...rowAttrs }, workers.map((worker, workerIndex) => {
+          const fullId = String(worker?.childSessionId ?? '').trim();
+          const stateKey = panelWorkerRawState(worker);
+          const meta = h('span', { className: `${PANEL_SLUG}-tMeta` }, panelWorkerNodes(worker, onOpenWorker));
+          if (workerIndex === 0) {
+            return h('div', { key: `${it.id}-worker-0`, className: `${PANEL_SLUG}-taskLine`, 'data-worker-id': fullId, 'data-worker-state': stateKey },
+              stateNode, idNode, titleNode, meta);
+          }
+          return h('div', { key: `${it.id}-worker-${workerIndex}`, className: `${PANEL_SLUG}-taskLine ${PANEL_SLUG}-taskLineMore`, 'data-worker-id': fullId, 'data-worker-state': stateKey },
+            h('span', { className: `${PANEL_SLUG}-taskCont`, title: `同一任务 ${it.id} 的另一个 worker` }, `↳ ${it.id}`),
+            meta);
+        }));
       };
       const panelDialogHead = sessionId => h('div', { className: `${PANEL_SLUG}-head` },
         h('span', null, '会话面板'),
         h('span', { className: `${PANEL_SLUG}-badge` }, '仅派活'),
         h('span', { className: `${PANEL_SLUG}-headMeta` }, String(sessionId).slice(0, 12)));
       const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker, reminder, unattachedRunning, requirements }) => {
+        // 2026-12-30 1.2.17 / q57 panel v2: display-only view state for default-collapsed
+        // done requirements. Expand-all resets per-R overrides; 3s refresh keeps it.
+        const [expandDone, setExpandDone] = useState(false);
+        const [openOverrides, setOpenOverrides] = useState({});
         const treeRunning = orderedItems.some(({ it }) => (Array.isArray(it?.workers) ? it.workers : []).some(worker => panelWorkerRawState(worker) === 'running'));
         // 需求分组：按 task 的 parent 现算（不存冗余 children）；无 R 的历史任务归「未归需求」。
         const reqs = Array.isArray(requirements) ? requirements : [];
@@ -654,34 +733,98 @@ window.__ModuleLoader__.load({
           if (parent !== '' && reqGroups.has(parent)) reqGroups.get(parent).push(row);
           else unassigned.push(row);
         }
+        const unassignedRows = unassigned.map(({ it, index, group }) => panelTaskRowNode(it, index, group, onOpenWorker, treeRunning));
+        const requirementCards = reqs.map(r => {
+          const rid = String(r?.id ?? '');
+          const status = String(r?.status ?? 'open');
+          const done = status.toLowerCase() === 'done';
+          const text = String(r?.text ?? '');
+          const progress = String(r?.progress ?? '').trim();
+          const rows = reqGroups.get(rid) ?? [];
+          const defaultOpen = !done || expandDone;
+          const expanded = openOverrides[rid] === undefined ? defaultOpen : openOverrides[rid] === true;
+          const chip = panelRequirementChip(r);
+          return h('article', {
+            key: rid,
+            className: `${PANEL_SLUG}-rCard${done ? ' is-done' : ''}${expanded ? '' : ' is-collapsed'}`,
+            'data-requirement-id': rid,
+            'data-requirement-status': status,
+          },
+            h('button', {
+              type: 'button',
+              className: `${PANEL_SLUG}-rHead`,
+              'aria-expanded': expanded,
+              'data-requirement-toggle': rid,
+              title: done && !expanded ? `${text || rid}（已完成${progress !== '' ? ` ${progress}` : ''}，点击展开）` : undefined,
+              onClick: event => {
+                event.preventDefault();
+                setOpenOverrides(previous => ({
+                  ...previous,
+                  [rid]: !(previous[rid] === undefined ? defaultOpen : previous[rid] === true),
+                }));
+              },
+            },
+              h('span', { className: `${PANEL_SLUG}-rid` }, rid),
+              h('span', { className: `${PANEL_SLUG}-rText`, title: text || undefined }, text),
+              done && h('span', { className: `${PANEL_SLUG}-doneSummary` },
+                h('span', { className: `${PANEL_SLUG}-doneOk` }, '✓'),
+                h('span', null, `完成${progress !== '' ? ` ${progress}` : ''}`),
+                h('span', null, '·'),
+                h('span', { className: `${PANEL_SLUG}-doneHint` }, '展开')),
+              h('span', { className: `${PANEL_SLUG}-chip ${chip.cls}`, title: `${status}${progress !== '' ? ` ${progress}` : ''}` }, chip.label),
+              h('span', { className: `${PANEL_SLUG}-chev`, 'aria-hidden': true }, '▾')),
+            h('div', { className: `${PANEL_SLUG}-rBody` }, rows.length === 0
+              ? h('div', { className: `${PANEL_SLUG}-tasks` },
+                h('div', { className: `${PANEL_SLUG}-emptyNote` }, '暂无子任务'))
+              : h('div', { className: `${PANEL_SLUG}-tasks` },
+                rows.map(row => panelTaskRowNode(row.it, row.index, row.group, onOpenWorker, treeRunning)))));
+        });
         return h('div', { className: `${PANEL_SLUG}-body` },
         err && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, `读取失败：${err}`),
         openError && h('div', { role: 'alert', className: `${PANEL_SLUG}-error` }, openError),
         typeof reminder === 'string' && reminder !== '' && h('div', { 'data-root-reminder': 'true' },
           h('div', { className: `${PANEL_SLUG}-secTitle` }, '根提醒'),
           h('div', { className: `${PANEL_SLUG}-box` }, reminder)),
-        reqs.length > 0 && h('div', null,
-          h('div', { className: `${PANEL_SLUG}-secTitle` }, '需求'),
-          h('div', { className: `${PANEL_SLUG}-box` },
-            reqs.map(r => h('div', { key: String(r?.id ?? ''), className: `${PANEL_SLUG}-reqCard`, 'data-requirement-id': String(r?.id ?? ''), 'data-requirement-status': String(r?.status ?? '') },
-              h('div', { className: `${PANEL_SLUG}-taskTop` },
-                h('span', { className: `${PANEL_SLUG}-reqText` }, `${String(r?.id ?? '')} ${String(r?.text ?? '')}`),
-                h('span', { className: `${PANEL_SLUG}-statusPill` }, `${String(r?.status ?? '')} ${String(r?.progress ?? '')}`.trim())),
-              (reqGroups.get(String(r?.id ?? '')) ?? []).map(row => panelTaskRowNode(row.it, row.index, row.group, onOpenWorker, treeRunning)))))),
-        h('div', null,
-          h('div', { className: `${PANEL_SLUG}-secTitle` }, reqs.length > 0 ? '未归需求' : '已派活任务'),
-          h('div', { className: `${PANEL_SLUG}-box` },
-            unassigned.length === 0
-              ? h('div', { className: `${PANEL_SLUG}-emptyNote` }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
-              : unassigned.map(({ it, index, group }) => panelTaskRowNode(it, index, group, onOpenWorker, treeRunning)))),
-        Array.isArray(unattachedRunning) && unattachedRunning.length > 0 && h('div', null,
-          h('div', { className: `${PANEL_SLUG}-secTitle` }, '正在运行（未挂任务）'),
-          h('div', { className: `${PANEL_SLUG}-box` },
-            unattachedRunning.map(w => h('div', { key: String(w?.childId ?? w?.id8 ?? ''), className: `${PANEL_SLUG}-taskRow`, 'data-unattached-worker': String(w?.id8 ?? '') },
-              h('div', { className: `${PANEL_SLUG}-taskTop` },
-                h('span', { className: `${PANEL_SLUG}-taskId` }, String(w?.id8 ?? '')),
-                h('span', { className: `${PANEL_SLUG}-statusPill` }, String(w?.status ?? 'running'))),
-              typeof w?.label === 'string' && w.label !== '' ? h('div', { className: `${PANEL_SLUG}-taskText` }, w.label) : null)))));
+        reqs.length > 0 && h('div', { className: `${PANEL_SLUG}-toolbar` },
+          h('label', { className: `${PANEL_SLUG}-expandDone`, title: '展开所有已完成的需求' },
+            h('input', {
+              type: 'checkbox',
+              checked: expandDone,
+              onChange: event => {
+                setExpandDone(event.target.checked === true);
+                setOpenOverrides({});
+              },
+            }),
+            h('span', null, '展开已完成'))),
+        reqs.length > 0 && h('div', { className: `${PANEL_SLUG}-reqList` }, requirementCards),
+        reqs.length > 0
+          ? (unassigned.length > 0 && h('details', { className: `${PANEL_SLUG}-fold`, 'data-unassigned-section': 'true' },
+              h('summary', { className: `${PANEL_SLUG}-foldHead` },
+                h('span', { className: `${PANEL_SLUG}-foldCaret`, 'aria-hidden': true }, '▸'),
+                h('span', null, '未归需求'),
+                h('span', { className: `${PANEL_SLUG}-foldBadge` }, String(unassigned.length))),
+              h('div', { className: `${PANEL_SLUG}-foldList` }, unassignedRows)))
+          : h('div', { className: `${PANEL_SLUG}-reqList` },
+              h('div', { className: `${PANEL_SLUG}-secTitle` }, '已派活任务'),
+              unassigned.length === 0
+                ? h('div', { className: `${PANEL_SLUG}-emptyNote` }, '暂无已派活任务。未派活的纯讨论不会出现在这里。')
+                : unassignedRows),
+        Array.isArray(unattachedRunning) && unattachedRunning.length > 0 && h('details', { className: `${PANEL_SLUG}-fold`, 'data-unattached-section': 'true' },
+          h('summary', { className: `${PANEL_SLUG}-foldHead` },
+            h('span', { className: `${PANEL_SLUG}-foldCaret`, 'aria-hidden': true }, '▸'),
+            h('span', null, '正在运行（未挂任务）'),
+            h('span', { className: `${PANEL_SLUG}-foldBadge` }, String(unattachedRunning.length))),
+          h('div', { className: `${PANEL_SLUG}-foldList` },
+            unattachedRunning.map(w => {
+              const id8 = String(w?.id8 ?? '');
+              const stateKey = panelWorkerRawState(w);
+              const label = typeof w?.label === 'string' ? w.label : '';
+              return h('div', { key: String(w?.childId ?? id8), className: `${PANEL_SLUG}-foldRow`, 'data-unattached-worker': id8 },
+                h('span', { className: `${PANEL_SLUG}-state is-${stateKey === 'running' ? 'running' : 'idle'}`, title: panelWorkerStatusLabel(stateKey) }),
+                h('span', { className: `${PANEL_SLUG}-oid`, title: String(w?.childId ?? '') || undefined }, id8),
+                label !== '' ? h('span', { className: `${PANEL_SLUG}-olabel`, title: label }, label) : null,
+                h('span', { className: `${PANEL_SLUG}-ostate`, title: 'worker 状态' }, panelWorkerStatusLabel(stateKey)));
+            }))));
       };
 
       function SessionPanelChip(props) {
@@ -817,7 +960,7 @@ window.__ModuleLoader__.load({
             style: placement ? { left: placement.left, top: placement.top, visibility: 'visible' } : { left: 12, top: 12, visibility: 'hidden' },
           },
           panelDialogHead(sessionId),
-          panelDialogBody({ err, openError, orderedItems, onOpenWorker: openWorker, reminder: data?.reminder, unattachedRunning: data?.unattachedRunning, requirements: data?.requirements })), document.body));
+          h(panelDialogBody, { err, openError, orderedItems, onOpenWorker: openWorker, reminder: data?.reminder, unattachedRunning: data?.unattachedRunning, requirements: data?.requirements })), document.body));
       }
 
       // Relocated panel controller. Mounted for the lifetime of the bottom
@@ -939,7 +1082,7 @@ window.__ModuleLoader__.load({
           style: placement ? { left: placement.left, top: placement.top, maxHeight: placement.maxHeight ? `${placement.maxHeight}px` : undefined, visibility: 'visible' } : { left: 12, top: 12, visibility: 'hidden' },
         },
         panelDialogHead(sessionId),
-        panelDialogBody({ err, openError, orderedItems, onOpenWorker: openWorker, reminder: data?.reminder, unattachedRunning: data?.unattachedRunning, requirements: data?.requirements })), document.body);
+        h(panelDialogBody, { err, openError, orderedItems, onOpenWorker: openWorker, reminder: data?.reminder, unattachedRunning: data?.unattachedRunning, requirements: data?.requirements })), document.body);
         return { open: open && enabled, data, err, summary, dotCls, placement, node, openDialog: () => { if (!enabled) return; refresh(); setOpen(true); }, closeDialog: () => setOpen(false) };
       }
 

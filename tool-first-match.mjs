@@ -6,10 +6,11 @@
  *
  * The brain first asks blackpig_query({match}) for the numbered tools a job
  * needs. This module resolves those against one structured roster snapshot and
- * returns EVERY minimal fully-covering mode (never a single pick, never a
- * default, never a name/count heuristic). A dispatch is allowed only with a
- * grant that binds session + task + need + roster fingerprint, still valid, and
- * naming a preset that is in the matched set.
+ * returns EVERY minimal fully-covering mode. When NO single selectable mode
+ * covers the whole request it falls back to the closest mode: the one covering
+ * the most requested tools (ties: fewer total tools, then stable short code),
+ * and reports exactly which requested tools are still missing. Zero coverage
+ * of every requested item is still refused as `no-mode-covers`.
  */
 'use strict'
 
@@ -173,6 +174,7 @@ export function matchModes(snapshot, need) {
 
   const candidates = []
   const rejected = []
+  const partial = []
   for (const mode of snapshot.modes || []) {
     if (!mode || typeof mode !== 'object') continue
     const short = String(mode.short || '')
@@ -180,25 +182,61 @@ export function matchModes(snapshot, need) {
     const have = new Set((mode.tools || []).map(norm).filter((n) => n !== '' && n !== UNKNOWN))
     if (have.size === 0) { rejected.push({ short, reason: 'unknown-tool-surface' }); continue }
 
+    const coveredTools = tools.names.filter((n) => have.has(n)).length
     const missingTools = tools.names.filter((n) => !have.has(n))
     const missingSkills = []
+    let coveredSkills = 0
     for (const want of skills.names) {
       const entry = (mode.skills || []).find((s) => norm(s && s.name) === want)
       const loadable = entry && entry.modelInvocable === true && mode.hasSkillTool === true
-      if (!loadable) missingSkills.push(want)
+      if (loadable) coveredSkills += 1
+      else missingSkills.push(want)
     }
+    const wanted = new Set(tools.names)
+    const extraTools = [...have].filter((n) => !wanted.has(n))
     if (missingTools.length === 0 && missingSkills.length === 0) {
       candidates.push({ short, toolCount: have.size })
     } else {
       rejected.push({ short, reason: 'missing', missingTools, missingSkills })
+      partial.push({
+        short, toolCount: have.size,
+        coveredTools, coveredSkills,
+        missingTools, missingSkills, extraTools,
+      })
     }
   }
 
   if (candidates.length === 0) {
+    // No single mode covers the whole request. Pick the closest selectable
+    // mode by highest tool coverage; ties prefer fewer total tools, then the
+    // stable short code. If even one requested item is covered nowhere, keep
+    // the explicit `no-mode-covers` refusal.
+    const ranked = partial.slice().sort((a, b) =>
+      (b.coveredTools - a.coveredTools)
+      || (b.coveredSkills - a.coveredSkills)
+      || (a.toolCount - b.toolCount)
+      || (a.short < b.short ? -1 : a.short > b.short ? 1 : 0))
+    const best = ranked[0]
+    const anyCovered = tools.names.length > 0
+      ? !!best && best.coveredTools > 0
+      : skills.names.length > 0 && !!best && best.coveredSkills > 0
+    if (!anyCovered) {
+      return {
+        ok: false, reason: 'no-mode-covers', fingerprint: fp,
+        neededTools: tools.names, neededSkills: skills.names, rejected,
+        nextAction: 'no selectable mode covers any requested item: these tools are not in the same mode; split the task or dispatch them one tool per mode, drop non-essential tools, or ask the user for a mode that covers the missing items',
+      }
+    }
     return {
-      ok: false, reason: 'no-mode-covers', fingerprint: fp,
-      neededTools: tools.names, neededSkills: skills.names, rejected,
-      nextAction: 'adjust or split the brief, drop a non-essential tool, or ask the user for a mode that covers the missing items',
+      ok: true, fingerprint: fp, neededTools: tools.names, neededSkills: skills.names,
+      minToolCount: best.toolCount,
+      matched: [{ short: best.short, toolCount: best.toolCount }],
+      tied: false,
+      closest: true,
+      coveredTools: best.coveredTools, coveredSkills: best.coveredSkills,
+      requestedToolCount: tools.names.length, requestedSkillCount: skills.names.length,
+      missingTools: best.missingTools, missingSkills: best.missingSkills,
+      extraTools: best.extraTools,
     }
   }
   const min = Math.min(...candidates.map((c) => c.toolCount))

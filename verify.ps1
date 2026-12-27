@@ -126,19 +126,19 @@ $expected = [ordered]@{
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    = 56205  # 2026-12-30 实测（1.2.16 slice 5 + q43：预算换算句；skipSizeCheck）
+    'cordis.patch.yml'    = 55771  # 2026-12-30 实测（q52 / 1.2.17：Speech gate 禁占位/进度注改严；skipSizeCheck）
     'blackpig-subagent-model.mjs' = 56678  # 2026-12-30 实测（1.2.16 slice 6：poolSelection 每会话模型池选择 + set-selection RPC）
-    'client.js'           = 109426  # 2026-12-30 实测（1.2.16 slice 6：会话选择 / 全局备注拆写路径）
+    'client.js'           = 121119  # 2026-12-30 实测（q57 / 1.2.17：面板 v2 R 卡片 / 子任务单行 / 预算胶囊 / 折叠区）
     'guard-v10.mjs'       = 217234  # q48 实测（DEFAULT_KEEP 移除 5 个 timeline_*）
-    'blackpig-roster.mjs' = 279288  # 2026-12-30 实测（1.2.16 slice 6：start_task 文案改本会话模型池）
-    'tool-first-match.mjs' =   10361  # 2026-12-26 实测（1.2.7：no-tool-or-skill-selected 补 nextAction；字节以本表为准）
+    'blackpig-roster.mjs' = 281024  # 2026-12-30 实测（q60 / 1.2.17：最接近模式回退回执 + 缺失工具文案 + start_task 回执附注）
+    'tool-first-match.mjs' =   12223  # 2026-12-30 实测（q60 / 1.2.17：无完整覆盖时选最接近模式；0 覆盖仍 no-mode-covers）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
-    'blackpig-missions.mjs' = 58011  # 2026-12-30 实测（1.2.16 slice 5：需求台账 readRequirements/writeRequirements）
+    'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
     'blackpig-effort-ceiling.mjs' = 11708  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  30884  # 2026-12-30 实测（1.2.16 slice 5：blackpig:speech-gate context；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4508  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 181235  # q49 实测（START_TOOL_DESCRIPTION 去 task 必填矛盾）
+    'blackpig-task-list.mjs' = 182047  # 2026-12-30 实测（q60 / 1.2.17：question schema 描述对齐 root 必填 / 非 root 可继承）
     'blackpig-budget.mjs' = 43080  # 2026-12-30 实测（1.2.16 slice 7 + q45：有效 token 折算 + 去 cached 显示）
     'blackpig-coverage-gate.mjs' = 14553  # 2026-12-27 实测（1.2.11：GATE_MESSAGE 精简）
     'blackpig-msg-ack.mjs' =  33000  # 2026-12-27 实测（1.2.16 slice 4：不再注入 MSG-ACK-WAKE，仅内部记录）
@@ -151,7 +151,7 @@ $expected = [ordered]@{
     'section-mute.mjs'    =  18498  # 2026-12-27 实测（1.2.10：静音 tool:pty / tool:pty-panel）
     'compat.mjs'          = 78784  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
     'package.json'        = 1898  # 2026-12-30 实测（q49：description 写全 1.2.16 能力；files[] 29 项；无 BOM）
-    'README.md'           = 39105  # 2026-12-30 实测（q49：1.2.16 亮点 + report_limit + 去 timeline 旧句；skipSizeCheck）
+    'README.md'           = 39154  # 2026-12-30 实测（q52：亮点「不乱说话」同步新口径；skipSizeCheck）
     'CHANGELOG.md'        = 189048  # 2026-12-27 实测（当前文档；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28868  # 记录值（2026-12-27 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
@@ -755,10 +755,10 @@ $personaNeedles = @(
     'Report only what a subagent actually gave you and never upgrade an unverified claim into a fact you state to the user; never call a subagent stalled without evidence'
     # 2026-12-27 1.2.11：协调者 BUDGET-WAKE 后先向 worker 要 BUDGET CHECK，再决定追加额度。
     'On [BUDGET-WAKE]: send the worker a BUDGET CHECK (DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT); add only up to its justified NEED, and when granting state the must-finish items and what to cut.'
-    # 2026-12-27 1.2.16 slice 4 / q48：发言阀门（内部回合零面向用户文本）。
-    '**Speech gate**: on internal turns (subagent reports, plugin notices such as [BUDGET-WAKE]/[BUDGET-ALERT]/[IDLE-CHECK]), output NO user-facing text — zero words, no progress notes, no confirmation, no "收到".'
-    # 2026-12-30 1.2.16 slice 5：需求实体 R 口径（只在整体请求完成/需用户决定/用户发消息时说话）。
-    "Speak to the user ONLY when: you finish the user's overall request (report the result), you need the user to decide (ask_user_question / needs_user), or the user sent a message."
+    # 2026-12-30 1.2.17 / q52：发言阀门改严（内部回合零文字、禁占位/进度注/确认，叫完工具就结束）。
+    '**Speech gate**: on internal turns (subagent reports, plugin notices such as [BUDGET-WAKE]/[BUDGET-ALERT]/[IDLE-CHECK]), output NO user-visible text — zero words, no placeholders like "(等待)", no progress notes/confirmations; call tools and end.'
+    # 2026-12-30 1.2.17 / q52：仅整体请求完成（单个子任务 answered 不算）/ 需用户决定 / 用户发消息时说话。
+    "Speak only when: the user's overall request is complete (final result, not one subtask answered), a decision is needed (ask_user_question / needs_user), or the user sent a message."
     '**Requirements**: on every new user message call `blackpig_requirement({ text })` to restate it as `r<n>`'
     '`blackpig_start_task` requires that `requirement`'
 )
@@ -1207,6 +1207,12 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'rosterIndexInstalled.has(agent) || rosterIndexSessions.has(key)',
             'may capture and write the tools cache',
             "result.nextAction || ''",
+            # 2026-12-30 q60 / 1.2.17：无完整覆盖回退最接近模式，回执明确列出缺失工具；0 覆盖仍拒 no-mode-covers。
+            'Closest mode selected — missing requested tools: ',
+            'Missing tools per mode (not covered): ',
+            'result.closest === true',
+            'closestNote',
+            'const dispatched = await delegate({',
             'return { ...result, message: formatMatchReceipt(result, sessionId) }' # 这条应已被移除：下面做反断言
         )) {
             if ($needle -eq 'return { ...result, message: formatMatchReceipt(result, sessionId) }') {
@@ -1248,6 +1254,8 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'Only this session\''s latest match is valid; a dispatch needs its `matchFingerprint`.',
             'Worker reports a missing tool: add its index and re-match — never improvise.',
             'Select the required tool and skill indices, then call `match` for the smallest available mode.',
+            'Closest missing tools:',
+            'adjust or split the brief, drop a non-essential tool, or ask the user for a mode that covers the missing items',
             'Tool roster is already in your context. Use it there; pass refresh:true to get a fresh full index.',
             'dispatches nothing; empty selection falls back to the index.',
             "Read-only; never dispatches or mutates agent/task state.",
@@ -1301,6 +1309,14 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
                 'export function canonicalNeed(need)',
                 'need: canonicalNeed(need)',
                 'grant.need !== canonicalNeed(need)',
+                # 2026-12-30 q60 / 1.2.17：覆盖不足时按最高覆盖选最接近模式，tie 取工具总数更小；
+                # 0 覆盖仍 no-mode-covers（nextAction 明确「不在同一模式」）。
+                'const partial = []',
+                'coveredTools',
+                'extraTools',
+                'closest: true',
+                'no selectable mode covers any requested item: these tools are not in the same mode',
+                'missingTools: best.missingTools, missingSkills: best.missingSkills,',
                 # 2026-12-26 1.2.7: no-tool-or-skill-selected gets an explicit nextAction.
                 'no-tool-or-skill-selected',
                 'call blackpig_query with no arguments or {} to get the current tool/skill index, then resend `match` with the tools/skills you need'
@@ -1324,6 +1340,42 @@ const snap = { toolIndex: [{ index: 1, name: 'read' }, { index: 2, name: 'write'
 const empty = tfm.matchModes(snap, { tools: { indices: [], names: [] }, skills: { indices: [], names: [] } })
 assert.equal(empty.reason, 'no-tool-or-skill-selected')
 assert.ok(typeof empty.nextAction === 'string' && empty.nextAction.includes('no arguments or {}'))
+// q60 / 1.2.17: no single mode covers all requested tools -> closest mode fallback; zero coverage still refuses.
+const fbSnap = {
+  toolIndex: [{ index: 1, name: 'read' }, { index: 2, name: 'write' }, { index: 3, name: 'grep' }, { index: 4, name: 'pwsh' }],
+  skillIndex: [],
+  modes: [
+    { short: 'mode-a', tools: ['read', 'other1'], skills: [], hasSkillTool: false, selectable: true },
+    { short: 'mode-b', tools: ['read', 'write', 'extra1', 'extra2'], skills: [], hasSkillTool: false, selectable: true },
+    { short: 'mode-c', tools: ['grep'], skills: [], hasSkillTool: false, selectable: true },
+  ],
+}
+const fb = tfm.matchModes(fbSnap, { tools: { indices: [1, 2, 3] } })
+assert.equal(fb.ok, true)
+assert.equal(fb.closest, true)
+assert.equal(fb.matched[0].short, 'mode-b')
+assert.deepEqual(fb.missingTools, ['grep'])
+assert.deepEqual(fb.extraTools, ['extra1', 'extra2'])
+assert.equal(fb.coveredTools, 2)
+assert.equal(fb.requestedToolCount, 3)
+const zero = tfm.matchModes(fbSnap, { tools: { indices: [4] } })
+assert.equal(zero.ok, false)
+assert.equal(zero.reason, 'no-mode-covers')
+assert.ok(zero.nextAction.includes('not in the same mode'))
+const tieSnap = {
+  toolIndex: [{ index: 1, name: 'read' }, { index: 2, name: 'grep' }, { index: 3, name: 'pwsh' }],
+  skillIndex: [],
+  modes: [
+    { short: 'mode-long', tools: ['read', 'z1', 'z2', 'z3'], skills: [], hasSkillTool: false, selectable: true },
+    { short: 'mode-short', tools: ['read'], skills: [], hasSkillTool: false, selectable: true },
+  ],
+}
+const tie = tfm.matchModes(tieSnap, { tools: { indices: [1, 2, 3] } })
+assert.equal(tie.ok, true)
+assert.equal(tie.closest, true)
+assert.equal(tie.matched[0].short, 'mode-short')
+assert.equal(tie.coveredTools, 1)
+assert.deepEqual(tie.missingTools, ['grep', 'pwsh'])
 const defs = []
 const cacheText = JSON.stringify({ version: 1, presets: { standard: { tools: ['read', 'write'], capturedAt: Date.now() } } })
 const ctx = {
@@ -1357,7 +1409,7 @@ assert.ok(near.ok === true && near.message.startsWith('No worker is currently re
 assert.ok(!Object.keys(query.parameters.properties || {}).includes('match'), 'match parameter removed')
 const legacyMatch = await ask({ match: { tools: { indices: [1] }, task: 't' } })
 assert.ok(isRoster(legacyMatch.message) && !legacyMatch.message.includes('matchFingerprint:'), 'match arg ignored -> roster')
-console.log('RESULT: PASS (10/10)')
+console.log('RESULT: PASS (q60 closest-mode + existing)')
 '@
         $queryNode = Get-Command node -ErrorAction SilentlyContinue
         if (-not $queryNode) {
@@ -2280,8 +2332,8 @@ process.exit(failures === 0 ? 0 : 1)
             'Requirement ${id} created.',
             '[GATE] New user request: call blackpig_requirement({ text }) first; start_task is refused without an open requirement.',
             'reuse it if the same; else call blackpig_requirement({ text }) first.',
-            '[GATE] No open requirement: on internal turns output NO user-facing text — zero words, no progress notes; create one with blackpig_requirement({ text }).',
-            'Internal turn: output NO user-facing text — zero words, no progress notes; only call tools or end silently.',
+            '[GATE] No open requirement: on internal turns output NO text — no placeholders, no notes; only call tools or end silently; create one with blackpig_requirement({ text }).',
+            'Internal turn: output NO text — no placeholders, no notes; only call tools or end silently.',
             'requirement-required',
             'requirement-unknown',
             'requirement-closed',
@@ -2289,8 +2341,17 @@ process.exit(failures === 0 ? 0 : 1)
             'requirement-unknown-id',
             'requirement-text-required',
             'REQUIRED: the open/working requirement `r<n>` this task belongs to',
+            # 2026-12-30 q60 / 1.2.17：question 描述与真实校验一致（root 必填；非 root 继承可省）。
+            'REQUIRED when the root coordinator dispatches: omitting it is refused with `question-required`',
+            'Non-root workers may omit it: the dispatch inherits the parent question when one exists',
             'taskItem.parent = requirementRow.id',
             'attachRequirementChild(sessionId, requirementRow.id, taskId, { warn })',
+            # 2026-12-30（q55 / 1.2.17）：R/Q 编号只扫本会话（内存 + 本会话台账），parent 随 missions 台账持久化/恢复。
+            'for (const row of requirementsOf(sessionId)) consider(row?.id)',
+            'for (const item of Array.isArray(bucket?.items) ? bucket.items : []) {',
+            "parent: typeof row.parent === 'string' ? row.parent.trim() : ''",
+            "...row.parent === '' ? {} : { parent: row.parent },",
+            'requirement: requirementRow.id,',
             'name: REQUIREMENT_TOOL,',
             'event?.type === ''user/message''',
             'last.role === ''user'''
@@ -2315,7 +2376,11 @@ process.exit(failures === 0 ? 0 : 1)
             'report_mode',
             'close: true',
             'blackpig_subagent_preset',
-            'blackpig_new_task_list'
+            'blackpig_new_task_list',
+            # q55：编号不得再扫全部会话（会让本会话跳号/重启回退）。
+            'for (const bucket of taskListState().sessions.values())',
+            'for (const rows of requirementState().bySession.values())',
+            'Task-list entry id answered (e.g. `q3`); defaults to the only item id when this call creates one.'
         )) {
             if ($taskListText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 仍含已删除旧串: $legacy") }
         }
@@ -2438,10 +2503,10 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($needle in @('setOverride(previous)', '未能保存子代理模型设置，请重试', 'choice.key === selectedKey')) {
                     }
         # 2026-12-19 panel layout fix: one scroll body, wrap long IDs/Chinese text/unbroken strings, no fixed 28px id column.
-        foreach ($needle in @('overflow-wrap:anywhere', 'overscroll-behavior:contain', 'grid-template-columns:max-content minmax(0,1fr)', 'PANEL_SLUG}-taskTop', 'PANEL_SLUG}-taskId', 'PANEL_SLUG}-taskMeta')) {
+        foreach ($needle in @('overflow-wrap:anywhere', 'overscroll-behavior:contain', 'grid-template-columns:max-content minmax(0,1fr)', 'PANEL_SLUG}-rCard', 'PANEL_SLUG}-rHead', 'PANEL_SLUG}-taskLine', 'PANEL_SLUG}-tMeta', 'PANEL_SLUG}-taskMeta')) {
             if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 panel layout needle $needle") }
         }
-        foreach ($legacy in @('grid-template-columns:28px 1fr auto', 'slice(0, 8) · ')) {
+        foreach ($legacy in @('grid-template-columns:28px 1fr auto', 'slice(0, 8) · ', 'PANEL_SLUG}-statusPill', 'PANEL_SLUG}-reqCard', 'PANEL_SLUG}-taskTop', 'PANEL_SLUG}-taskId', 'PANEL_SLUG}-workerBudget', 'PANEL_SLUG}-workerState')) {
             if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含 panel layout 旧串 $legacy") }
         }
         # 2026-12-30 1.2.16 slice 5：需求 R 面板（panelState requirements + parent；client 按 R 分组/未归需求/3s 轮询）。
@@ -2489,7 +2554,7 @@ process.exit(failures === 0 ? 0 : 1)
             'const panelOrderedItems = items => items',
             'const panelOpenChildSession = childSessionId => {',
             'navigation.openSession(id)',
-            'const panelWorkerNodes = (item, onOpenWorker) => {',
+            'const panelWorkerNodes = (worker, onOpenWorker) => {',
             'const panelTaskRowNode = (it, index, group, onOpenWorker, treeRunning = false) => {',
             'const panelDialogHead = sessionId =>',
         'const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker, reminder, unattachedRunning, requirements }) => {',
@@ -2525,6 +2590,34 @@ process.exit(failures === 0 ? 0 : 1)
         }
         foreach ($legacy in @('panelRunningCounts', '运行中子代理', '${doneCount}/${items.length} 已完成', 'const runningCounts = ', 'panelBudgetAuxLine', 'data-budget-aux-line', 'tokensInput', 'tokensCacheRead', 'tokensCacheWrite', 'tokensOutput', 'modelCalls', 'toolCalls', 'stepsObserved', 'usageCalls')) {
             if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含旧面板计数口径 $legacy") }
+        }
+        # 2026-12-30 1.2.17 / q57 面板 v2：R 一级卡 + done 默认折叠一行摘要 + 展开已完成，
+        # 子任务单行（状态点/✓ + q + 标题省略 + worker id8 + 预算胶囊 + ↗），
+        # 未归需求/未挂任务折叠区；预算只显示一次，仅超限红字 + 超限小标。
+        foreach ($needle in @(
+            'const panelRequirementChip = requirement => {',
+            'const panelBudgetOver = budget => budget !== null && budget.tokenLimit > 0 && budget.tokensUsed > budget.tokenLimit;',
+            'data-requirement-toggle',
+            'aria-expanded',
+            '展开已完成',
+            'PANEL_SLUG}-doneSummary',
+            'PANEL_SLUG}-doneOk',
+            'PANEL_SLUG}-rCard${done ? '' is-done'' : ''''}${expanded ? '''' : '' is-collapsed''}',
+            'PANEL_SLUG}-chip ${chip.cls}',
+            '超出预算上限',
+            '超限',
+            'PANEL_SLUG}-taskLine',
+            'PANEL_SLUG}-taskCont',
+            'PANEL_SLUG}-budget${over ? '' is-over'' : ''''}',
+            '↗',
+            'h(panelDialogBody, {',
+            'data-unassigned-section',
+            'data-unattached-section',
+            'PANEL_SLUG}-fold',
+            '未归需求',
+            '正在运行（未挂任务）'
+        )) {
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺面板 v2 needle $needle") }
         }
     }
 
@@ -2565,7 +2658,12 @@ process.exit(failures === 0 ? 0 : 1)
             'evictedSlugs',
             'evictedReported',
             'evictedOpen',
-            'reported/closed entries are evicted first'
+            'reported/closed entries are evicted first',
+            # q55：parent 与任务台账同读写，重启恢复归属；旧记录无 parent 容忍。
+            "typeof raw.parent === 'string' && raw.parent.trim() !== '' ? { parent: raw.parent.trim() } : {}",
+            'const priorParent = current.items.find((item) => item.task === slug)?.parent',
+            "const explicitParent = typeof parent === 'string' ? parent.trim() : ''",
+            "...effectiveParent === '' ? {} : { parent: effectiveParent },"
         )) {
             if (-not $missionsText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-missions.mjs 缺 $needle") }
         }
@@ -2595,8 +2693,11 @@ process.exit(failures === 0 ? 0 : 1)
     # roster 必须接上台账的四个入口，且 CLOSE 判定排在 duplicate-task 之前
     if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
         $rosterMissions = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
-        foreach ($needle in @("from './blackpig-missions.mjs'", 'recordDispatch(', 'unclosedBlock(', 'ledgerEvictedLine(', 'MISSIONS_ITEMS_MAX', 'presetLabel = result.matched[0].short', 'return delegate({')) {
+        foreach ($needle in @("from './blackpig-missions.mjs'", 'recordDispatch(', 'unclosedBlock(', 'ledgerEvictedLine(', 'MISSIONS_ITEMS_MAX', 'presetLabel = result.matched[0].short', 'const dispatched = await delegate({')) {
             if (-not $rosterMissions.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺任务台账接入 $needle") }
+        }
+        foreach ($needle in @('parent: requirementParent', 'requirement: args?.requirement,', "const requirementParent = typeof args?.requirement === 'string' ? args.requirement.trim() : ''")) {
+            if (-not $rosterMissions.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 q55 需求归属 needle $needle") }
         }
         # 2026-12-26 新契约：CLOSE 控制路径已删（结项走 blackpig_progress_update）；
         # 派活内部读名册、固定选首个最小模式后只调用一次 delegate（一次派活只起一个 worker）。
@@ -2604,7 +2705,7 @@ process.exit(failures === 0 ? 0 : 1)
             [void]$worklogProblems.Add('blackpig-roster.mjs 仍调用已删除的 CLOSE 控制路径（CLOSE 只在 blackpig_progress_update 结项）')
         }
         $chooseAt = $rosterMissions.IndexOf('presetLabel = result.matched[0].short')
-        $delegateAt = $rosterMissions.IndexOf('return delegate({')
+        $delegateAt = $rosterMissions.IndexOf('const dispatched = await delegate({')
         if ($chooseAt -lt 0 -or $delegateAt -lt 0 -or $chooseAt -gt $delegateAt) {
             [void]$worklogProblems.Add('blackpig-roster.mjs 的内部匹配选模（chosen）没有排在 delegate 之前')
         }

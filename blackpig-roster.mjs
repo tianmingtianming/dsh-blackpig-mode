@@ -3765,7 +3765,7 @@ export function apply(ctx, config) {
     return { ok: true, message: listed.lines.join('\n') + note }
   }
 
-  /** 工具优先匹配失败回执文案（纯 ASCII 英文，机器可读码一字不改）。 */
+  /** 工具优先匹配回执文案（失败 / 最接近模式回退 / 完整覆盖；机器可读码一字不改）。 */
   function formatMatchReceipt(result, sessionId) {
     if (result.ok !== true) {
       const misses = (result.rejected || [])
@@ -3787,10 +3787,25 @@ export function apply(ctx, config) {
         unknownTools.length || unknownSkills.length
           ? 'Unknown names/indices are never guessed: pick a listed entry.'
           : '',
-        misses.length ? 'Closest missing tools: ' + misses.join('; ') : '',
+        misses.length ? 'Missing tools per mode (not covered): ' + misses.join('; ') : '',
         result.nextAction || '',
         'No mode was recommended; do NOT pick a mode from memory.',
       ].filter(Boolean).join('\n')
+    }
+    if (result.closest === true) {
+      const missingTools = Array.isArray(result.missingTools) ? result.missingTools : []
+      const missingSkills = Array.isArray(result.missingSkills) ? result.missingSkills : []
+      const extraTools = Array.isArray(result.extraTools) ? result.extraTools : []
+      const selected = Array.isArray(result.matched) && result.matched[0] ? result.matched[0].short : 'unknown'
+      const lines = [
+        `Closest mode selected — missing requested tools: ${missingTools.length > 0 ? missingTools.join(', ') : '(none)'}`,
+      ]
+      if (missingSkills.length > 0) lines.push(`Missing requested skills: ${missingSkills.join(', ')}`)
+      if (extraTools.length > 0) {
+        lines.push(`extra: ${extraTools.slice(0, 8).join(', ')}${extraTools.length > 8 ? ` (+${extraTools.length - 8} more)` : ''}`)
+      }
+      lines.push(`Selected mode: ${selected} (covers ${result.coveredTools}/${result.requestedToolCount} requested tools).`)
+      return lines.join('\n')
     }
     return 'Mode matched.'
   }
@@ -4109,6 +4124,9 @@ export function apply(ctx, config) {
         },
       )
     }
+
+    // q55：需求归属（r<n>）由 blackpig_start_task 传入，写进 missions 条目供重启恢复。
+    const requirementParent = typeof args?.requirement === 'string' ? args.requirement.trim() : ''
 
     const parent = exec?.agent
     if (parent === undefined || parent === null) {
@@ -4795,6 +4813,7 @@ export function apply(ctx, config) {
                 callerSessionId, task: taskSlug, childId: resolved.id, brief: prompt, now: reuseDispatchedAt,
                 deadlineAt: reuseDeadlineAt,
                 roundId: roundIdOfChild(resolved.id), warn,
+                parent: requirementParent,
                 note: reuseCtxLine === '' ? undefined : 'cold resume',
               })
               reuseEvictedLine = ledgerEvictedLine(reuseRecorded)
@@ -5175,6 +5194,7 @@ export function apply(ctx, config) {
             callerSessionId, task: taskSlug, childId: childSessionId, brief: prompt, now: dispatchNow,
             deadlineAt: dispatchDeadlineAt,
             roundId: roundIdOfChild(childSessionId), warn,
+            parent: requirementParent,
             // 2026-12-11：把「为什么必须新开」写进**现有**派活台账（missions）的 note 字段，不新建第二份。
             ...(freshReasonEcho === '' ? {} : { note: 'freshReason: ' + freshReasonEcho }),
           })
@@ -5261,6 +5281,7 @@ export function apply(ctx, config) {
       )))
     }
     let presetLabel = ''
+    let closestNote = ''
     if (reuseWorker !== '') {
       // 复用：旧 worker 的工具面已冻结 —— 不要求、也不看 tools/skills。
       const reusable = await reusableChildrenOf(sender, exec?.signal)
@@ -5308,8 +5329,9 @@ export function apply(ctx, config) {
         }
       }
       presetLabel = result.matched[0].short
+      if (result.closest === true) closestNote = formatMatchReceipt(result, '')
     }
-    return delegate({
+    const dispatched = await delegate({
       preset: presetLabel,
       prompt: args?.brief,
       description: args?.description,
@@ -5320,6 +5342,7 @@ export function apply(ctx, config) {
       reasoning_effort: args?.reasoning_effort,
       model_index: args?.model_index,
       reuse_worker: args?.reuse_worker,
+      requirement: args?.requirement,
       ...(reuseWorker === ''
         ? {
             fresh: true,
@@ -5327,6 +5350,10 @@ export function apply(ctx, config) {
           }
         : { reuseId: reuseWorker, reuseNewTask: true }),
     }, exec)
+    if (closestNote !== '' && dispatched !== null && typeof dispatched === 'object' && typeof dispatched.message === 'string') {
+      return { ...dispatched, message: dispatched.message + '\n' + closestNote }
+    }
+    return dispatched
   }
   installStartTaskDispatcher(startTaskSafe)
 

@@ -813,7 +813,15 @@ export function recoverTaskListFromLedger(sessionId, options = {}) {
     const deadlineAt = typeof row.deadlineAt === 'number' && Number.isFinite(row.deadlineAt) && row.deadlineAt > 0 ? row.deadlineAt : undefined
     if (deadlineAt !== undefined && now > deadlineAt) continue
     if (deadlineAt === undefined) timeoutDisabledCount += 1
-    rows.push({ slug, childId, dispatchedAt, deadlineAt, brief: typeof row.brief === 'string' ? row.brief.trim() : '' })
+    rows.push({
+      slug,
+      childId,
+      dispatchedAt,
+      deadlineAt,
+      brief: typeof row.brief === 'string' ? row.brief.trim() : '',
+      // q55：恢复需求归属；旧台账无 parent 时为空，保持无 parent（容忍）。
+      parent: typeof row.parent === 'string' ? row.parent.trim() : '',
+    })
   }
   if (rows.length === 0) return undefined
   const kept = rows.length > TASK_LIST_MAX_ITEMS ? rows.slice(rows.length - TASK_LIST_MAX_ITEMS) : rows
@@ -827,6 +835,7 @@ export function recoverTaskListFromLedger(sessionId, options = {}) {
       text: row.brief === '' ? row.slug : row.brief,
       status: 'checking',
       task: row.slug,
+      ...row.parent === '' ? {} : { parent: row.parent },
       updatedAt: row.dispatchedAt,
       workers: [{
         childSessionId: row.childId,
@@ -2088,9 +2097,9 @@ export function legacyRequestForTurn(events, turn) {
 }
 
 /**
- * 下一个自动任务编号 `q<n>`：取内存里全部会话清单 + 本会话 missions 台账已有 `q<n>` 的最大值 +1。
+ * 下一个自动任务编号 `q<n>`：只取**本会话**内存清单 + 本会话 missions 台账已有 `q<n>` 的最大值 +1。
  *
- * 重启后内存桶为空，台账里的 task 就是上次用过的编号，续号避免重号。
+ * 跨会话互不影响，本会话从 `q1` 起；重启后内存桶为空，本会话台账里的 task 续号避免重号。
  *
  * @param sessionId - 调用方会话 id。
  * @returns 形如 `q31` 的新任务 id。
@@ -2103,13 +2112,12 @@ export function nextQuestionId(sessionId) {
     const n = Number(m[1])
     if (Number.isFinite(n) && n > max) max = n
   }
-  for (const bucket of taskListState().sessions.values()) {
+  if (typeof sessionId === 'string' && sessionId !== '') {
+    const bucket = taskListOf(sessionId)
     for (const item of Array.isArray(bucket?.items) ? bucket.items : []) {
       consider(item?.id)
       consider(item?.task)
     }
-  }
-  if (typeof sessionId === 'string' && sessionId !== '') {
     try {
       const ledger = readMissions(sessionId)
       for (const row of Array.isArray(ledger?.items) ? ledger.items : []) {
@@ -2160,7 +2168,11 @@ export function requirementsOf(sessionId, warn) {
   return Array.isArray(rows) ? rows : []
 }
 
-/** 下一个需求编号 `r<n>`：内存全部会话 + 台账已有 id 最大值 +1（跨重启续号）。 */
+/**
+ * 下一个需求编号 `r<n>`：只取**本会话**内存需求表 + 本会话需求台账已有 id 的最大值 +1。
+ *
+ * 跨会话互不影响，本会话从 `r1` 起；重启后内存清空也从本会话台账续号，不回退不撞号。
+ */
 export function nextRequirementId(sessionId) {
   let max = 0
   const consider = (raw) => {
@@ -2169,12 +2181,11 @@ export function nextRequirementId(sessionId) {
     const n = Number(m[1])
     if (Number.isFinite(n) && n > max) max = n
   }
-  for (const rows of requirementState().bySession.values()) {
-    for (const row of Array.isArray(rows) ? rows : []) consider(row?.id)
-  }
   if (typeof sessionId === 'string' && sessionId !== '') {
+    for (const row of requirementsOf(sessionId)) consider(row?.id)
     try {
-      for (const row of readRequirements(sessionId).requirements) consider(row?.id)
+      const ledger = readRequirements(sessionId)
+      for (const row of Array.isArray(ledger?.requirements) ? ledger.requirements : []) consider(row?.id)
     } catch { /* 台账读不到按内存最大值续号 */ }
   }
   return `r${max + 1}`
@@ -2317,9 +2328,9 @@ export function gateTextFor(sessionId, options = {}) {
     return `[GATE] New user request: ${open.map(summarize).join(', ')} — reuse it if the same; else call blackpig_requirement({ text }) first.`
   }
   if (open.length === 0) {
-  return '[GATE] No open requirement: on internal turns output NO user-facing text — zero words, no progress notes; create one with blackpig_requirement({ text }).'
+  return '[GATE] No open requirement: on internal turns output NO text — no placeholders, no notes; only call tools or end silently; create one with blackpig_requirement({ text }).'
   }
-  return `[GATE] Active requirements: ${open.map(summarize).join(', ')}. Internal turn: output NO user-facing text — zero words, no progress notes; only call tools or end silently.`
+  return `[GATE] Active requirements: ${open.map(summarize).join(', ')}. Internal turn: output NO text — no placeholders, no notes; only call tools or end silently.`
 }
 
 /**
@@ -2705,7 +2716,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           question: {
             type: 'string',
-            description: 'Task-list entry id answered (e.g. `q3`); defaults to the only item id when this call creates one.',
+            description: 'Task-list entry id this worker answers (e.g. `q3`). REQUIRED when the root coordinator dispatches: omitting it is refused with `question-required`, and an unknown id is refused with `question-unknown`. Non-root workers may omit it: the dispatch inherits the parent question when one exists, and otherwise proceeds without linking a task-list entry.',
           },
           description: {
             type: 'string',
@@ -2874,6 +2885,8 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             reasoning_effort: args?.reasoning_effort,
             model_index: args?.model_index,
             reuse_worker: args?.reuse_worker,
+            // q55：需求归属随派活台账持久化（重启后恢复 parent，不丢归属）。
+            requirement: requirementRow.id,
           }, exec)
           const dispatchOut = dispatch !== null && typeof dispatch === 'object' ? { ...dispatch } : {}
           if (typeof dispatchOut.childSessionId === 'string' && dispatchOut.childSessionId !== '') {

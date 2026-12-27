@@ -227,6 +227,8 @@ function normalizeItem(raw) {
     ...Number.isFinite(raw.ctxAtStartWindow) && raw.ctxAtStartWindow > 0 ? { ctxAtStartWindow: raw.ctxAtStartWindow } : {},
     ...typeof raw.ctxAtStartFrom === 'string' && raw.ctxAtStartFrom !== '' ? { ctxAtStartFrom: raw.ctxAtStartFrom } : {},
     ...typeof raw.roundId === 'string' && raw.roundId !== '' ? { roundId: raw.roundId } : {},
+    // 2026-12-30（q55 / 1.2.17）：需求归属 parent 随任务台账持久化；旧记录没有此键时保持无 parent。
+    ...typeof raw.parent === 'string' && raw.parent.trim() !== '' ? { parent: raw.parent.trim() } : {},
     // 2026-12-26：读白名单与写白名单同时认截止字段；旧记录没有这两键时一个也不补。
     ...deadlineFieldsOf(raw),
     ...typeof raw.note === 'string' && raw.note !== '' ? { note: raw.note } : {},
@@ -737,6 +739,7 @@ export function briefSnippet(text) {
  * @param {string} input.childId - 新派出的子会话 id。
  * @param {string} input.brief - 本次 brief 原文（只留前 80 字）。
  * @param {string} [input.note] - 可选备注（2026-12-11：`freshReason` 理由留痕，写进同一条记录，不另建台账）。
+ * @param {string} [input.parent] - 所属需求 id（r<n>）；缺省沿用同 slug 旧记录的 parent。
  * @param {number} [input.now] - 派发时刻。
  * @param {number} [input.deadlineAt] - 可选的已存绝对截止时刻（有限正数毫秒）；非法值不写。
  * @param {boolean} [input.timeoutDisabled] - 可选的超时禁用标记；未显式给出时取 task-list 的时限提示。
@@ -745,7 +748,7 @@ export function briefSnippet(text) {
  *   `persisted: false` = 台账读不到，这次放弃写盘；`evictedSlugs` = 这次因上限被淘汰的 slug
  *   （已回报 / 已关闭的排前；还 open 的也在里面，绝不静默丢弃）。
  */
-export function recordDispatch({ callerSessionId, task, childId, brief, note, roundId, now, deadlineAt, timeoutDisabled, warn }) {
+export function recordDispatch({ callerSessionId, task, childId, brief, note, roundId, parent, now, deadlineAt, timeoutDisabled, warn }) {
   const slug = typeof task === 'string' ? task.trim() : ''
   const noEvict = { replaced: false, evicted: 0, evictedSlugs: [], evictedReported: 0, evictedOpen: 0 }
   if (callerSessionId === '' || slug === '') return noEvict
@@ -763,6 +766,10 @@ export function recordDispatch({ callerSessionId, task, childId, brief, note, ro
   }
   const kept = current.items.filter((item) => item.task !== slug)
   const replaced = kept.length !== current.items.length
+  // 需求归属：显式传入优先；本次调用没给（如复用/补证路径）则沿用同 slug 旧记录的 parent，不丢归属。
+  const priorParent = current.items.find((item) => item.task === slug)?.parent
+  const explicitParent = typeof parent === 'string' ? parent.trim() : ''
+  const effectiveParent = explicitParent !== '' ? explicitParent : (typeof priorParent === 'string' ? priorParent.trim() : '')
   const dispatchedAt = Number.isFinite(now) ? now : Date.now()
   // 显式参数优先；没给（或给了非法值）就用 task-list 登记 worker 时留下的一次性提示。
   // 提示取用即删，不会把上一轮的截止时刻粘到下一次派活上。
@@ -778,6 +785,7 @@ export function recordDispatch({ callerSessionId, task, childId, brief, note, ro
     brief: briefSnippet(brief),
     dispatchedAt,
     state: STATE_OPEN,
+    ...effectiveParent === '' ? {} : { parent: effectiveParent },
     ...persistedDeadline,
     // Host residency/activation identity (subagent/start.runId), when known.
     // Used only to keep report/ctx metadata inside one real round; callers
