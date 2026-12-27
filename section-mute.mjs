@@ -81,14 +81,18 @@ const TARGETS = [
 ]
 
 /**
- * 整段移除的 section 名（只用于默认的 coordinator 模式；worker 仍要用这些工具）。
+ * 整段移除的 section 名（coordinator 模式）。worker 模式搬的是 WORKER_MUTE_SECTIONS
+ * （只静音 timeline:planning；这些工具 worker 仍可能要用）。
  *
  * 判据（逐条，2026-12-13 实测核对）：
  *   · tool:pwsh      —— 只讲命令退出码；协调者没有命令工具，整段不适用。
  *   · tool:bash      —— 同上（Windows 下本就不出现，列着防御跨平台 profile）。
    *   · tool:jobs      —— 只讲后台 job 的 job_output / job_kill；协调者没有 job 工具。
    *   · tool:web_fetch —— 只讲 web_fetch 的信任边界；协调者没有 web_fetch。
-   *   · tool:pty / tool:pty-panel —— 终端工具没有进入协调者 allow 名单。
+ *   · tool:pty / tool:pty-panel —— 终端工具没有进入协调者 allow 名单。
+ *   · timeline:planning —— Timeline 全局注入的 `## Task planning with Timeline`
+ *     （worker 是同一段的 `## Shared task planning`）；用户不关 Timeline 插件，
+ *     只在黑猪 preset 里把它从提示面剥掉，其它模式不受影响。
    */
 const MUTE_SECTIONS = new Set([
   'tool:pwsh',
@@ -97,7 +101,29 @@ const MUTE_SECTIONS = new Set([
   'tool:web_fetch',
   'tool:pty',
   'tool:pty-panel',
+  'timeline:planning',
 ])
+
+/**
+ * worker 模式下仍要静音的 section：Timeline 的 `## Shared task planning` 也是
+ * 同一 `timeline:planning` 段（`isWorker(agent)` 时换成 worker 文案），timeline_*
+ * 工具已被 guard 摘掉，两条提示都不该进模型上下文。
+ */
+const WORKER_MUTE_SECTIONS = new Set(['timeline:planning'])
+
+/**
+ * Timeline 的动态 runtime-context（`systemPrompt.context`，全局注册、required:true）：
+ * `timeline:state` / `timeline:maintenance`。只过滤 waterfall 不够——请求准入时宿主
+ * 会 `refreshContext()` 用注册的 provider 重新解析 required context，置空/移除会被还原
+ * （`dsh-agent-loop/src/agent.ts:438-445`、`dsh-system-prompt/src/index.ts:695-714`）。
+ * 因此在 preset scope 注册同名空 context 遮蔽全局 provider（scoped 同名覆盖 global，
+ * `dsh-system-prompt/src/index.ts:620-635`），同时在 waterfall 里再过滤一次 decision.contexts。
+ */
+const TIMELINE_CONTEXTS = [
+  ['timeline:state', 120],
+  ['timeline:maintenance', 121],
+]
+const MUTE_CONTEXTS = new Set(TIMELINE_CONTEXTS.map(([contextName]) => contextName))
 
 /**
  * 文本置空的 section 名：保留段本身（name / order / state 原样），只把 `text`
@@ -221,6 +247,8 @@ function registerSkillShadows(ctx, warn) {
  *   mode 默认 `'coordinator'`（原行为不变）；`'worker'` 只静音 CUA 段并删掉
  *   ui:deliverable-file-references 里两条 `present` 提醒，不遮蔽 harness:source /
  *   app:web-surface，也不动 tool:pwsh / tool:jobs / context:file-reference。
+ *   两种模式都静音 `timeline:planning` 并遮蔽 `timeline:state` / `timeline:maintenance`
+ *   两个 required context（Timeline 插件全局注入，黑猪侧剥掉，不关插件、不影响其它模式）。
  */
 export function apply(ctx, config) {
   if (config?.enabled === false) return
@@ -240,7 +268,7 @@ export function apply(ctx, config) {
   }
   const workerMode = mode === 'worker'
   const shadowSections = workerMode ? [] : TARGETS
-  const muteSections = workerMode ? new Set() : MUTE_SECTIONS
+  const muteSections = workerMode ? WORKER_MUTE_SECTIONS : MUTE_SECTIONS
   const redactSections = workerMode ? WORKER_REDACT_SECTIONS : REDACT_SECTIONS
 
   // ── 技能目录：协调者不显示任何 skill（worker 模式不碰）───────────────────
@@ -266,6 +294,23 @@ export function apply(ctx, config) {
     }
   }
 
+  // ── 第一层（context）：同名空 context 遮蔽全局 Timeline 的动态上下文 ──────
+  // 宿主对 required context 会在 refreshContext 里重算 provider；只有 preset scope 的
+  // 同名 provider 才能真正压住全局 provider（空文本在 renderContextSections 被丢弃）。
+  for (const [contextName, order] of TIMELINE_CONTEXTS) {
+    try {
+      ctx.effect(() => ctx.systemPrompt.context({
+        name: contextName,
+        order,
+        required: true,
+        interpolate: false,
+        text: '',
+      }), `section-mute:context:${contextName}`)
+    } catch (error) {
+      warn(`could not mute prompt context "${contextName}": ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
   // ── 第二层：投递层按段名移除/改写（对深 scope、同层后注册者同样有效） ──────
   try {
     ctx.on(
@@ -284,30 +329,56 @@ export function apply(ctx, config) {
         try {
           // 下游返回 undefined/非对象时原样交回，绝不「修补」（与 guard 同一取向）。
           if (decision === null || decision === undefined || typeof decision !== 'object') return decision
-          if (!Array.isArray(decision.sections)) return decision
+          const hasSections = Array.isArray(decision.sections)
+          const hasContexts = Array.isArray(decision.contexts)
+          if (!hasSections && !hasContexts) return decision
 
           let changed = false
-          const sections = []
-          for (const section of decision.sections) {
-            const sectionName = section?.name
-            if (typeof sectionName === 'string' && muteSections.has(sectionName)) {
-              changed = true
-              continue
+          let sections = decision.sections
+          if (hasSections) {
+            const keptSections = []
+            for (const section of decision.sections) {
+              const sectionName = section?.name
+              if (typeof sectionName === 'string' && muteSections.has(sectionName)) {
+                changed = true
+                continue
+              }
+              if (typeof sectionName === 'string' && SILENCE_SECTIONS.has(sectionName)) {
+                changed = true
+                keptSections.push({ ...section, text: '' })
+                continue
+              }
+              const replacement = typeof sectionName === 'string' ? redactSections.get(sectionName) : undefined
+              if (replacement !== undefined) {
+                changed = true
+                keptSections.push({ ...section, text: replacement })
+                continue
+              }
+              keptSections.push(section)
             }
-            if (typeof sectionName === 'string' && SILENCE_SECTIONS.has(sectionName)) {
-              changed = true
-              sections.push({ ...section, text: '' })
-              continue
-            }
-            const replacement = typeof sectionName === 'string' ? redactSections.get(sectionName) : undefined
-            if (replacement !== undefined) {
-              changed = true
-              sections.push({ ...section, text: replacement })
-              continue
-            }
-            sections.push(section)
+            sections = keptSections
           }
-          return changed ? { ...decision, sections } : decision
+
+          let contextsChanged = false
+          let contexts = decision.contexts
+          if (hasContexts) {
+            const keptContexts = []
+            for (const contextEntry of decision.contexts) {
+              const contextName = contextEntry?.name
+              if (typeof contextName === 'string' && MUTE_CONTEXTS.has(contextName)) {
+                contextsChanged = true
+                continue
+              }
+              keptContexts.push(contextEntry)
+            }
+            contexts = keptContexts
+          }
+
+          if (!changed && !contextsChanged) return decision
+          const nextDecision = { ...decision }
+          if (changed) nextDecision.sections = sections
+          if (contextsChanged) nextDecision.contexts = contexts
+          return nextDecision
         } catch (error) {
           // section 形状意外 / 读取抛错时不能打断整条瀑布：记日志并原样交回下游 decision。
           warn('muting a prompt section threw; the downstream decision is returned unchanged: ' +

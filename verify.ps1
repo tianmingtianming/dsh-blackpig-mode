@@ -128,7 +128,7 @@ $expected = [ordered]@{
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    = 55771  # 2026-12-30 实测（q52 / 1.2.17：Speech gate 禁占位/进度注改严；skipSizeCheck）
     'blackpig-subagent-model.mjs' = 56678  # 2026-12-30 实测（1.2.16 slice 6：poolSelection 每会话模型池选择 + set-selection RPC）
-    'client.js'           = 121119  # 2026-12-30 实测（q57 / 1.2.17：面板 v2 R 卡片 / 子任务单行 / 预算胶囊 / 折叠区）
+    'client.js'           = 121672  # 2026-12-30 实测（q68 / 1.2.19：R 卡芯片显示实际在跑子任务数）
     'guard-v10.mjs'       = 217234  # q48 实测（DEFAULT_KEEP 移除 5 个 timeline_*）
     'blackpig-roster.mjs' = 281024  # 2026-12-30 实测（q60 / 1.2.17：最接近模式回退回执 + 缺失工具文案 + start_task 回执附注）
     'tool-first-match.mjs' =   12223  # 2026-12-30 实测（q60 / 1.2.17：无完整覆盖时选最接近模式；0 覆盖仍 no-mode-covers）
@@ -136,9 +136,9 @@ $expected = [ordered]@{
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
     'blackpig-effort-ceiling.mjs' = 11708  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
-    'blackpig-ctx-reminder.mjs' =  30884  # 2026-12-30 实测（1.2.16 slice 5：blackpig:speech-gate context；skipSizeCheck）
+    'blackpig-ctx-reminder.mjs' =  32901  # 2026-12-30 实测（1.2.19 / q68：speech-gate + llm/stream 内部回合丢文本；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4508  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 182047  # 2026-12-30 实测（q60 / 1.2.17：question schema 描述对齐 root 必填 / 非 root 可继承）
+    'blackpig-task-list.mjs' = 184969  # 2026-12-30 实测（q68 / 1.2.19：用户回合 GATE 收紧 + 工具调用后禁言 + 进度 2/4）
     'blackpig-budget.mjs' = 43080  # 2026-12-30 实测（1.2.16 slice 7 + q45：有效 token 折算 + 去 cached 显示）
     'blackpig-coverage-gate.mjs' = 14553  # 2026-12-27 实测（1.2.11：GATE_MESSAGE 精简）
     'blackpig-msg-ack.mjs' =  33000  # 2026-12-27 实测（1.2.16 slice 4：不再注入 MSG-ACK-WAKE，仅内部记录）
@@ -148,7 +148,7 @@ $expected = [ordered]@{
     'blackpig-watchdog.mjs'   = 148473  # 2026-12-27 实测（1.2.10：ctx-high context required）
     'subtalk.mjs'         = 87791  # 2026-12-30 实测（slice 2 + q43：message 描述去重复句）
     'file-info.mjs'       = 40352  # 2026-12-27 实测（1.2.10：工具文案压缩）
-    'section-mute.mjs'    =  18498  # 2026-12-27 实测（1.2.10：静音 tool:pty / tool:pty-panel）
+    'section-mute.mjs'    =  21999  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 78784  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
     'package.json'        = 1898  # 2026-12-30 实测（q49：description 写全 1.2.16 能力；files[] 29 项；无 BOM）
     'README.md'           = 39154  # 2026-12-30 实测（q52：亮点「不乱说话」同步新口径；skipSizeCheck）
@@ -847,8 +847,23 @@ try {
         if (-not $muteText.Contains("provider: 'blackpig-shadow'")) { [void]$personaProblems.Add('section-mute.mjs 缺 blackpig-shadow') }
         if (-not $muteText.Contains('modelInvocable: false')) { [void]$personaProblems.Add('section-mute.mjs 缺 modelInvocable: false') }
         if (-not $muteText.Contains('userInvocable: false')) { [void]$personaProblems.Add('section-mute.mjs 缺 userInvocable: false') }
-        foreach ($sectionName in @('tool:pty', 'tool:pty-panel')) {
-            if (-not $muteText.Contains("'$sectionName'")) { [void]$personaProblems.Add("section-mute.mjs 缺终端段静音 $sectionName") }
+        foreach ($sectionName in @('tool:pty', 'tool:pty-panel', 'timeline:planning')) {
+            if (-not $muteText.Contains("'$sectionName'")) { [void]$personaProblems.Add("section-mute.mjs 缺段静音 $sectionName") }
+        }
+        # 2026-12-30 1.2.19（q71）：黑猪侧剥掉 Timeline 全局提示（不关插件、不影响其它模式）：
+        # section 静音（协调者/worker 两段）+ 两个 required context 同名空遮蔽 + waterfall 过滤 contexts。
+        foreach ($needle in @(
+            "const WORKER_MUTE_SECTIONS = new Set(['timeline:planning'])",
+            'const muteSections = workerMode ? WORKER_MUTE_SECTIONS : MUTE_SECTIONS',
+            "['timeline:state', 120]",
+            "['timeline:maintenance', 121]",
+            'const MUTE_CONTEXTS = new Set(',
+            'decision.contexts',
+            'systemPrompt.context({',
+            'if (contextsChanged) nextDecision.contexts = contexts',
+            'ctx.effect(() => ctx.systemPrompt.context({'
+        )) {
+            if (-not $muteText.Contains($needle)) { [void]$personaProblems.Add("section-mute.mjs 缺 Timeline 黑猪侧屏蔽 $needle") }
         }
     }
     # 2026-12-27 1.2.10: with includeRuntimeContext:false every blackpig-owned
@@ -2329,6 +2344,12 @@ process.exit(failures === 0 ? 0 : 1)
             'export function markUserRequest(sessionId)',
             'export function clearUserRequest(sessionId)',
             'export function isUserTurn(sessionId)',
+            'export function markTurnToolUsed(sessionId)',
+            'export function userTurnToolUsed(sessionId)',
+            'export function markHumanSession(sessionId)',
+            'export function hasHumanSession(sessionId)',
+            'export function shouldSuppressInternalText(sessionId)',
+            'Answer the user only — no waiting/progress/confirmation text.',
             'Requirement ${id} created.',
             '[GATE] New user request: call blackpig_requirement({ text }) first; start_task is refused without an open requirement.',
             'reuse it if the same; else call blackpig_requirement({ text }) first.',
@@ -2522,7 +2543,7 @@ process.exit(failures === 0 ? 0 : 1)
         $ctxReminderPath = Join-Path $pkgDir 'blackpig-ctx-reminder.mjs'
         if (Test-Path -LiteralPath $ctxReminderPath -PathType Leaf) {
             $ctxReminderText = Get-Content -LiteralPath $ctxReminderPath -Raw -Encoding UTF8
-            foreach ($needle in @("import { gateTextFor } from './blackpig-task-list.mjs'", "name: 'blackpig:speech-gate'", 'return id === undefined ? '''' : gateTextFor(id)')) {
+            foreach ($needle in @("import { gateTextFor, shouldSuppressInternalText } from './blackpig-task-list.mjs'", "name: 'blackpig:speech-gate'", 'return id === undefined ? '''' : gateTextFor(id)', "ctx.on('llm/stream', (options, next) => {", 'export function suppressInternalTextFor(options)', 'export function dropAssistantTextChunks(source)', "chunk?.type === 'text-delta'", "chunk?.blockType === 'text'")) {
                 if (-not $ctxReminderText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-ctx-reminder.mjs 缺 speech gate needle $needle") }
             }
         }
@@ -2595,7 +2616,9 @@ process.exit(failures === 0 ? 0 : 1)
         # 子任务单行（状态点/✓ + q + 标题省略 + worker id8 + 预算胶囊 + ↗），
         # 未归需求/未挂任务折叠区；预算只显示一次，仅超限红字 + 超限小标。
         foreach ($needle in @(
-            'const panelRequirementChip = requirement => {',
+            'const panelRequirementChip = (requirement, runningChildren = 0) => {',
+            'const runText = running > 0 ? ` · ${running} 在跑` : '''';',
+            'const runningChildren = rows.filter(({ it }) => (Array.isArray(it?.workers) ? it.workers : []).some(worker => panelWorkerRawState(worker) === ''running'')).length;',
             'const panelBudgetOver = budget => budget !== null && budget.tokenLimit > 0 && budget.tokensUsed > budget.tokenLimit;',
             'data-requirement-toggle',
             'aria-expanded',

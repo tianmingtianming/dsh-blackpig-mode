@@ -16,7 +16,7 @@
  * @module blackpig-mode/blackpig-ctx-reminder
  */
 
-import { gateTextFor } from './blackpig-task-list.mjs'
+import { gateTextFor, shouldSuppressInternalText } from './blackpig-task-list.mjs'
 
 /** Cordis 插件名（loader 诊断用）。 */
 export const name = 'blackpig-ctx-reminder'
@@ -604,6 +604,46 @@ export function apply(ctx, config) {
       } catch { /* ignore */ }
     })
   } catch { /* ignore */ }
+
+  // ③ 内部回合 assistant 文本兜底丢弃：llm/stream 瀑布（宿主真实钩子）读 sessionId 判回合；
+  //    仅对出现过人类消息的黑猪工具面会话生效，用户回合原文保留。
+  try {
+    ctx.on('llm/stream', (options, next) => {
+      const inner = next()
+      try {
+        if (!suppressInternalTextFor(options)) return inner
+      } catch { return inner }
+      return dropAssistantTextChunks(inner)
+    })
+  } catch (error) {
+    warn('could not subscribe to llm/stream: ' + (error instanceof Error ? error.message : String(error)))
+  }
+}
+
+/** 当前请求是否属于「内部回合文本必须丢弃」：黑猪工具面的普通 loop 请求 + 会话出现过人类消息 + 当前非用户回合。 */
+export function suppressInternalTextFor(options) {
+  try {
+    if (options === null || typeof options !== 'object') return false
+    const sessionId = options.sessionId
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    if (typeof options.purpose === 'string' && options.purpose !== '') return false
+    const tools = Array.isArray(options.tools) ? options.tools : []
+    if (!tools.some((tool) => typeof tool?.name === 'string' && tool.name.startsWith('blackpig_'))) return false
+    return shouldSuppressInternalText(sessionId)
+  } catch { return false }
+}
+
+/** 丢弃 assistant 文本（text block-start / text-delta / text block-end）；工具调用、reasoning、usage、finish 原样保留。 */
+export function dropAssistantTextChunks(source) {
+  return (async function* () {
+    const iterable = source !== null && typeof source === 'object' && typeof source[Symbol.asyncIterator] === 'function' ? source : await source
+    for await (const chunk of iterable) {
+      if (chunk?.type === 'text-delta') continue
+      if (chunk?.type === 'block-start' && chunk?.blockType === 'text') continue
+      if (chunk?.type === 'block-end' && chunk?.block?.type === 'text') continue
+      yield chunk
+    }
+  })()
 }
 
 /** 把有效压缩线 / 提醒线打到日志（V4 抓数字用）。 */

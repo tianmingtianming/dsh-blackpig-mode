@@ -42,7 +42,7 @@
 - **面板把状态说人话**：根会话右上标题栏有「会话」入口，点开显示已派活任务、worker 真实状态、token 用量 / 额度与 usage 缺失标记（不再显示依据 / 理由或明细 metrics）；原始请求只在任务台账内部用于关联，面板不显示该字段或请求正文。进行中、待派活、待用户、已暂缓、已回报·待验收、失败、超时、已完成、已放弃各有独立标签；空报告、回报异常、超时不会伪装成成功；超时只是「未回报」标记，worker 可能仍在运行，不会显示成已停止。每个 worker 行有「打开会话」按钮（走宿主界面导航打开该子会话，不发送消息、不中断、不调档）。摘要统一给未结、进行中任务、运行中 worker、超时标记 worker、已完成、已放弃六项计数。任务按显示分组排列：未决任务恒在已关闭（已完成/已放弃）之前，组内新建的在前；这只是一份显示副本，不改源顺序、ID、计数或存储。 〔2026-12-27 改·事实〕
 - **窄屏与拥挤时让位**：标题栏空间不足时，黑猪只缩小自己的入口（先变状态圆点，再在会挡住原生按钮时把自己的入口移到底部「子代理」菜单里的「会话面板」动作）；空间恢复自动回到标题栏，不隐藏或挪动其他按钮。展开面板后尺寸变化会重算位置，不重复挂载。
 
-### 现行口径（1.2.16，2026-12-30）
+### 现行口径（1.2.19，2026-12-30）
 
 - 工具面：`blackpig_start_task` 是新建任务与首次派活的唯一入口（`blackpig_new_task_list` 的正式改名），`blackpig_subagent_preset` 已删除；新增 `blackpig_requirement`（需求 R 台账）；`blackpig_query` / `blackpig_send_to_subagent` / `blackpig_progress_update` / `blackpig_stop_subagent` 保留。协调者不再放行 `timeline_*`（1.2.16 已移除）；`todo_write` 指令已移除。
 - 需求 R 与归属：用户消息先 `blackpig_requirement({ text })` 建 `r<n>`（内存 + 台账已有最大值 +1 续号，跨重启），`blackpig_start_task` 的 `requirement` 必填（未传拒 `requirement-required`、未知 `requirement-unknown`、已结 `requirement-closed`，均零副作用）；子任务 `q<n>` 自动编号并挂到该 R 的 `children`；`blackpig_requirement({ id, status, note? })` 改状态 `open | working | done | blocked`。
@@ -50,12 +50,13 @@
 - 预算：`budget:{ token_limit }` 显式必填、无默认；四类 token 内部分别累加，额度判断用有效值 `effective = input + cacheWrite + output + round(cacheRead × 0.02)`（缓存命中按 2% 折算）；cached 不显示，提醒为短文案；worker 每 20% 刷新一次快照；达到 80% 唤醒空闲协调者一次（每个 worker 生命周期仅一次），超过 100% 更新超限快照并向在线 worker 自动发 `[BUDGET CHECK]`（单 worker 3 次 / 全局 10 次上限，提醒后清零；发送 `setTimeout(0)` 延迟 + `pendingCheck` 去重 + 发送前重查超限 / 在线，仅成功才置 `reminderSent`，`reminderAttempts` + `BUDGET_CHECK_MAX_ATTEMPTS=3`）；worker 已结束 / 离线时静默、不唤醒不告警（settle / disposed 也补发一次，每周期一次）；发出后 180000 ms 无回复发 `[BUDGET-ALERT]`（`noteBudgetCheckReply` 识别 worker 会话里 `CAN-FINISH` / `NEED` / `DONE` 回复并清 pending）；不自动停止、不截断、不中断；`deadlineMs` 显式无默认、超时只提醒。
 - 模型：面板模型池按会话勾选（`poolSelection[sessionId]`，未选回落全局池全部），每次派活必须用 `model_index`（1 起始）从本会话所见池选一个模型；备注全局共享仅给大脑参考；每模型推理上限继续生效，越顶拒 `effort-ceiling-exceeded`、无法判定拒 `effort-ceiling-unverifiable`。
 - 结项：无 `basis` / `reason` 字段，任务由 `blackpig_progress_update` 结项；复用筛选条件保留。
-- 发言闸门（Speech gate）与面板：人格 Speech gate 句 + `systemPrompt.context` 的 `[GATE]`（内部回合列未完成 R + 一行发言规则，引用人格不重复全句；用户回合 `[GATE] New user request`，无未完成 R 的内部回合 `[GATE] No open requirement`；用户回合标记来自 `session/event` 的 `user/message`，`turn/end` 清除，pre-step 同步注入）；面板 `panelState` 按 R 分组（`requirements`：`{ id, text, status, progress }`，进度按 task 的 `parent` 现算、dropped 不计入分母），R 卡片下展开 q 卡片，无 R 的历史任务归「未归需求」，保留「正在运行（未挂任务）」块，每 3s 轮询。
+- 发言闸门（Speech gate）与面板：人格 Speech gate 句 + `systemPrompt.context` 的 `[GATE]`（内部回合列未完成 R + 一行发言规则，引用人格不重复全句；用户回合 `[GATE] New user request` 并附 “Answer the user only — no waiting/progress/confirmation text.”，无未完成 R 的内部回合 `[GATE] No open requirement`；用户回合标记来自 `session/event` 的 `user/message`，`turn/end` 清除，pre-step 同步注入）；**同一用户回合一旦发生工具调用（任意工具，`session/event` 的 `tool/call` 记录），后续 step 切回内部禁言 `[GATE]`**；**内部回合（该回合无人类 user 消息）的 assistant 文本在 `llm/stream` 漏斗里丢弃、不显示**（仅对出现过人类消息的黑猪工具面会话生效，用户回合原文保留）。面板 `panelState` 按 R 分组（`requirements`：`{ id, text, status, progress }`，进度按 task 的 `parent` 现算、**分母含 dropped、分子 = 终态 answered + dropped**，例如 2/4），R 卡片下展开 q 卡片；R 芯片显示实际在跑子任务数（`2/4 · 1 在跑`，无在跑不显示，不用 R 的 status 冒充运行数），无 R 的历史任务归「未归需求」，保留「正在运行（未挂任务）」块，每 3s 轮询。
+- **Timeline 提示在黑猪侧屏蔽（1.2.19）**：不关闭 Timeline 插件、不改其它模式。黑猪 preset 的 `section-mute` 在模型提示面静音全局 `timeline:planning`（协调者 `## Task planning with Timeline` / worker `## Shared task planning` 同一段），并在 preset scope 用同名空 context 遮蔽 `timeline:state` / `timeline:maintenance` 两个 required runtime-context；`system-prompt/assemble` 漏斗同时过滤 `decision.sections` 与 `decision.contexts`。chat 等未挂 `section-mute` 的模式不受影响。
 - 下文 `已发布的能力` 中 1.2.13 及更早段落与各历史版本小节是发布时点的记录，旧参数名只在历史语境出现；本节与 1.2.16 小节是现行契约。 〔2026-12-30 改·事实〕
 
 ### 已发布的能力与 1.2.16 当前版本
 
-当前版本为 **1.2.16**：在 1.2.15 之上加入需求 R 与子任务归属 / 自动编号、`reuse_worker` 与派活硬闸、删除 `match` 门禁、面板按 R 分组、会话级模型池勾选、预算 `effective` 缓存折算 2% 与自动 `[BUDGET CHECK]` / 静音短文案、Speech gate 与 pre-step `[GATE]`；1.2.11–1.2.15 的预算提醒改造与文案精简见 `CHANGELOG.md`。1.2.10 及更早各节保留为历史发布记录。 〔2026-12-30 改·事实〕
+当前版本为 **1.2.19**：在 1.2.18 之上收紧用户回合 `[GATE]`（附禁言句；同回合工具调用后切内部禁言）、用 `llm/stream` 丢弃内部回合 assistant 文本、面板进度改为终态/全部子任务（2/4）并让 R 芯片显示实际在跑子任务数，同时在黑猪侧屏蔽 Timeline 的 `timeline:planning` / `timeline:state` / `timeline:maintenance` 提示（不关 Timeline 插件）。1.2.16 的需求 R、任务归属、`reuse_worker`、面板 v2、模型池与会话级勾选、`effective` 预算折算、Speech gate 与 `[GATE]` 保留；1.2.17 / 1.2.18 及更早见 `CHANGELOG.md`。 〔2026-12-30 改·事实〕
 
 ### 亮点（为什么用黑猪）
 
@@ -161,13 +162,21 @@ dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-bla
 - 派活被拒 `effort-ceiling-exceeded` / `effort-ceiling-unverifiable`：说明用户在子代理面板给模型设了推理上限；把 `reasoning_effort` 改成上限以内的 id、省略它保持现档，或用上限内的模型，不要去改上限；全局备注只是给大脑的参考，不参与校验或拦截。 〔2026-12-26 改·事实〕
 - `verify.ps1 -Profile desktop -StrictSizes` 可核对安装文件字节；`dsh-verify` 的 entries 与本机实测不一致时先核对 profile 当前 bundle 组合，不应改官方基线来掩盖。历史变更、验收细节与排障台账见 [CHANGELOG.md](CHANGELOG.md)，完整技术说明保留在源码注释与维护文档中。 〔2026-12-27 改·事实〕
 
-## 需求（R）与发言闸门（1.2.16 slice 5）
+## 需求（R）与发言闸门（1.2.16 slice 5；1.2.19 收紧）
 
 - **流程**：用户发来新消息 → `blackpig_requirement({ text })` 复述为 `r<n>`（回执 `Requirement r<n> created.`）→ `blackpig_start_task({ requirement: "r<n>", … })`（**必填、显式指定**；不再自动挂唯一 R）→ 子任务 `q<n>` 与 worker → 结果齐了再 `blackpig_requirement({ id: "r<n>", status: "done" })` 才向用户说话。
 - **工具**：`blackpig_requirement({ text })` 新建（`r<n>` 从内存 + 台账已有最大值 +1 续号，跨重启）；`blackpig_requirement({ id, status, note? })` 改状态 `open | working | done | blocked`；无效 id 拒 `requirement-unknown-id`、非法 status 拒 `requirement-status-invalid`（零副作用）。需求记录 `{ id, text, status, children }` 存进程内状态 + `<hash>.requirements.json`（与 missions 台账同目录）。
 - **start_task 错误码**：未传 `requirement` → `requirement-required`（回执列出当前 open id，提示用 `blackpig_requirement({ text })` 新建或填现有 `r<n>`）；id 不存在 → `requirement-unknown`；已 `done`/`blocked` → `requirement-closed`；全部零副作用。归属写入 R.children 与任务项 `parent` 字段。
-- **面板**：`panelState` 返回 `requirements`（`{ id, text, status, progress: "2/4" }`，按 task 的 `parent` 现算，dropped 不计入分母）与每 task 的 `parent`；client.js 顶部渲染 R 卡片（文本 + 状态 + 进度），其下展开 q 卡片；无 R 的历史任务归「未归需求」；保留「正在运行（未挂任务）」块。面板每 3s 轮询刷新，建/改 R 与任务增删、状态变化自动反映。
-- **[GATE]**（`systemPrompt.context`，模型可见、非聊天消息）：内部回合列未完成 R + 一行发言规则（引用人格 Speech gate，不重复全句）；用户回合用 `[GATE] New user request` 提示新建 / 沿用 R，无未完成 R 的内部回合用 `[GATE] No open requirement`。用户回合标记来自 `session/event` 的 `user/message`，`turn/end` 清除。
+- **面板**：`panelState` 返回 `requirements`（`{ id, text, status, progress: "2/4" }`，按 task 的 `parent` 现算，**分母含 dropped、分子 = 终态 answered + dropped**）与每 task 的 `parent`；client.js 顶部渲染 R 卡片（文本 + 状态 + 进度 + 实际在跑子任务数，如 `2/4 · 1 在跑`），其下展开 q 卡片；无 R 的历史任务归「未归需求」；保留「正在运行（未挂任务）」块。面板每 3s 轮询刷新，建/改 R 与任务增删、状态变化自动反映。
+- **[GATE]**（`systemPrompt.context`，模型可见、非聊天消息）：内部回合列未完成 R + 一行发言规则（引用人格 Speech gate，不重复全句）；用户回合用 `[GATE] New user request` 提示新建 / 沿用 R 并附 “Answer the user only — no waiting/progress/confirmation text.”，无未完成 R 的内部回合用 `[GATE] No open requirement`。用户回合标记来自 `session/event` 的 `user/message`，`turn/end` 清除；**同一用户回合一旦出现 `tool/call`，后续 step 的 `[GATE]` 切回内部禁言文案**。**内部回合 assistant 文本兜底丢弃**：`llm/stream` 漏斗按 `sessionId` 判当前是否内部回合（该会话出现过人类消息且当前无用户回合标记），丢弃 text block-start / text-delta / text block-end，保留工具调用与 finish。
+
+## Timeline 提示的黑猪侧屏蔽（1.2.19）
+
+- **不关插件**：Timeline（`@deepseek-ai/dsh-timeline`）仍全局安装并工作，其它模式（chat 等）照常使用；黑猪只在自己挂载的 `section-mute` 里剥掉注入的模型提示。
+- **段（section）**：在 `MUTE_SECTIONS` 静音 `timeline:planning`（协调者 `## Task planning with Timeline`；worker 同一段显示 `## Shared task planning`），worker 模式搬 `WORKER_MUTE_SECTIONS`（只这一个段，不动 `tool:pwsh` 等工具说明）。
+- **动态上下文（context）**：`timeline:state` / `timeline:maintenance` 是全局 `systemPrompt.context`（required:true），只改 `system-prompt/assemble` 漏斗不够——请求准入时宿主 `refreshContext()` 会用注册 provider 重新解析并把它们还原；因此在 preset scope 注册同名空 context 遮蔽全局 provider，同时在漏斗里过滤 `decision.contexts`（同名移除，其它 context 原样保留）。
+- **不改宿主、不写 profile**：只改本包 `section-mute.mjs`；未挂 `section-mute` 的 preset 无影响。
+- **验证**：离线 mock assembly 过 `system-prompt/assemble`，`timeline:planning` 段与 `timeline:state` / `timeline:maintenance` 两条 context 消失，其它 section/context（如 `blackpig:context-state`）与 `variables` 保留；coordinator / worker 两模式均验证。
 
 ## 灵感、归属与许可
 

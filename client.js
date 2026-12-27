@@ -532,13 +532,16 @@ window.__ModuleLoader__.load({
         if (status === 'checking') return { label: '已登记', cls: '' };
         return { label: '待派活', cls: '' };
       };
-      const panelRequirementChip = requirement => {
+      const panelRequirementChip = (requirement, runningChildren = 0) => {
         const status = String(requirement?.status ?? '').trim().toLowerCase();
         const progress = String(requirement?.progress ?? '').trim();
         const suffix = progress !== '' ? ` ${progress}` : '';
-        if (status === 'done') return { label: `已完成${suffix}`, cls: 'is-done' };
-        if (status === 'blocked') return { label: `已阻塞${suffix}`, cls: 'is-blocked' };
-        return { label: `进行中${suffix}`, cls: 'is-working' };
+        // 实际在跑数量来自 live agents 判定的 running 子任务，不再用 R 的 status 冒充运行数。
+        const running = Number.isFinite(Number(runningChildren)) && Number(runningChildren) > 0 ? Math.floor(Number(runningChildren)) : 0;
+        const runText = running > 0 ? ` · ${running} 在跑` : '';
+        if (status === 'done') return { label: `已完成${suffix}${runText}`, cls: 'is-done' };
+        if (status === 'blocked') return { label: `已阻塞${suffix}${runText}`, cls: 'is-blocked' };
+        return { label: `${progress !== '' ? progress : '进行中'}${runText}`, cls: 'is-working' };
       };
       // Display-only grouping. Only answered/dropped are closed; every other
       // status (running/checking, open/awaiting dispatch, deferred, needs_user,
@@ -743,7 +746,8 @@ window.__ModuleLoader__.load({
           const rows = reqGroups.get(rid) ?? [];
           const defaultOpen = !done || expandDone;
           const expanded = openOverrides[rid] === undefined ? defaultOpen : openOverrides[rid] === true;
-          const chip = panelRequirementChip(r);
+          const runningChildren = rows.filter(({ it }) => (Array.isArray(it?.workers) ? it.workers : []).some(worker => panelWorkerRawState(worker) === 'running')).length;
+          const chip = panelRequirementChip(r, runningChildren);
           return h('article', {
             key: rid,
             className: `${PANEL_SLUG}-rCard${done ? ' is-done' : ''}${expanded ? '' : ' is-collapsed'}`,
@@ -771,7 +775,7 @@ window.__ModuleLoader__.load({
                 h('span', null, `完成${progress !== '' ? ` ${progress}` : ''}`),
                 h('span', null, '·'),
                 h('span', { className: `${PANEL_SLUG}-doneHint` }, '展开')),
-              h('span', { className: `${PANEL_SLUG}-chip ${chip.cls}`, title: `${status}${progress !== '' ? ` ${progress}` : ''}` }, chip.label),
+              h('span', { className: `${PANEL_SLUG}-chip ${chip.cls}`, title: chip.label }, chip.label),
               h('span', { className: `${PANEL_SLUG}-chev`, 'aria-hidden': true }, '▾')),
             h('div', { className: `${PANEL_SLUG}-rBody` }, rows.length === 0
               ? h('div', { className: `${PANEL_SLUG}-tasks` },

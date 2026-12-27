@@ -1,6 +1,14 @@
 # Changelog — dsh-blackpig-mode
 
-本卡最近全文复核：2026-12-27
+本卡最近全文复核：2026-12-30
+
+## 2026-12-30（1.2.19：发言闸门收紧 / 内部回合文本丢弃 / 面板进度与在跑数 / Timeline 黑猪侧屏蔽）
+
+- **发言阀门（q68）**：用户回合 `[GATE] New user request` 文案末尾新增 “Answer the user only — no waiting/progress/confirmation text.”；同一用户回合内一旦出现 `tool/call`（任意工具，含 `start_task` / `blackpig_*`），后续 step 的 `[GATE]` 切回内部禁言文案（回合状态记 `toolUsed`，`turn/end` 清零）；pre-step 仍兜底标记用户回合。`blackpig-task-list.mjs` 新增 `markTurnToolUsed` / `userTurnToolUsed` / `markHumanSession` / `hasHumanSession` / `shouldSuppressInternalText`。
+- **内部回合文本丢弃（q68）**：用宿主真实钩子 `llm/stream` 瀑布（`dsh-llm/src/index.ts:1194`，`options.sessionId` 来自 `dsh-agent-loop/src/agent.ts:744`），在 `blackpig-ctx-reminder.mjs` 对内部回合的 assistant 文本丢弃 text block-start / text-delta / text block-end，保留 tool-call / reasoning / usage / finish；仅对“出现过人类消息 + 当前非用户回合 + 请求带 `blackpig_*` 工具”的会话生效（worker 会话与用户回合原文不受影响）。重启后人类历史在 pre-step 从会话日志补记为 `markHumanSession`。
+- **面板（q68）**：`requirementProgressOf` 分母含全部 children、分子 = 终态 answered + dropped（示例 2/4，`task-list.mjs:2204`；tool schema 同步）；R 芯片改为 `2/4 · 1 在跑`（在跑数 = 该 R 下 worker 被判 running 的子任务数，无在跑省略；`client.js:535,749`），不再用 R 的 status 冒充运行数；行级 running 仍先查宿主 agents status/fiber.state，缺 live 才回落台账。
+- **Timeline 黑猪侧屏蔽（q71）**：用户不能关 Timeline 插件；只改本包 `section-mute.mjs`：`MUTE_SECTIONS` 加 `timeline:planning`（coordinator），worker 模式用 `WORKER_MUTE_SECTIONS` 同样静音该段（`## Shared task planning`）；`timeline:state` / `timeline:maintenance` 是全局 required context，请求准入时 `refreshContext()` 会重解析，故在 preset scope 注册同名空 context 遮蔽全局 provider，并在 `system-prompt/assemble` 瀑布同时过滤 `decision.sections` 与 `decision.contexts`；其它模式不挂 `section-mute`，不受影响。
+- **verify / 文档**：`verify.ps1` 加 Timeline 遮蔽断言并更新 `section-mute.mjs` / 字节表；README 现行口径更新到 1.2.19 并补 Timeline 屏蔽说明。本版 q68/q71 只改源码与 verify，未 commit、未 bump package.json、未发布、未重启；临时 DSH_HOME 验证后已回收。
 
 ## 2026-12-27（1.2.10：适配 DSH 0.4.0-rc.1 / Timeline 放行 / runtime-context 总开关 / 预算 80% 协调者唤醒与提示精简 / 工具 schema 压缩 / check.ps1 修正）
 

@@ -556,7 +556,7 @@ const OUTPUT_SCHEMA = {
         id: { type: 'string' },
         text: { type: 'string' },
         status: { type: 'string', enum: [...REQUIREMENT_STATUSES] },
-        progress: { type: 'string', description: '`<answered>/<total>` child tasks of this requirement.' },
+        progress: { type: 'string', description: '`<terminal>/<total>` child tasks of this requirement (terminal = answered + dropped).' },
         note: { type: 'string' },
       },
       required: ['id', 'text', 'status', 'progress'],
@@ -2026,6 +2026,7 @@ const NON_HUMAN_REQUEST_PREFIXES = [
   '[IDLE-CHECK]', '[WATCHDOG-STALLED]', '[SETTLE-MISSED]', '[SETTLE-STUCK]',
   '[PENDING]', '[REPORT-WAITING]', '[STALE-OPEN]', '[TASK-LIST-STATE]',
   '[MSG-STATE]', '[CRASH-RECONCILE]', '[CTX-HIGH]', '[CONTEXT-STATE]',
+  '[BUDGET CHECK]', '[BUDGET-ALERT]', '[BUDGET-WAKE]', '[MSG-ACK-WAKE]',
 ]
 
 /**
@@ -2199,13 +2200,13 @@ function saveRequirements(sessionId, rows, warn) {
   try { writeRequirements(sessionId, rows, warn) } catch { /* writeRequirements 自己兜错 */ }
 }
 
-/** 一个需求的进度：子任务按 task-list 里 `parent == r` 的项现算（dropped 不计入总数）。 */
+/** 一个需求的进度：子任务按 task-list 里 `parent == r` 的项现算（分母含 dropped，分子 = 终态 answered + dropped）。 */
 export function requirementProgressOf(row, sessionId) {
   const bucket = taskListOf(sessionId)
   const items = Array.isArray(bucket?.items) ? bucket.items : []
-  const childTasks = items.filter((item) => item !== null && typeof item === 'object' && String(item.parent ?? '') === String(row?.id ?? '') && item.status !== 'dropped')
-  const answered = childTasks.filter((item) => item.status === 'answered').length
-  return { answered, total: childTasks.length, text: `${answered}/${childTasks.length}` }
+  const childTasks = items.filter((item) => item !== null && typeof item === 'object' && String(item.parent ?? '') === String(row?.id ?? ''))
+  const terminal = childTasks.filter((item) => item.status === 'answered' || item.status === 'dropped').length
+  return { answered: terminal, total: childTasks.length, text: `${terminal}/${childTasks.length}` }
 }
 
 /** 需求 → 输出形状（面板/回执共用；进度现算）。 */
@@ -2293,39 +2294,73 @@ function userTurnState() {
   const bag = globalThis
   let current = bag[USER_TURN_KEY]
   if (current === undefined || current === null || typeof current !== 'object' || !(current.bySession instanceof Map)) {
-    current = { bySession: new Map() }
+    current = { bySession: new Map(), toolUsed: new Set(), humanSessions: new Set() }
     bag[USER_TURN_KEY] = current
   }
+  if (!(current.toolUsed instanceof Set)) current.toolUsed = new Set()
+  if (!(current.humanSessions instanceof Set)) current.humanSessions = new Set()
   return current
 }
 /** 记下「本回合由用户新消息触发」。 */
 export function markUserRequest(sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') return
-  userTurnState().bySession.set(sessionId, true)
+  const state = userTurnState()
+  state.bySession.set(sessionId, true)
+  state.toolUsed.delete(sessionId)
+  state.humanSessions.add(sessionId)
+}
+/** 记下「本会话出现过真实人类消息」（重启后从会话日志补记，供内部回合文本丢弃判定）。 */
+export function markHumanSession(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  userTurnState().humanSessions.add(sessionId)
 }
 /** 回合结束清掉标记（下一个内部回合用内部 [GATE]）。 */
 export function clearUserRequest(sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') return
-  userTurnState().bySession.delete(sessionId)
+  const state = userTurnState()
+  state.bySession.delete(sessionId)
+  state.toolUsed.delete(sessionId)
 }
 /** 本回合是不是用户新消息触发的。 */
 export function isUserTurn(sessionId) {
   return typeof sessionId === 'string' && sessionId !== '' && userTurnState().bySession.has(sessionId)
 }
+/** 用户回合里已经发生过工具调用（任意工具，含 start_task / blackpig_*）。 */
+export function markTurnToolUsed(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  const state = userTurnState()
+  if (state.bySession.has(sessionId)) state.toolUsed.add(sessionId)
+}
+/** 本回合是否已调用过工具。 */
+export function userTurnToolUsed(sessionId) {
+  return typeof sessionId === 'string' && sessionId !== '' && userTurnState().toolUsed.has(sessionId)
+}
+/** 本会话是否出现过真实人类消息。 */
+export function hasHumanSession(sessionId) {
+  return typeof sessionId === 'string' && sessionId !== '' && userTurnState().humanSessions.has(sessionId)
+}
+/** 内部回合（该回合无人类 user 消息）assistant 文本必须丢弃；仅对出现过人类消息的会话生效。 */
+export function shouldSuppressInternalText(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  const state = userTurnState()
+  return !state.bySession.has(sessionId) && state.humanSessions.has(sessionId)
+}
 
 /**
  * [GATE] 文本（模型可见、非聊天消息；ctx-reminder 的 systemPrompt.context 调用）。
  * 内部回合列未完成 R + Speech gate 规则；用户回合用「新用户请求」文案并区分同/新需求。
+ * 用户回合一旦已发生工具调用（同回合后续 step），切回内部禁言文案。
  */
 export function gateTextFor(sessionId, options = {}) {
   const open = requirementsOf(sessionId).filter((row) => row.status === 'open' || row.status === 'working')
-  const summarize = (row) => `${row.id} "${row.text}" ${row.status} (${requirementProgressOf(row, sessionId).text} subtasks answered)`
+  const summarize = (row) => `${row.id} "${row.text}" ${row.status} (${requirementProgressOf(row, sessionId).text} subtasks settled)`
   const userTurn = options?.userTurn === true || isUserTurn(sessionId)
-  if (userTurn) {
+  const toolUsed = options?.turnToolsUsed === true || userTurnToolUsed(sessionId)
+  if (userTurn && toolUsed !== true) {
     if (open.length === 0) {
-      return '[GATE] New user request: call blackpig_requirement({ text }) first; start_task is refused without an open requirement.'
+      return '[GATE] New user request: call blackpig_requirement({ text }) first; start_task is refused without an open requirement. Answer the user only — no waiting/progress/confirmation text.'
     }
-    return `[GATE] New user request: ${open.map(summarize).join(', ')} — reuse it if the same; else call blackpig_requirement({ text }) first.`
+    return `[GATE] New user request: ${open.map(summarize).join(', ')} — reuse it if the same; else call blackpig_requirement({ text }) first. Answer the user only — no waiting/progress/confirmation text.`
   }
   if (open.length === 0) {
   return '[GATE] No open requirement: on internal turns output NO text — no placeholders, no notes; only call tools or end silently; create one with blackpig_requirement({ text }).'
@@ -3274,6 +3309,11 @@ function installStaleOpenScan(ctx, warn) {
           try { if (humanMessageTextOf(event) !== '') markUserRequest(sessionId) } catch { /* ignore */ }
           return
         }
+        // 用户回合里一旦发生工具调用，同回合后续 step 的 [GATE] 切回内部禁言文案；turn/end 清。
+        if (event?.type === 'tool/call') {
+          try { markTurnToolUsed(sessionId) } catch { /* ignore */ }
+          return
+        }
         if (event?.type === 'turn/start') {
           const turn = event?.data?.turn
           if (typeof turn !== 'number' || !Number.isFinite(turn)) return
@@ -3320,6 +3360,13 @@ function installStaleOpenScan(ctx, warn) {
           && last !== null && typeof last === 'object' && last.role === 'user'
           && humanMessageTextOf({ type: 'user/message', data: last }) !== ''
         ) markUserRequest(sessionId)
+        // 重启后内存标记为空：从会话日志补记「出现过人类消息」，供内部回合文本丢弃判定。
+        if (typeof sessionId === 'string' && sessionId !== '' && !hasHumanSession(sessionId)) {
+          const events = eventsOfAgent(payload?.agent)
+          for (let i = events.length - 1; i >= 0; i -= 1) {
+            if (humanMessageTextOf(events[i]) !== '') { markHumanSession(sessionId); break }
+          }
+        }
       } catch { /* 判定失败不拦 pre-step */ }
       return typeof next === 'function' ? await next() : undefined
     })
