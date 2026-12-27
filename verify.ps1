@@ -139,7 +139,7 @@ $expected = [ordered]@{
     'blackpig-ctx-reminder.mjs' =  30155  # 2026-12-27 实测（1.2.11：提醒文案精简；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4508  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
     'blackpig-task-list.mjs' = 156791  # 2026-12-27 实测（1.2.12：model_index 描述改指名册 Model pool）
-    'blackpig-budget.mjs' = 39418  # 2026-12-27 实测（1.2.14：短命 worker 补 wake、强制 BUDGET CHECK、BUDGET-ALERT、超时报警）
+    'blackpig-budget.mjs' = 41284  # 2026-12-27 实测（1.2.15：BUDGET CHECK 延迟发送/重试上限、已回回复撤销 ALERT）
     'blackpig-coverage-gate.mjs' = 14553  # 2026-12-27 实测（1.2.11：GATE_MESSAGE 精简）
     'blackpig-msg-ack.mjs' =  34197  # 2026-12-27 实测（1.2.11：唤醒/图例文案精简）
     'blackpig-crash-reconcile.mjs' = 60042  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
@@ -2615,6 +2615,7 @@ process.exit(failures === 0 ? 0 : 1)
             'export const OVER_LIMIT_WARN_COUNT = 3',
             'export const OVER_LIMIT_TOTAL_WARN = 10',
             'export const BUDGET_CHECK_TIMEOUT_MS = 180000',
+            'export const BUDGET_CHECK_MAX_ATTEMPTS = 3',
             'export const BUDGET_INVALID = ''budget-invalid''',
             'export const BUDGET_STATE_KEY = Symbol.for(''dsh-blackpig-mode:budget:v2'')',
             'export function normalizeBudget(raw)',
@@ -2662,7 +2663,16 @@ process.exit(failures === 0 ? 0 : 1)
             'const ensureAutoBudgetCheck = (record, allowAttempt = true) => {',
             'const budgetAlert = (record, why) => {',
             'const budgetCheckTimers = new Map()',
-            'record.reminderAttempted = true',
+            'const pendingCheck = new Map()',
+            'const scheduleCheckAndWake = (record) => {',
+            'const noteBudgetCheckReply = (record, event) => {',
+            'if (attempts >= BUDGET_CHECK_MAX_ATTEMPTS) return false',
+            'record.reminderAttempts = attempts + 1',
+            'record.reminderError = ''worker settled before BUDGET CHECK could be sent''',
+            'noteBudgetCheckReply(record, event)',
+            'scheduleCheckAndWake(record)',
+            'if (selfRecord !== undefined) scheduleCheckAndWake(selfRecord)',
+            '/CAN-FINISH|NEED\s*[+-]?\d|DONE\b/.test(text)',
             'ensureAutoBudgetCheck(record)',
             'ensureAutoBudgetCheck(record, false)',
             'budgetAlert(record, ''settled without BUDGET CHECK reply'')',

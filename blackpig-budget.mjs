@@ -45,6 +45,9 @@ export const OVER_LIMIT_TOTAL_WARN = 10
 /** 发出 BUDGET CHECK 后等待回复的时长；超时仍未收到回复则向协调者报警一次。 */
 export const BUDGET_CHECK_TIMEOUT_MS = 180000
 
+/** 自动 BUDGET CHECK 的重试上限（每次异步重发都重新检查超限与 worker 在线）。 */
+export const BUDGET_CHECK_MAX_ATTEMPTS = 3
+
 /** 非法预算参数的机器可读拒绝码。 */
 export const BUDGET_INVALID = 'budget-invalid'
 
@@ -92,7 +95,7 @@ export function noteBudgetRound(childSessionId, roundId) {
   record.workerMilestone = 0
   record.warned = false
   record.warnText = ''
-  record.reminderAttempted = false
+  record.reminderAttempts = 0
   record.reminderSent = false
   record.reminderError = ''
   record.budgetCheckPending = false
@@ -194,7 +197,7 @@ function makeRecord({ childId, callerSessionId, task, roundId, tokenLimit }) {
     workerMilestone: 0,
     coordWoken: false,
     overLimitCount: 0,
-    reminderAttempted: false,
+    reminderAttempts: 0,
     reminderSent: false,
     reminderError: '',
     budgetCheckPending: false,
@@ -253,7 +256,7 @@ export function addWorkerBudget({ childId, tokenAdd = 0 } = {}) {
   record.warnText = ''
   record.workerMilestone = 0
   record.coordWoken = false
-  record.reminderAttempted = false
+  record.reminderAttempts = 0
   record.reminderSent = false
   record.reminderError = ''
   record.budgetCheckPending = false
@@ -589,6 +592,7 @@ export function apply(ctx, config) {
   const warnInstallFailed = new Set()
   const snapshots = new WeakMap()
   const budgetCheckTimers = new Map()
+  const pendingCheck = new Map()
 
   const warn = (message) => {
     const line = `blackpig-budget: ${message}`
@@ -628,21 +632,25 @@ export function apply(ctx, config) {
   /** worker 在线时强制发一次 BUDGET CHECK（每预算周期至多一次；失败记录原因，不吞）。 */
   const ensureAutoBudgetCheck = (record, allowAttempt = true) => {
     if (record === undefined || record === null || !budgetOverLimit(record)) return false
-    if (record.reminderAttempted === true) return record.reminderSent === true
-    record.reminderAttempted = true
-    record.updatedAt = Date.now()
+    if (record.reminderSent === true) return true
     const childId = typeof record.childId === 'string' ? record.childId : ''
     if (allowAttempt !== true) {
-      record.reminderError = 'worker settled before BUDGET CHECK could be sent'
-      warn(`budget check not sent to worker ${childId.slice(0, 8)}: worker already settled`)
+      if (record.reminderError === '') {
+        record.reminderError = 'worker settled before BUDGET CHECK could be sent'
+        warn(`budget check not sent to worker ${childId.slice(0, 8)}: worker already settled`)
+      }
       return false
     }
+    const attempts = Number.isInteger(record.reminderAttempts) ? record.reminderAttempts : 0
+    if (attempts >= BUDGET_CHECK_MAX_ATTEMPTS) return false
     const agent = childId === '' ? undefined : liveAgentOf(childId)
     if (agent === undefined || agent === null || typeof agent.followup !== 'function') {
       record.reminderError = 'worker not live'
       warn(`budget check not sent to worker ${childId.slice(0, 8)}: worker not live`)
       return false
     }
+    record.reminderAttempts = attempts + 1
+    record.updatedAt = Date.now()
     try {
       agent.followup(noticeMessage(autoBudgetCheckText(record)))
       record.reminderSent = true
@@ -659,6 +667,40 @@ export function apply(ctx, config) {
       warn(`budget check send failed for worker ${childId.slice(0, 8)}: ${record.reminderError}`)
       return false
     }
+  }
+
+  /** 把自动 BUDGET CHECK 延迟到当前事件回调之外（避免与宿主 session append 发布重入）。 */
+  const scheduleCheckAndWake = (record) => {
+    if (record === undefined || record === null) return
+    const childId = typeof record.childId === 'string' ? record.childId : ''
+    if (childId === '' || pendingCheck.has(childId)) {
+      wakeCoordinatorIfIdle(record)
+      return
+    }
+    const timer = setTimeout(() => {
+      pendingCheck.delete(childId)
+      try {
+        ensureAutoBudgetCheck(record)
+        wakeCoordinatorIfIdle(record)
+      } catch (error) {
+        warn(`deferred budget check failed for worker ${childId.slice(0, 8)}: ` +
+          (error instanceof Error ? error.message : String(error)))
+      }
+    }, 0)
+    timer.unref?.()
+    pendingCheck.set(childId, timer)
+  }
+
+  /** worker 会话里出现带 DONE/CAN-FINISH/NEED 的回复 ⇒ 视为已回 BUDGET CHECK，撤销 pending 与超时报警。 */
+  const noteBudgetCheckReply = (record, event) => {
+    if (record === undefined || record === null || record.budgetCheckPending !== true) return false
+    let text = ''
+    try { text = JSON.stringify(event?.data ?? {}) } catch { text = '' }
+    if (!/CAN-FINISH|NEED\s*[+-]?\d|DONE\b/.test(text)) return false
+    clearCheckTimer(record.childId)
+    record.budgetCheckPending = false
+    record.updatedAt = Date.now()
+    return true
   }
 
   /** 向协调者报警一次（仅在 BUDGET CHECK 待回复且尚未报警时；失败不循环）。 */
@@ -831,8 +873,8 @@ export function apply(ctx, config) {
         // 不用赌「当时能不能拿到 agent」；文本仍只在越过那一刻冻结，不会每轮变化。
         if (agent !== undefined && agent !== null) installWorkerSnapshot(agent, childId)
         tryInstallWarning(agent, childId)
-        ensureAutoBudgetCheck(record)
-        wakeCoordinatorIfIdle(record)
+        noteBudgetCheckReply(record, event)
+        scheduleCheckAndWake(record)
       } catch (error) {
         warn(`handling session/event failed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -884,7 +926,7 @@ export function apply(ctx, config) {
     if (record !== undefined) {
       installWorkerSnapshot(agent, sessionId)
       tryInstallWarning(agent, sessionId)
-      ensureAutoBudgetCheck(record)
+      scheduleCheckAndWake(record)
     }
     const coordinatorRecords = recordsOfCoordinator(sessionId)
     if (coordinatorRecords.length > 0) {
@@ -942,6 +984,8 @@ export function apply(ctx, config) {
         if (payload?.status !== 'idle') return
         const rootId = sessionIdOfAgent(payload?.agent)
         if (rootId === '') return
+        const selfRecord = budgetOf(rootId)
+        if (selfRecord !== undefined) scheduleCheckAndWake(selfRecord)
         for (const record of recordsOfCoordinator(rootId)) wakeCoordinatorIfIdle(record)
       } catch { /* ignore */ }
     })
