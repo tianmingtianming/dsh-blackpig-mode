@@ -2339,11 +2339,25 @@ export function userTurnToolUsed(sessionId) {
 export function hasHumanSession(sessionId) {
   return typeof sessionId === 'string' && sessionId !== '' && userTurnState().humanSessions.has(sessionId)
 }
-/** 内部回合（该回合无人类 user 消息）assistant 文本必须丢弃；仅对出现过人类消息的会话生效。 */
+/**
+ * 必须丢弃 assistant 文本的回合：出现过人类消息的会话里，
+ * 内部回合（无用户标记）或用户回合已发生 tool/call 的后续 step。
+ * 用户回合尚未发生工具调用时返回 false，由 llm/stream 按本 step 是否含 tool-call 判定。
+ */
 export function shouldSuppressInternalText(sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') return false
   const state = userTurnState()
-  return !state.bySession.has(sessionId) && state.humanSessions.has(sessionId)
+  if (!state.humanSessions.has(sessionId)) return false
+  return !state.bySession.has(sessionId) || state.toolUsed.has(sessionId)
+}
+/**
+ * 用户回合且本回合尚未发生 tool/call：本 step 的 assistant 文本需先缓冲，
+ * 流中出现 tool-call 则丢文本，纯文本（无工具）作为最终答复保留。
+ */
+export function shouldBufferUserTurnText(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  const state = userTurnState()
+  return state.humanSessions.has(sessionId) && state.bySession.has(sessionId) && !state.toolUsed.has(sessionId)
 }
 
 /**

@@ -2,6 +2,11 @@
 
 本卡最近全文复核：2026-12-30
 
+## 2026-12-30（1.2.20：section-mute 白名单制 / 用户回合文本丢弃）
+
+- **黑猪侧 section-mute 白名单制（q82）**：`section-mute.mjs` 由黑名单改为白名单——协调者 / worker 各自 `COORDINATOR_ALLOW_SECTIONS` / `COORDINATOR_ALLOW_CONTEXTS` 与 `WORKER_ALLOW_SECTIONS` / `WORKER_ALLOW_CONTEXTS`（名单取自离线 HOME 真宿主首请求装配实测），`system-prompt/assemble` 瀑布丢弃名单外全部 section / context；Timeline 三条（`timeline:planning` / `timeline:state` / `timeline:maintenance`）自然被挡，仍保留两条同名空 context 遮蔽防 `refreshContext()` 复原；chat 等未挂本插件的模式不受影响。worker 保留其工具段与 `sandbox:policy` / `approval:policy` / `subagent:identity` / `blackpig-scope-shell-hint` 等必需段。
+- **用户回合文本丢弃（q83）**：`blackpig-task-list.mjs` 的 `shouldSuppressInternalText` 扩展为「内部回合 || 用户回合已 tool/call 后的 step」，新增 `shouldBufferUserTurnText`；`blackpig-ctx-reminder.mjs` 在 `llm/stream` 对需抑制 step 丢文本，对用户回合首步缓冲判定——同 step 出现 tool-call 则丢文本、保留 tool-call/reasoning/usage/finish，纯文本（无工具）最终答复原样放行。
+- **verify / 文档**：`verify.ps1` 同步白名单与 q83 needle 断言、更新 `section-mute.mjs`(24512) / `blackpig-ctx-reminder.mjs`(35601) / `blackpig-task-list.mjs`(185648) 字节表（BOM EF BB BF 保留）；README / CHANGELOG 写明白名单与本版口径。离线 HOME 真宿主验证通过；未重启生产。
 ## 2026-12-30（1.2.19：发言闸门收紧 / 内部回合文本丢弃 / 面板进度与在跑数 / Timeline 黑猪侧屏蔽）
 
 - **发言阀门（q68）**：用户回合 `[GATE] New user request` 文案末尾新增 “Answer the user only — no waiting/progress/confirmation text.”；同一用户回合内一旦出现 `tool/call`（任意工具，含 `start_task` / `blackpig_*`），后续 step 的 `[GATE]` 切回内部禁言文案（回合状态记 `toolUsed`，`turn/end` 清零）；pre-step 仍兜底标记用户回合。`blackpig-task-list.mjs` 新增 `markTurnToolUsed` / `userTurnToolUsed` / `markHumanSession` / `hasHumanSession` / `shouldSuppressInternalText`。

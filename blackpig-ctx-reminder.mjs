@@ -16,7 +16,7 @@
  * @module blackpig-mode/blackpig-ctx-reminder
  */
 
-import { gateTextFor, shouldSuppressInternalText } from './blackpig-task-list.mjs'
+import { gateTextFor, shouldSuppressInternalText, shouldBufferUserTurnText } from './blackpig-task-list.mjs'
 
 /** Cordis 插件名（loader 诊断用）。 */
 export const name = 'blackpig-ctx-reminder'
@@ -605,32 +605,67 @@ export function apply(ctx, config) {
     })
   } catch { /* ignore */ }
 
-  // ③ 内部回合 assistant 文本兜底丢弃：llm/stream 瀑布（宿主真实钩子）读 sessionId 判回合；
-  //    仅对出现过人类消息的黑猪工具面会话生效，用户回合原文保留。
+  // ③ assistant 文本兜底丢弃：llm/stream 瀑布（宿主真实钩子）读 sessionId 判回合；
+  //    仅对出现过人类消息的黑猪工具面会话生效；内部回合/用户回合工具后丢文本，
+  //    用户回合首步按本 step 是否含 tool-call 缓冲判定，纯文本最终答复保留。
   try {
     ctx.on('llm/stream', (options, next) => {
       const inner = next()
       try {
-        if (!suppressInternalTextFor(options)) return inner
+        if (suppressInternalTextFor(options)) return dropAssistantTextChunks(inner)
+        // 用户回合首步尚不知道本 step 会不会调工具：缓冲到判定，
+        // 有 tool-call 则丢文本（Waiting/进度/确认句），纯文本最终答复原样放行。
+        if (bufferUserTurnTextFor(options)) return dropAssistantTextOnToolCall(inner)
+        return inner
       } catch { return inner }
-      return dropAssistantTextChunks(inner)
     })
   } catch (error) {
     warn('could not subscribe to llm/stream: ' + (error instanceof Error ? error.message : String(error)))
   }
 }
 
-/** 当前请求是否属于「内部回合文本必须丢弃」：黑猪工具面的普通 loop 请求 + 会话出现过人类消息 + 当前非用户回合。 */
+/** 黑猪工具面的普通 loop 请求才纳入文本阀门；purpose 非空 / 非黑猪工具面 / 无会话一律不碰。 */
+function blackpigStreamSessionId(options) {
+  if (options === null || typeof options !== 'object') return ''
+  const sessionId = options.sessionId
+  if (typeof sessionId !== 'string' || sessionId === '') return ''
+  if (typeof options.purpose === 'string' && options.purpose !== '') return ''
+  const tools = Array.isArray(options.tools) ? options.tools : []
+  if (!tools.some((tool) => typeof tool?.name === 'string' && tool.name.startsWith('blackpig_'))) return ''
+  return sessionId
+}
+
+/** 当前请求是否属于「internal / 用户回合工具后」必须无条件丢弃文本的 step。 */
 export function suppressInternalTextFor(options) {
   try {
-    if (options === null || typeof options !== 'object') return false
-    const sessionId = options.sessionId
-    if (typeof sessionId !== 'string' || sessionId === '') return false
-    if (typeof options.purpose === 'string' && options.purpose !== '') return false
-    const tools = Array.isArray(options.tools) ? options.tools : []
-    if (!tools.some((tool) => typeof tool?.name === 'string' && tool.name.startsWith('blackpig_'))) return false
-    return shouldSuppressInternalText(sessionId)
+    const sessionId = blackpigStreamSessionId(options)
+    return sessionId !== '' && shouldSuppressInternalText(sessionId)
   } catch { return false }
+}
+
+/** 当前请求是否属于「用户回合、本回合尚未 tool/call」：为本 step 文本做缓冲判定。 */
+export function bufferUserTurnTextFor(options) {
+  try {
+    const sessionId = blackpigStreamSessionId(options)
+    return sessionId !== '' && shouldBufferUserTurnText(sessionId)
+  } catch { return false }
+}
+
+function isAssistantTextChunk(chunk) {
+  return chunk?.type === 'text-delta' ||
+    (chunk?.type === 'block-start' && chunk?.blockType === 'text') ||
+    (chunk?.type === 'block-end' && chunk?.block?.type === 'text')
+}
+
+/** 流里是否出现工具调用（兼容 normalized tool-call-delta / blockType / block.type / 原始 tool_calls）。 */
+export function isToolCallChunk(chunk) {
+  if (chunk === null || typeof chunk !== 'object') return false
+  for (const kind of [chunk.type, chunk.blockType, chunk.block?.type, chunk.delta?.type]) {
+    if (typeof kind === 'string' && /tool[-_ ]?(call|use)/i.test(kind)) return true
+  }
+  if (Array.isArray(chunk.tool_calls) && chunk.tool_calls.length > 0) return true
+  if (Array.isArray(chunk.delta?.tool_calls) && chunk.delta.tool_calls.length > 0) return true
+  return chunk.toolCall !== undefined && chunk.toolCall !== null
 }
 
 /** 丢弃 assistant 文本（text block-start / text-delta / text block-end）；工具调用、reasoning、usage、finish 原样保留。 */
@@ -638,10 +673,40 @@ export function dropAssistantTextChunks(source) {
   return (async function* () {
     const iterable = source !== null && typeof source === 'object' && typeof source[Symbol.asyncIterator] === 'function' ? source : await source
     for await (const chunk of iterable) {
-      if (chunk?.type === 'text-delta') continue
-      if (chunk?.type === 'block-start' && chunk?.blockType === 'text') continue
-      if (chunk?.type === 'block-end' && chunk?.block?.type === 'text') continue
+      if (isAssistantTextChunk(chunk)) continue
       yield chunk
+    }
+  })()
+}
+
+/**
+ * 用户回合首步：先缓冲整个流，见到 tool-call 就丢本 step 全部文本块，非文本按原序吐出；
+ * 流结束仍无 tool-call（纯文本最终答复）则完整原样放行。
+ */
+export function dropAssistantTextOnToolCall(source) {
+  return (async function* () {
+    const iterable = source !== null && typeof source === 'object' && typeof source[Symbol.asyncIterator] === 'function' ? source : await source
+    const buffered = []
+    let decided = false
+    let dropText = false
+    for await (const chunk of iterable) {
+      if (!decided) {
+        buffered.push(chunk)
+        if (isToolCallChunk(chunk)) {
+          decided = true
+          dropText = true
+          for (const pending of buffered) {
+            if (!isAssistantTextChunk(pending)) yield pending
+          }
+          buffered.length = 0
+        }
+        continue
+      }
+      if (dropText && isAssistantTextChunk(chunk)) continue
+      yield chunk
+    }
+    if (!decided) {
+      for (const pending of buffered) yield pending
     }
   })()
 }

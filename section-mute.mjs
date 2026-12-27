@@ -250,6 +250,84 @@ function registerSkillShadows(ctx, warn) {
  *   两种模式都静音 `timeline:planning` 并遮蔽 `timeline:state` / `timeline:maintenance`
  *   两个 required context（Timeline 插件全局注入，黑猪侧剥掉，不关插件、不影响其它模式）。
  */
+/**
+ * 2026-12-30（q82）白名单制：只保留下面列出的段/context 名，其余全丢。
+ * 名字来自 `_tmp/q82/evidence/q82-run/q82-assemblies.json` 的真实宿主首请求
+ * （blackpigmodel 与 blackpig-worker 两个 preset 的 rawSections / rawContexts）。
+ *
+ * 注意：白名单里的空文本段仍按 `text: ''` 投放（撤回宿主原文，而非「段不存在」），
+ * 这样先前已准入过该段的会话不会因为段突然消失而留下旧指令。
+ */
+const COORDINATOR_ALLOW_SECTIONS = new Set([
+  'harness:identity',
+  'deployment:persona-prefix',
+  'deployment:persona-suffix',
+  'plan:policy',
+  'plan:status',
+  'team:policy',
+  'context:file-reference',
+  'tool:goal',
+  'tool:subagent',
+  'computer-use:dsh-cua',
+  'mcp-resource-servers',
+  'ui:deliverable-file-references',
+  'harness:source',
+  'app:web-surface',
+])
+const COORDINATOR_ALLOW_CONTEXTS = new Set([
+  'working-directory:current',
+  'session-environment:other-directories',
+  'blackpig-guard:install-status',
+  'blackpig:task-list-state',
+  'blackpig-roster-index',
+  'blackpig:context-state',
+  'blackpig:pending-workers',
+  'blackpig:idle-check',
+  'blackpig:speech-gate',
+  'blackpig-msg-ack',
+  'blackpig-ctx-high',
+  'blackpig-stale-guard',
+])
+const WORKER_ALLOW_SECTIONS = new Set([
+  'harness:identity',
+  'deployment:persona-prefix',
+  'deployment:persona-suffix',
+  'team:policy',
+  'context:file-reference',
+  'tool:pwsh',
+  'tool:read',
+  'tool:write',
+  'tool:edit',
+  'tool:apply_patch',
+  'tool:glob',
+  'tool:grep',
+  'tool:jobs',
+  'tool:pty',
+  'tool:pty-panel',
+  'computer-use:dsh-cua',
+  'mcp-resource-servers',
+  'ui:deliverable-file-references',
+  'harness:source',
+  'app:web-surface',
+])
+const WORKER_ALLOW_CONTEXTS = new Set([
+  'working-directory:current',
+  'session-environment:other-directories',
+  'sandbox:policy',
+  'approval:policy',
+  'subagent:identity',
+  'subagent:delegation',
+  'harness:source',
+  'app:web-surface',
+  'blackpig:task-list-state',
+  'blackpig:context-state',
+  'blackpig:pending-workers',
+  'blackpig:idle-check',
+  'blackpig:speech-gate',
+  'blackpig-scope-shell-hint',
+  'blackpig-msg-ack',
+])
+
 export function apply(ctx, config) {
   if (config?.enabled === false) return
 
@@ -270,6 +348,8 @@ export function apply(ctx, config) {
   const shadowSections = workerMode ? [] : TARGETS
   const muteSections = workerMode ? WORKER_MUTE_SECTIONS : MUTE_SECTIONS
   const redactSections = workerMode ? WORKER_REDACT_SECTIONS : REDACT_SECTIONS
+  const allowSections = workerMode ? WORKER_ALLOW_SECTIONS : COORDINATOR_ALLOW_SECTIONS
+  const allowContexts = workerMode ? WORKER_ALLOW_CONTEXTS : COORDINATOR_ALLOW_CONTEXTS
 
   // ── 技能目录：协调者不显示任何 skill（worker 模式不碰）───────────────────
   // 只在 coordinator 模式注册；只属于本 preset scope，不碰全局注册表。
@@ -327,7 +407,8 @@ export function apply(ctx, config) {
           throw error
         }
         try {
-          // 下游返回 undefined/非对象时原样交回，绝不「修补」（与 guard 同一取向）。
+          // 白名单制：不在 allow 名单里的 section / context 一律丢弃；名单内的
+          // 空遮蔽与改写逻辑保持原语义。下游返回 undefined/非对象时原样交回。
           if (decision === null || decision === undefined || typeof decision !== 'object') return decision
           const hasSections = Array.isArray(decision.sections)
           const hasContexts = Array.isArray(decision.contexts)
@@ -339,16 +420,20 @@ export function apply(ctx, config) {
             const keptSections = []
             for (const section of decision.sections) {
               const sectionName = section?.name
-              if (typeof sectionName === 'string' && muteSections.has(sectionName)) {
+              if (typeof sectionName !== 'string' || !allowSections.has(sectionName)) {
                 changed = true
                 continue
               }
-              if (typeof sectionName === 'string' && SILENCE_SECTIONS.has(sectionName)) {
+              if (muteSections.has(sectionName)) {
+                changed = true
+                continue
+              }
+              if (SILENCE_SECTIONS.has(sectionName)) {
                 changed = true
                 keptSections.push({ ...section, text: '' })
                 continue
               }
-              const replacement = typeof sectionName === 'string' ? redactSections.get(sectionName) : undefined
+              const replacement = redactSections.get(sectionName)
               if (replacement !== undefined) {
                 changed = true
                 keptSections.push({ ...section, text: replacement })
@@ -365,7 +450,7 @@ export function apply(ctx, config) {
             const keptContexts = []
             for (const contextEntry of decision.contexts) {
               const contextName = contextEntry?.name
-              if (typeof contextName === 'string' && MUTE_CONTEXTS.has(contextName)) {
+              if (typeof contextName !== 'string' || !allowContexts.has(contextName) || MUTE_CONTEXTS.has(contextName)) {
                 contextsChanged = true
                 continue
               }

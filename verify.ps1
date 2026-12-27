@@ -136,9 +136,9 @@ $expected = [ordered]@{
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
     'blackpig-effort-ceiling.mjs' = 11708  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
-    'blackpig-ctx-reminder.mjs' =  32901  # 2026-12-30 实测（1.2.19 / q68：speech-gate + llm/stream 内部回合丢文本；skipSizeCheck）
+    'blackpig-ctx-reminder.mjs' =  35601  # 2026-12-30 实测（1.2.19 / q68：speech-gate + llm/stream 内部回合丢文本；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4508  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 184969  # 2026-12-30 实测（q68 / 1.2.19：用户回合 GATE 收紧 + 工具调用后禁言 + 进度 2/4）
+    'blackpig-task-list.mjs' = 185648  # 2026-12-30 实测（q68 / 1.2.19：用户回合 GATE 收紧 + 工具调用后禁言 + 进度 2/4）
     'blackpig-budget.mjs' = 43080  # 2026-12-30 实测（1.2.16 slice 7 + q45：有效 token 折算 + 去 cached 显示）
     'blackpig-coverage-gate.mjs' = 14553  # 2026-12-27 实测（1.2.11：GATE_MESSAGE 精简）
     'blackpig-msg-ack.mjs' =  33000  # 2026-12-27 实测（1.2.16 slice 4：不再注入 MSG-ACK-WAKE，仅内部记录）
@@ -148,7 +148,7 @@ $expected = [ordered]@{
     'blackpig-watchdog.mjs'   = 148473  # 2026-12-27 实测（1.2.10：ctx-high context required）
     'subtalk.mjs'         = 87791  # 2026-12-30 实测（slice 2 + q43：message 描述去重复句）
     'file-info.mjs'       = 40352  # 2026-12-27 实测（1.2.10：工具文案压缩）
-    'section-mute.mjs'    =  21999  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
+    'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 78784  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
     'package.json'        = 1898  # 2026-12-30 实测（q49：description 写全 1.2.16 能力；files[] 29 项；无 BOM）
     'README.md'           = 39154  # 2026-12-30 实测（q52：亮点「不乱说话」同步新口径；skipSizeCheck）
@@ -860,10 +860,26 @@ try {
             'const MUTE_CONTEXTS = new Set(',
             'decision.contexts',
             'systemPrompt.context({',
-            'if (contextsChanged) nextDecision.contexts = contexts',
-            'ctx.effect(() => ctx.systemPrompt.context({'
+            'ctx.effect(() => ctx.systemPrompt.context({',
+            'const COORDINATOR_ALLOW_SECTIONS = new Set(',
+            'const COORDINATOR_ALLOW_CONTEXTS = new Set(',
+            'const WORKER_ALLOW_SECTIONS = new Set(',
+            'const WORKER_ALLOW_CONTEXTS = new Set(',
+            'const allowSections = workerMode ? WORKER_ALLOW_SECTIONS : COORDINATOR_ALLOW_SECTIONS',
+            'const allowContexts = workerMode ? WORKER_ALLOW_CONTEXTS : COORDINATOR_ALLOW_CONTEXTS',
+            '!allowSections.has(sectionName)',
+            '!allowContexts.has(contextName)'
         )) {
-            if (-not $muteText.Contains($needle)) { [void]$personaProblems.Add("section-mute.mjs 缺 Timeline 黑猪侧屏蔽 $needle") }
+            if (-not $muteText.Contains($needle)) { [void]$personaProblems.Add("section-mute.mjs 缺白名单/Timeline 屏蔽 $needle") }
+        }
+        # 白名单必须覆盖两个 preset 的必需段/context，且绝不放入 Timeline 三条。
+        foreach ($needle in @(
+            "'deployment:persona-prefix'", "'context:file-reference'", "'tool:goal'", "'tool:subagent'",
+            "'ui:deliverable-file-references'", "'blackpig:speech-gate'", "'blackpig-roster-index'",
+            "'tool:pwsh'", "'tool:read'", "'tool:apply_patch'", "'sandbox:policy'", "'approval:policy'",
+            "'subagent:identity'", "'blackpig-scope-shell-hint'"
+        )) {
+            if (-not $muteText.Contains($needle)) { [void]$personaProblems.Add("section-mute.mjs 白名单缺必需项 $needle") }
         }
     }
     # 2026-12-27 1.2.10: with includeRuntimeContext:false every blackpig-owned
@@ -2543,9 +2559,18 @@ process.exit(failures === 0 ? 0 : 1)
         $ctxReminderPath = Join-Path $pkgDir 'blackpig-ctx-reminder.mjs'
         if (Test-Path -LiteralPath $ctxReminderPath -PathType Leaf) {
             $ctxReminderText = Get-Content -LiteralPath $ctxReminderPath -Raw -Encoding UTF8
-            foreach ($needle in @("import { gateTextFor, shouldSuppressInternalText } from './blackpig-task-list.mjs'", "name: 'blackpig:speech-gate'", 'return id === undefined ? '''' : gateTextFor(id)', "ctx.on('llm/stream', (options, next) => {", 'export function suppressInternalTextFor(options)', 'export function dropAssistantTextChunks(source)', "chunk?.type === 'text-delta'", "chunk?.blockType === 'text'")) {
+            foreach ($needle in @("import { gateTextFor, shouldSuppressInternalText, shouldBufferUserTurnText } from './blackpig-task-list.mjs'", "name: 'blackpig:speech-gate'", 'return id === undefined ? '''' : gateTextFor(id)', "ctx.on('llm/stream', (options, next) => {", 'export function suppressInternalTextFor(options)', 'export function dropAssistantTextChunks(source)', "chunk?.type === 'text-delta'", "chunk?.blockType === 'text'")) {
                 if (-not $ctxReminderText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-ctx-reminder.mjs 缺 speech gate needle $needle") }
             }
+        }
+        # 2026-12-30 1.2.20（q83）：用户回合文本丢弃（同 step 文本+tool-call 丢文本留工具；纯文本答复放行）。
+        $taskListPath = Join-Path $pkgDir 'blackpig-task-list.mjs'
+        $taskListText = if (Test-Path -LiteralPath $taskListPath -PathType Leaf) { Get-Content -LiteralPath $taskListPath -Raw -Encoding UTF8 } else { '' }
+        foreach ($needle in @('export function bufferUserTurnTextFor(options)', 'export function isToolCallChunk(chunk)', 'export function dropAssistantTextOnToolCall(source)', 'if (bufferUserTurnTextFor(options)) return dropAssistantTextOnToolCall(inner)')) {
+            if (-not $ctxReminderText.Contains($needle)) { [void]$worklogProblems.Add("1.2.20 用户回合文本丢弃缺 ctx-reminder needle $needle") }
+        }
+        foreach ($needle in @('export function shouldBufferUserTurnText(sessionId)', '!state.bySession.has(sessionId) || state.toolUsed.has(sessionId)')) {
+            if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("1.2.20 用户回合文本丢弃缺 task-list needle $needle") }
         }
         # 2026-12-19 user-facing panel must not render the original request section, label or request text.
         # Durable per-task request binding stays in server data/RPC; only the panel view is removed.
