@@ -139,7 +139,7 @@ $expected = [ordered]@{
     'blackpig-ctx-reminder.mjs' =  30155  # 2026-12-27 实测（1.2.11：提醒文案精简；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4508  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
     'blackpig-task-list.mjs' = 156791  # 2026-12-27 实测（1.2.12：model_index 描述改指名册 Model pool）
-    'blackpig-budget.mjs' = 33010  # 2026-12-27 实测（1.2.12：单 worker 3 次 + 全局 10 次反思提醒，触发后计数清零重计）
+    'blackpig-budget.mjs' = 39418  # 2026-12-27 实测（1.2.14：短命 worker 补 wake、强制 BUDGET CHECK、BUDGET-ALERT、超时报警）
     'blackpig-coverage-gate.mjs' = 14553  # 2026-12-27 实测（1.2.11：GATE_MESSAGE 精简）
     'blackpig-msg-ack.mjs' =  34197  # 2026-12-27 实测（1.2.11：唤醒/图例文案精简）
     'blackpig-crash-reconcile.mjs' = 60042  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
@@ -2614,6 +2614,7 @@ process.exit(failures === 0 ? 0 : 1)
             'export const BUDGET_TOKEN_LIMIT_MAX = 1000000000',
             'export const OVER_LIMIT_WARN_COUNT = 3',
             'export const OVER_LIMIT_TOTAL_WARN = 10',
+            'export const BUDGET_CHECK_TIMEOUT_MS = 180000',
             'export const BUDGET_INVALID = ''budget-invalid''',
             'export const BUDGET_STATE_KEY = Symbol.for(''dsh-blackpig-mode:budget:v2'')',
             'export function normalizeBudget(raw)',
@@ -2648,9 +2649,25 @@ process.exit(failures === 0 ? 0 : 1)
             'record.overLimitCount = overCount >= OVER_LIMIT_WARN_COUNT ? 0 : overCount',
             'budgetState().overLimitTotal = totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount',
             'if (record.coordWoken === true || !budgetOverLimit(record)) return false',
-            '[BUDGET-WAKE] Worker ${id8} over limit: ${figures.used}/${figures.limit} (over by ${over}). Ask for a BUDGET CHECK before adding budget.',
-            '[BUDGET-WAKE] Worker ${id8} at limit: ${figures.used}/${figures.limit} (no overage). Ask for a BUDGET CHECK before adding budget.',
-            'If asked for a BUDGET CHECK, answer DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.',
+            '[BUDGET-WAKE] Worker ${id8} over limit: ${figures.used}/${figures.limit} (over by ${over}). ${verdict}',
+            '[BUDGET-WAKE] Worker ${id8} at limit: ${figures.used}/${figures.limit} (no overage). ${verdict}',
+            'Auto-sent it a BUDGET CHECK — its reply follows; add only up to its NEED.',
+            'Auto BUDGET CHECK FAILED (${String(check.reason ?? ''send failed'')}) — ask it yourself.',
+            'Over your limit you will be auto-asked for a BUDGET CHECK: answer DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.',
+            'export function autoBudgetCheckText(record)',
+            '[BUDGET CHECK] You are over your token limit: ${figures.used}/${figures.limit} (over by ${over}).',
+            'Reply to the coordinator now (≤6 lines): DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.',
+            'export function budgetAlertText(record)',
+            '[BUDGET-ALERT] Worker ${id8} over limit (${figures.used}/${figures.limit}) but no BUDGET CHECK reply received — review its report, ask it, or decide.',
+            'const ensureAutoBudgetCheck = (record, allowAttempt = true) => {',
+            'const budgetAlert = (record, why) => {',
+            'const budgetCheckTimers = new Map()',
+            'record.reminderAttempted = true',
+            'ensureAutoBudgetCheck(record)',
+            'ensureAutoBudgetCheck(record, false)',
+            'budgetAlert(record, ''settled without BUDGET CHECK reply'')',
+            'record.budgetCheckPending = true',
+            'record.budgetAlerted = true',
             'BUDGET GRANTED: +${add} (limit ${limit}, ${rem} left). Finish only the agreed remaining items; ',
             'no new scope; deliver the final report before the limit.',
             'tokensUsed: used',
@@ -2660,7 +2677,7 @@ process.exit(failures === 0 ? 0 : 1)
             'export function handleBudgetSessionEvent(',
             'Soft guidance, not a hard cap:',
             '% checkpoint:',
-            'agent.followup(noticeMessage(coordinatorWakeText(record, overCount, totalCount)))',
+            'agent.followup(noticeMessage(coordinatorWakeText(record, overCount, totalCount, check)))',
             "ctx.on('agent/status', (payload) => {",
             "ctx.on('subagent/end', (info) => {",
             'systemPrompt.context({',

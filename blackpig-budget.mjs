@@ -42,6 +42,9 @@ export const OVER_LIMIT_WARN_COUNT = 3
 /** 本进程内所有 worker 累计超限唤醒达到该次数时，唤醒文本追加一次全局反思提醒。 */
 export const OVER_LIMIT_TOTAL_WARN = 10
 
+/** 发出 BUDGET CHECK 后等待回复的时长；超时仍未收到回复则向协调者报警一次。 */
+export const BUDGET_CHECK_TIMEOUT_MS = 180000
+
 /** 非法预算参数的机器可读拒绝码。 */
 export const BUDGET_INVALID = 'budget-invalid'
 
@@ -89,6 +92,11 @@ export function noteBudgetRound(childSessionId, roundId) {
   record.workerMilestone = 0
   record.warned = false
   record.warnText = ''
+  record.reminderAttempted = false
+  record.reminderSent = false
+  record.reminderError = ''
+  record.budgetCheckPending = false
+  record.budgetAlerted = false
   record.updatedAt = Date.now()
   return true
 }
@@ -186,6 +194,11 @@ function makeRecord({ childId, callerSessionId, task, roundId, tokenLimit }) {
     workerMilestone: 0,
     coordWoken: false,
     overLimitCount: 0,
+    reminderAttempted: false,
+    reminderSent: false,
+    reminderError: '',
+    budgetCheckPending: false,
+    budgetAlerted: false,
     settled: false,
     settledAt: 0,
     createdAt: now,
@@ -240,6 +253,11 @@ export function addWorkerBudget({ childId, tokenAdd = 0 } = {}) {
   record.warnText = ''
   record.workerMilestone = 0
   record.coordWoken = false
+  record.reminderAttempted = false
+  record.reminderSent = false
+  record.reminderError = ''
+  record.budgetCheckPending = false
+  record.budgetAlerted = false
   record.settled = false
   record.settledAt = 0
   record.updatedAt = Date.now()
@@ -452,7 +470,7 @@ export function budgetReminderText(record, milestone) {
   const rem = Math.max(0, figures.limit - figures.used)
   const over = Math.max(0, figures.used - figures.limit)
   const balance = over > 0 ? `over by ${over}` : `${rem} left`
-  const checkLine = ' If asked for a BUDGET CHECK, answer DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.'
+  const checkLine = ' Over your limit you will be auto-asked for a BUDGET CHECK: answer DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.'
   if (step >= 100) {
     return (
       `[BUDGET] 100% checkpoint: ${figures.text} (${balance}). Soft limit; wrap up now with results and ` +
@@ -471,15 +489,39 @@ export function budgetReminderText(record, milestone) {
   )
 }
 
+/** Worker-side forced BUDGET CHECK text (sent when the worker is over limit and live). */
+export function autoBudgetCheckText(record) {
+  if (record === undefined || record === null) return ''
+  const figures = budgetFiguresOf(record)
+  const over = Math.max(0, figures.used - figures.limit)
+  const head = over > 0
+    ? `[BUDGET CHECK] You are over your token limit: ${figures.used}/${figures.limit} (over by ${over}).`
+    : `[BUDGET CHECK] You are at your token limit: ${figures.used}/${figures.limit} (no overage).`
+  return `${head} Reply to the coordinator now (≤6 lines): DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.`
+}
+
+/** Coordinator-side alert when a sent BUDGET CHECK never got a reply. */
+export function budgetAlertText(record) {
+  if (record === undefined || record === null) return ''
+  const figures = budgetFiguresOf(record)
+  const id8 = String(record.childId ?? '').slice(0, 8)
+  return `[BUDGET-ALERT] Worker ${id8} over limit (${figures.used}/${figures.limit}) but no BUDGET CHECK reply received — review its report, ask it, or decide.`
+}
+
 /** Followup text sent once per worker when it reaches/overruns its soft limit. */
-export function coordinatorWakeText(record, overCount = (Number.isInteger(record?.overLimitCount) ? record.overLimitCount : 0), totalCount = budgetState().overLimitTotal) {
+export function coordinatorWakeText(record, overCount = (Number.isInteger(record?.overLimitCount) ? record.overLimitCount : 0), totalCount = budgetState().overLimitTotal, check = null) {
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
   const over = Math.max(0, figures.used - figures.limit)
   const id8 = String(record.childId ?? '').slice(0, 8)
+  const verdict = check === null
+    ? 'Ask for a BUDGET CHECK before adding budget.'
+    : check.sent === true
+      ? 'Auto-sent it a BUDGET CHECK — its reply follows; add only up to its NEED.'
+      : `Auto BUDGET CHECK FAILED (${String(check.reason ?? 'send failed')}) — ask it yourself.`
   const base = over > 0
-    ? `[BUDGET-WAKE] Worker ${id8} over limit: ${figures.used}/${figures.limit} (over by ${over}). Ask for a BUDGET CHECK before adding budget.`
-    : `[BUDGET-WAKE] Worker ${id8} at limit: ${figures.used}/${figures.limit} (no overage). Ask for a BUDGET CHECK before adding budget.`
+    ? `[BUDGET-WAKE] Worker ${id8} over limit: ${figures.used}/${figures.limit} (over by ${over}). ${verdict}`
+    : `[BUDGET-WAKE] Worker ${id8} at limit: ${figures.used}/${figures.limit} (no overage). ${verdict}`
   const repeated = overCount >= OVER_LIMIT_WARN_COUNT
     ? ` Over-limit ×${overCount} on this worker — reconsider your budget estimate, or split/re-scope the brief (or reassign).`
     : ''
@@ -546,6 +588,7 @@ export function apply(ctx, config) {
 
   const warnInstallFailed = new Set()
   const snapshots = new WeakMap()
+  const budgetCheckTimers = new Map()
 
   const warn = (message) => {
     const line = `blackpig-budget: ${message}`
@@ -582,15 +625,84 @@ export function apply(ctx, config) {
     return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
   }
 
+  /** worker 在线时强制发一次 BUDGET CHECK（每预算周期至多一次；失败记录原因，不吞）。 */
+  const ensureAutoBudgetCheck = (record, allowAttempt = true) => {
+    if (record === undefined || record === null || !budgetOverLimit(record)) return false
+    if (record.reminderAttempted === true) return record.reminderSent === true
+    record.reminderAttempted = true
+    record.updatedAt = Date.now()
+    const childId = typeof record.childId === 'string' ? record.childId : ''
+    if (allowAttempt !== true) {
+      record.reminderError = 'worker settled before BUDGET CHECK could be sent'
+      warn(`budget check not sent to worker ${childId.slice(0, 8)}: worker already settled`)
+      return false
+    }
+    const agent = childId === '' ? undefined : liveAgentOf(childId)
+    if (agent === undefined || agent === null || typeof agent.followup !== 'function') {
+      record.reminderError = 'worker not live'
+      warn(`budget check not sent to worker ${childId.slice(0, 8)}: worker not live`)
+      return false
+    }
+    try {
+      agent.followup(noticeMessage(autoBudgetCheckText(record)))
+      record.reminderSent = true
+      record.reminderError = ''
+      record.budgetCheckPending = true
+      record.budgetAlerted = false
+      record.updatedAt = Date.now()
+      const timer = setTimeout(() => { budgetAlert(record, 'timeout') }, BUDGET_CHECK_TIMEOUT_MS)
+      timer.unref?.()
+      budgetCheckTimers.set(childId, timer)
+      return true
+    } catch (error) {
+      record.reminderError = error instanceof Error ? error.message : String(error)
+      warn(`budget check send failed for worker ${childId.slice(0, 8)}: ${record.reminderError}`)
+      return false
+    }
+  }
+
+  /** 向协调者报警一次（仅在 BUDGET CHECK 待回复且尚未报警时；失败不循环）。 */
+  const budgetAlert = (record, why) => {
+    if (record === undefined || record === null) return false
+    if (record.budgetAlerted === true || record.budgetCheckPending !== true) return false
+    clearCheckTimer(record.childId)
+    record.budgetCheckPending = false
+    record.budgetAlerted = true
+    record.updatedAt = Date.now()
+    const rootId = typeof record.callerSessionId === 'string' ? record.callerSessionId : ''
+    const agent = rootId === '' ? undefined : liveAgentOf(rootId)
+    const id8 = String(record.childId ?? '').slice(0, 8)
+    if (agent === undefined || agent === null || typeof agent.followup !== 'function') {
+      warn(`budget alert for worker ${id8} not delivered (${why}): coordinator not live`)
+      return false
+    }
+    try {
+      agent.followup(noticeMessage(budgetAlertText(record)))
+      return true
+    } catch (error) {
+      warn(`budget alert for worker ${id8} failed (${why}): ` +
+        (error instanceof Error ? error.message : String(error)))
+      return false
+    }
+  }
+
+  const clearCheckTimer = (childId) => {
+    const timer = budgetCheckTimers.get(childId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      budgetCheckTimers.delete(childId)
+    }
+  }
+
   /**
    * Wake an idle coordinator once per worker per budget cycle when usage
-   * reaches/overruns the soft limit. An offline or busy coordinator is
-   * retried when it appears or returns to idle; `budget_add` resets
-   * `coordWoken` so a later overrun can wake it again. There is no
-   * coordinator-side budget snapshot anymore.
+   * reaches/overruns the soft limit — INCLUDING a worker that already
+   * settled (short-lived worker path): `coordWoken` alone dedupes the cycle.
+   * An offline or busy coordinator is retried when it appears or returns to
+   * idle; `budget_add` resets `coordWoken` so a later overrun wakes again.
    */
   const wakeCoordinatorIfIdle = (record) => {
-    if (record === undefined || record === null || record.settled === true) return false
+    if (record === undefined || record === null) return false
     if (record.coordWoken === true || !budgetOverLimit(record)) return false
     const rootId = typeof record.callerSessionId === 'string' ? record.callerSessionId : ''
     if (rootId === '') return false
@@ -606,7 +718,11 @@ export function apply(ctx, config) {
     try {
       const overCount = (Number.isInteger(record.overLimitCount) ? record.overLimitCount : 0) + 1
       const totalCount = budgetState().overLimitTotal + 1
-      agent.followup(noticeMessage(coordinatorWakeText(record, overCount, totalCount)))
+      const check = {
+        sent: record.reminderSent === true,
+        reason: String(record.reminderError ?? '') || 'worker not live',
+      }
+      agent.followup(noticeMessage(coordinatorWakeText(record, overCount, totalCount, check)))
       // 达到阈值发出反思提醒后清零重新计数：单 worker 与全局各自按整轮阈值循环。
       record.overLimitCount = overCount >= OVER_LIMIT_WARN_COUNT ? 0 : overCount
       budgetState().overLimitTotal = totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount
@@ -715,6 +831,7 @@ export function apply(ctx, config) {
         // 不用赌「当时能不能拿到 agent」；文本仍只在越过那一刻冻结，不会每轮变化。
         if (agent !== undefined && agent !== null) installWorkerSnapshot(agent, childId)
         tryInstallWarning(agent, childId)
+        ensureAutoBudgetCheck(record)
         wakeCoordinatorIfIdle(record)
       } catch (error) {
         warn(`handling session/event failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -737,7 +854,24 @@ export function apply(ctx, config) {
   try {
     ctx.on('subagent/end', (info) => {
       try {
-        if (typeof info?.id === 'string') settleWorkerBudget(info.id)
+        const childId = typeof info?.id === 'string' ? info.id : ''
+        if (childId === '') return
+        const record = budgetOf(childId)
+        settleWorkerBudget(childId)
+        if (record === undefined) return
+        ensureAutoBudgetCheck(record, false)
+        wakeCoordinatorIfIdle(record)
+        if (record.budgetCheckPending === true && record.budgetAlerted !== true) {
+          let evidenceText = ''
+          try { evidenceText = JSON.stringify(info ?? {}) } catch { evidenceText = '' }
+          if (/CAN-FINISH|NEED|DONE/.test(evidenceText)) {
+            clearCheckTimer(childId)
+            record.budgetCheckPending = false
+            record.updatedAt = Date.now()
+          } else {
+            budgetAlert(record, 'settled without BUDGET CHECK reply')
+          }
+        }
       } catch { /* ignore */ }
     })
   } catch { /* ignore */ }
@@ -750,6 +884,7 @@ export function apply(ctx, config) {
     if (record !== undefined) {
       installWorkerSnapshot(agent, sessionId)
       tryInstallWarning(agent, sessionId)
+      ensureAutoBudgetCheck(record)
     }
     const coordinatorRecords = recordsOfCoordinator(sessionId)
     if (coordinatorRecords.length > 0) {
@@ -786,7 +921,17 @@ export function apply(ctx, config) {
       try {
         releaseSnapshot(payload?.agent)
         const disposedId = sessionIdOfAgent(payload?.agent)
-        if (disposedId !== '') settleWorkerBudget(disposedId)
+        if (disposedId !== '') {
+          const record = budgetOf(disposedId)
+          settleWorkerBudget(disposedId)
+          if (record !== undefined) {
+            ensureAutoBudgetCheck(record, false)
+            wakeCoordinatorIfIdle(record)
+            if (record.budgetCheckPending === true && record.budgetAlerted !== true) {
+              budgetAlert(record, 'worker disposed without BUDGET CHECK reply')
+            }
+          }
+        }
       } catch { /* ignore */ }
     })
   } catch { /* ignore */ }
