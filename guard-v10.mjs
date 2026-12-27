@@ -292,12 +292,6 @@ const DEFAULT_KEEP = [
 
   // ── 交互与自我管理 ──
   'ask_user_question',
-  // Timeline planning tools the coordinator may see.
-  'timeline_tree',
-  'timeline_tasks',
-  'timeline_pull',
-  'timeline_read',
-  'timeline_reply',
   'present',
   // `exit_plan_mode` is registered conditionally by dsh-plan-mode (only once plan mode
   // has been entered). Keeping it in the retain set does not make it appear — it only
@@ -1549,6 +1543,8 @@ function ownerPresetId(ctx, agent, warn) {
 //   · `blackpig_start_task` / `blackpig_send_to_subagent` —— 它们的失败**由它们自己的拒绝文案**处理
 //     （本闸的拒绝、brief 三段校验、派发去重都走那条）。再记一笔会让闸门拦闸门，
 //     形成「派不出去 → 记失败 → 更派不出去」的自我循环。
+//   · `blackpig_requirement`（q47）—— 用户回合的第一入口，黑猪自己的步骤失败；它没有可派活的
+//     brief 可写（start_task 又必须带 requirement），记下来只会把紧接的 start_task 堵死。
 //   · 本守卫自己的策略拒绝（`blackpig mode: …` 开头的错误，见 `failureFrom`）——
 //     那是「工具不在你的面上」，不是「这一步做失败了」。记下来会立刻把下一次派活堵死
 //     （被拒 read → 记失败 → 派活被本闸拒 → 被拒 read …），而且它由本模块自己产生，
@@ -1584,7 +1580,7 @@ const FAILED_STEPS_TTL_ENV = 'DSH_BLACKPIG_FAILEDSTEP_TTL_MS'
 const DELEGATION_TOOLS = new Set(['blackpig_start_task', 'blackpig_send_to_subagent'])
 
 /** 不记失败的三个工具，理由见本段标题注释。 */
-const FAILED_STEPS_EXEMPT = new Set(['ask_user_question', 'blackpig_start_task', 'blackpig_send_to_subagent'])
+const FAILED_STEPS_EXEMPT = new Set(['ask_user_question', 'blackpig_start_task', 'blackpig_send_to_subagent', 'blackpig_requirement'])
 
 /**
  * 权限拒绝类错误码（不记账，理由见本段标题注释）。

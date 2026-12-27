@@ -381,6 +381,90 @@ export function writeMissions(callerSessionId, items, warn) {
   return { ...nothing, evicted, evictedSlugs, evictedReported, evictedOpen, written: list.length }
 }
 
+// ── 2026-12-30 需求实体（R）台账：与 missions 台账同目录、同 sha256 命名，独立文件 ──
+/** 需求状态合法枚举（唯一出处；task-list 从这里引）。 */
+export const REQUIREMENT_STATUSES = Object.freeze(['open', 'working', 'done', 'blocked'])
+/** 需求文本上限（字符）。 */
+export const REQUIREMENT_TEXT_MAX = 300
+
+/** 需求台账文件绝对路径（不可用时返回空串）。 */
+export function requirementsFile(callerSessionId) {
+  const dir = missionsDir()
+  const name = missionFileName(callerSessionId)
+  if (dir === '' || name === '') return ''
+  return path.join(dir, name.replace(/\.json$/, '.requirements.json'))
+}
+
+/** 一条需求记录归一化；坏记录丢弃（不猜）。 */
+function normalizeRequirement(raw) {
+  if (raw === null || typeof raw !== 'object') return null
+  const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+  const text = typeof raw.text === 'string' ? raw.text.trim() : ''
+  if (!/^r\d+$/i.test(id) || text === '') return null
+  const status = REQUIREMENT_STATUSES.includes(raw.status) ? raw.status : 'open'
+  const children = Array.isArray(raw.children)
+    ? [...new Set(raw.children.filter((child) => typeof child === 'string' && child !== ''))]
+    : []
+  return {
+    id,
+    text,
+    status,
+    children,
+    ...typeof raw.note === 'string' && raw.note.trim() !== '' ? { note: raw.note.trim() } : {},
+    ...Number.isFinite(raw.createdAt) && raw.createdAt > 0 ? { createdAt: raw.createdAt } : {},
+    ...Number.isFinite(raw.updatedAt) && raw.updatedAt > 0 ? { updatedAt: raw.updatedAt } : {},
+  }
+}
+
+/** 读一个协调者的需求台账；文件不存在按空表读（readable:true）。 */
+export function readRequirements(callerSessionId, warn) {
+  const empty = { callerSessionId, requirements: [], readable: false }
+  const file = requirementsFile(callerSessionId)
+  if (file === '') return empty
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (parsed === null || typeof parsed !== 'object') return { ...empty, readable: true }
+    if (typeof parsed.callerSessionId === 'string' && parsed.callerSessionId !== callerSessionId) return { ...empty, readable: true }
+    const rows = Array.isArray(parsed.requirements) ? parsed.requirements : []
+    return { callerSessionId, requirements: rows.map(normalizeRequirement).filter((row) => row !== null), readable: true }
+  } catch (error) {
+    if (error !== null && typeof error === 'object' && error.code === 'ENOENT') return { ...empty, readable: true }
+    if (typeof warn === 'function') {
+      warn('reading the requirement ledger failed: ' + (error instanceof Error ? error.message : String(error)))
+    }
+    return empty
+  }
+}
+
+/** 写一个协调者的需求台账（原子替换；空表删文件）。 */
+export function writeRequirements(callerSessionId, requirements, warn) {
+  const file = requirementsFile(callerSessionId)
+  const nothing = { written: 0, ok: false }
+  if (file === '') return nothing
+  const list = (Array.isArray(requirements) ? requirements : []).map(normalizeRequirement).filter((row) => row !== null)
+  try {
+    if (list.length === 0) {
+      fs.rmSync(file, { force: true })
+      return { written: 0, ok: true }
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify({ callerSessionId, requirements: list }), 'utf8')
+    try {
+      fs.renameSync(tmp, file)
+    } catch (error) {
+      try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ }
+      throw error
+    }
+  } catch (error) {
+    if (typeof warn === 'function') {
+      warn('writing the requirement ledger failed: ' + (error instanceof Error ? error.message : String(error)))
+    }
+    return { ...nothing, written: 0 }
+  }
+  return { written: list.length, ok: true }
+}
+
 /**
  * 给一条已派出的 missions 记录补「报告已到」元数据（旁路，不改 `state`、不新增条目）。
  *

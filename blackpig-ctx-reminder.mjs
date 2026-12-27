@@ -16,6 +16,8 @@
  * @module blackpig-mode/blackpig-ctx-reminder
  */
 
+import { gateTextFor } from './blackpig-task-list.mjs'
+
 /** Cordis 插件名（loader 诊断用）。 */
 export const name = 'blackpig-ctx-reminder'
 
@@ -439,6 +441,21 @@ function installSnapshot(ctx, agent, toolSurfaceOk) {
         if (!allowed) return ''
         const id = sessionIdOfAgent(agent)
         return id === undefined ? '' : idleCheckReminderOf(id)
+      },
+    })
+    // Speech gate（2026-12-30）：模型可见、非聊天消息；内部回合列未完成 R + 规则，
+    // 用户新消息回合用「新用户请求」文案（需求状态与回合标记都在 task-list 里）。
+    agentScope.systemPrompt.context({
+      name: 'blackpig:speech-gate',
+      order: 1013,
+      required: true,
+      interpolate: false,
+      text: () => {
+        const preset = presetAllows(ctx, agent)
+        const allowed = preset === true || (preset === undefined && toolSurfaceOk() === true)
+        if (!allowed) return ''
+        const id = sessionIdOfAgent(agent)
+        return id === undefined ? '' : gateTextFor(id)
       },
     })
   })

@@ -126,32 +126,32 @@ $expected = [ordered]@{
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    = 55727  # 2026-12-27 实测（1.2.10 Timeline allow + includeRuntimeContext:false；skipSizeCheck）
-    'blackpig-subagent-model.mjs' = 46845  # 2026-12-27 实测（1.2.11：删协调者快照 reminder 注入，不再 import coordinatorReminderOf）
-    'client.js'           = 104269  # 2026-12-27 实测（1.2.10：预算面板精简；remote:models 兼容解析）
-    'guard-v10.mjs'       = 217121  # 2026-12-27 实测（1.2.11：精简 guard 未完全生效提示）
-    'blackpig-roster.mjs' = 284920  # 2026-12-27 实测（1.2.12：名册加 Model pool 段、删派活模型回执行；函数导出供离线取证）
+    'cordis.patch.yml'    = 56205  # 2026-12-30 实测（1.2.16 slice 5 + q43：预算换算句；skipSizeCheck）
+    'blackpig-subagent-model.mjs' = 56678  # 2026-12-30 实测（1.2.16 slice 6：poolSelection 每会话模型池选择 + set-selection RPC）
+    'client.js'           = 109426  # 2026-12-30 实测（1.2.16 slice 6：会话选择 / 全局备注拆写路径）
+    'guard-v10.mjs'       = 217234  # q48 实测（DEFAULT_KEEP 移除 5 个 timeline_*）
+    'blackpig-roster.mjs' = 279288  # 2026-12-30 实测（1.2.16 slice 6：start_task 文案改本会话模型池）
     'tool-first-match.mjs' =   10361  # 2026-12-26 实测（1.2.7：no-tool-or-skill-selected 补 nextAction；字节以本表为准）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
-    'blackpig-missions.mjs' = 54145  # 2026-12-26 实测（恢复修复后；字节以本表为准）
+    'blackpig-missions.mjs' = 58011  # 2026-12-30 实测（1.2.16 slice 5：需求台账 readRequirements/writeRequirements）
     'blackpig-effort-ceiling.mjs' = 11708  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
-    'blackpig-ctx-reminder.mjs' =  30155  # 2026-12-27 实测（1.2.11：提醒文案精简；skipSizeCheck）
+    'blackpig-ctx-reminder.mjs' =  30884  # 2026-12-30 实测（1.2.16 slice 5：blackpig:speech-gate context；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 4508  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 156791  # 2026-12-27 实测（1.2.12：model_index 描述改指名册 Model pool）
-    'blackpig-budget.mjs' = 41284  # 2026-12-27 实测（1.2.15：BUDGET CHECK 延迟发送/重试上限、已回回复撤销 ALERT）
+    'blackpig-task-list.mjs' = 181235  # q49 实测（START_TOOL_DESCRIPTION 去 task 必填矛盾）
+    'blackpig-budget.mjs' = 43080  # 2026-12-30 实测（1.2.16 slice 7 + q45：有效 token 折算 + 去 cached 显示）
     'blackpig-coverage-gate.mjs' = 14553  # 2026-12-27 实测（1.2.11：GATE_MESSAGE 精简）
-    'blackpig-msg-ack.mjs' =  34197  # 2026-12-27 实测（1.2.11：唤醒/图例文案精简）
+    'blackpig-msg-ack.mjs' =  33000  # 2026-12-27 实测（1.2.16 slice 4：不再注入 MSG-ACK-WAKE，仅内部记录）
     'blackpig-crash-reconcile.mjs' = 60042  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
     'blackpig-file-guard.mjs' = 213678  # 2026-12-27 实测（1.2.11：stale 提示文案精简）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   = 148473  # 2026-12-27 实测（1.2.10：ctx-high context required）
-    'subtalk.mjs'         = 92905  # 2026-12-27 实测（1.2.11：budget_add 描述加 BUDGET CHECK 指引）
+    'subtalk.mjs'         = 87791  # 2026-12-30 实测（slice 2 + q43：message 描述去重复句）
     'file-info.mjs'       = 40352  # 2026-12-27 实测（1.2.10：工具文案压缩）
     'section-mute.mjs'    =  18498  # 2026-12-27 实测（1.2.10：静音 tool:pty / tool:pty-panel）
     'compat.mjs'          = 78784  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'package.json'        = 1679  # 2026-12-27 实测（LF 入库口径）：version 1.2.10，files[] 29 项（含 blackpig-budget.mjs）；无 BOM
-    'README.md'           =  31324  # 2026-12-27 实测（当前文档；skipSizeCheck）
+    'package.json'        = 1898  # 2026-12-30 实测（q49：description 写全 1.2.16 能力；files[] 29 项；无 BOM）
+    'README.md'           = 39105  # 2026-12-30 实测（q49：1.2.16 亮点 + report_limit + 去 timeline 旧句；skipSizeCheck）
     'CHANGELOG.md'        = 189048  # 2026-12-27 实测（当前文档；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28868  # 记录值（2026-12-27 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
@@ -738,13 +738,13 @@ $personaNeedles = @(
     'spend it sparingly'
     'Ask for the answer, not the file'
     # 2026-12-18 q14 prompt compression: lock the compressed selection/permission semantics.
-    'skills:{indices:[...]}'
-    'Pure discussion: no index, no match.'
+    'Pure discussion: no index.'
     'Indices accept the integer or the `sNN` label in both `tools.indices` and `skills.indices`'
-    'For EVERY dispatch, including reuse'
-    'just before dispatch'
-    'passing that `tools.indices` and `task`'
-    'Only this session''s latest match is valid'
+    'For EVERY dispatch, call `blackpig_start_task` directly'
+    'there is no `match` step, no `matchFingerprint`, and no `preset` parameter'
+    'Only on `reuse_worker`, omit `tools`/`skills`: the reused worker keeps its frozen mode'
+    # 2026-12-30 q45：预算句最短同义（数字已折算、正常按它估预算）。
+    'Budget = effective tokens (cache hits already discounted ~1/50). Size normally.'
     'Money and confusion go to the user.'
     'paid retry needs a second confirmation'
     'only if the user explicitly asked for it'
@@ -755,6 +755,12 @@ $personaNeedles = @(
     'Report only what a subagent actually gave you and never upgrade an unverified claim into a fact you state to the user; never call a subagent stalled without evidence'
     # 2026-12-27 1.2.11：协调者 BUDGET-WAKE 后先向 worker 要 BUDGET CHECK，再决定追加额度。
     'On [BUDGET-WAKE]: send the worker a BUDGET CHECK (DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT); add only up to its justified NEED, and when granting state the must-finish items and what to cut.'
+    # 2026-12-27 1.2.16 slice 4 / q48：发言阀门（内部回合零面向用户文本）。
+    '**Speech gate**: on internal turns (subagent reports, plugin notices such as [BUDGET-WAKE]/[BUDGET-ALERT]/[IDLE-CHECK]), output NO user-facing text — zero words, no progress notes, no confirmation, no "收到".'
+    # 2026-12-30 1.2.16 slice 5：需求实体 R 口径（只在整体请求完成/需用户决定/用户发消息时说话）。
+    "Speak to the user ONLY when: you finish the user's overall request (report the result), you need the user to decide (ask_user_question / needs_user), or the user sent a message."
+    '**Requirements**: on every new user message call `blackpig_requirement({ text })` to restate it as `r<n>`'
+    '`blackpig_start_task` requires that `requirement`'
 )
 $personaBanned = @(
     'roster, not a liveness probe'
@@ -790,6 +796,8 @@ $personaBanned = @(
     'Never guess, reuse an old match, or fall back to a default.'
     'No format check proves a brief self-contained'
     'Compare later `targetState` with what you knew.'
+    'never treat it as a discount'
+    '**Budget figures count raw tokens**'
     'ask `blackpig_query` what exists'
     '**Then pick the reasoning effort and report shape for THIS dispatch'
 )
@@ -873,10 +881,10 @@ try {
         foreach ($allowNeed in @(
             'read_image', 'blackpig_file_info', 'blackpig_send_to_subagent', 'blackpig_stop_subagent',
             'subagent', 'subagent_fork', 'blackpig_start_task', 'blackpig_query',
-            'blackpig_progress_update',
+            'blackpig_progress_update', 'blackpig_requirement',
             'send_message', 'list_agents', 'interrupt_agent',
             'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
-            'ask_user_question', 'timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read', 'timeline_reply',
+            'ask_user_question',
             'present', 'exit_plan_mode',
             'create_goal', 'get_goal', 'update_goal'
         )) {
@@ -885,7 +893,7 @@ try {
         foreach ($allowForbidden in @('run_code', 'cua_run_code', 'blackpig_subagent_preset', 'blackpig_new_task_list')) {
             if ($coordinatorAllow -contains $allowForbidden) { [void]$personaProblems.Add("tool-registry-native allow 不得含 $allowForbidden") }
         }
-        if ($coordinatorAllow.Count -ne 27) { [void]$personaProblems.Add("tool-registry-native allow 应为 27 名，实际 $($coordinatorAllow.Count) 名") }
+        if ($coordinatorAllow.Count -ne 23) { [void]$personaProblems.Add("tool-registry-native allow 应为 23 名，实际 $($coordinatorAllow.Count) 名") }
     }
     if ($cordisRaw -match '(?m)^\s*-\s*(run_code|cua_run_code)\s*$') {
         [void]$personaProblems.Add('cordis.patch.yml 出现 run_code / cua_run_code 的列表条目行')
@@ -927,7 +935,7 @@ if ($personaProblems.Count -gt 0) {
     Report 'FAIL' '5/5' '人格/遮蔽静态断言' ($personaProblems -join '; ')
     [void]$script:verdicts.Add('人格/遮蔽静态断言未过')
 } else {
-    Report 'OK' '5/5' '人格/遮蔽静态断言' ("人格 $($personaParas.Count) 段；needle $($personaNeedles.Count) 全中；反断言 0；section-mute 已挂载；tool-registry-native allow 27 名（含 5 个 timeline_*，无 todo_write、旧 preset/new_task_list 名、run_code/cua_run_code）；tool-fs 只留 readImage（read/write/edit 关）、tool-fs-search 未挂")
+    Report 'OK' '5/5' '人格/遮蔽静态断言' ("人格 $($personaParas.Count) 段；needle $($personaNeedles.Count) 全中；反断言 0；section-mute 已挂载；tool-registry-native allow 23 名（无 timeline_*、todo_write、旧 preset/new_task_list 名、run_code/cua_run_code）；tool-fs 只留 readImage（read/write/edit 关）、tool-fs-search 未挂")
 }
 
 # -- 5b/5 offline-only copy gate (read-only; hit = FAIL, never WARN) -----------------
@@ -1145,49 +1153,38 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         if (-not $rosterText.Contains('near must be an absolute path or "*"; omit near (or pass an empty string) for the global tool/skill index.')) {
             [void]$worklogProblems.Add('blackpig_query 缺 near 修正后的拒错原文')
         }
-        # 2026-12-18 工具优先匹配 + grant 闸：常量 / 回执 / 只回 schema 字段的修复都要在。
+        # 2026-12-27 q33 slice 3：match 门禁/grant/fingerprint 已删；start_task 直接按 tools.indices 选最小模式。
         foreach ($needle in @(
-            "TOOL_FIRST_GRANTS_KEY = Symbol.for('dsh-blackpig-mode:tool-first-grants:v1')",
-            "import { createGrant, matchModes, rosterFingerprint, verifyGrant } from './tool-first-match.mjs'",
-            'if (args?.match !== undefined && args.match !== null && typeof args.match === ''object'')',
-            'const basic = verifyGrant(grant, {',
-            'match-preset-not-minimal',
-            'With no arguments/`{}` (or an empty match) it returns a one-line hint when the tool/skill index is already in your context',
-            '`match: {tools:{indices|names},skills?:{indices|names},task}`',
+            "import { matchModes } from './tool-first-match.mjs'",
+            'With no arguments/`{}` it returns a one-line hint when the tool/skill index is already in your context',
             '`near: <absolute path>`',
             '`near:"*"`',
             '`detail: <id>`',
             '`search: <keyword>`',
-            'Precedence: match → detail → search → near → tool index',
+            'Precedence: detail → search → near → tool index',
             '`reusable-worker-exists`',
             '`[truncated: ...]`',
             'may capture and write the tools cache',
-            'matchFingerprint',
             'reuseId',
             "const nearBlank = nearRaw === undefined || nearRaw === null || (typeof nearRaw === 'string' && nearRaw.trim() === '')",
-            # 2026-12-18 q16: no-arg guidance replaced by the two approved sentences.
-            'Dispatch with blackpig_start_task (tools.indices + task); matchFingerprint:',
-            'The grant is bound to this session + task + roster version; expires in 15 minutes or on restart; re-match if any changes.',
             'bidirectional prefix matching (a file matches workers recording its parent directory)',
             'Optional; empty/omitted falls back to the roster response (hint if already in context, full index otherwise); relative/non-string is refused.',
             'grandchildren require the full id',
             'at most 10 hits',
-            'returns every minimal covering mode + `matchFingerprint`;',
-            'Task slug; required; binds the match to that task.',
-            # 2026-12-26 新契约：blackpig_start_task 内部读名册匹配并固定选首个最小模式；
-            # 模型可见参数不再要求 match / matchFingerprint。
-            'Pass `tools.indices` (and/or `skills.indices`) from the numbered roster plus a structured `brief`; no mode was matched and nothing was dispatched.',
-            'const chosen = result.matched[0]',
-            'matched: [chosen.short], bootId: TOOL_FIRST_BOOT_ID',
+            # 2026-12-27 q33：start_task 直接按 tools.indices 选最小模式；reuse_worker 时 tools/skills 可省。
+            'Pass non-empty `tools.indices` from the numbered roster plus a structured `brief`; nothing was dispatched.',
+            'presetLabel = result.matched[0].short',
             'freshReason: ''new worker via blackpig_start_task; follow-ups reuse via blackpig_send_to_subagent''',
+            # 2026-12-27 1.2.16：start_task reuse_worker + task id = 任务清单条目 id。
+            'reuse_worker: args?.reuse_worker',
+            'reuseId: reuseWorker, reuseNewTask: true',
+            'reuse-mode-unknown',
+            'if (reuseNewTask)',
+            'worker-busy',
+            'worker-has-open-task',
+            'openTasksOfWorker(callerSessionId, resolved.id)',
+            'resetWorkerBudget({ childId: resolved.id, tokenLimit: budgetChoice.tokenLimit })',
             'model_index must be an integer from 1 to ${modelPool.length}',
-            # 2026-12-26 1.2.7：空 match 回退 + 空 tools/skills 不发 match 文案。
-            'function matchHasSelection(match)',
-            'if (matchHasSelection(args.match))',
-            'const hasEntry = (list) => Array.isArray(list) && list.some((raw) => (',
-            "typeof raw === 'string' ? raw.trim() !== '' : raw !== undefined && raw !== null",
-            'const result = matchModes(snapshot, args.match)',
-            'empty tools/skills (or only `task`) is ignored and falls back.',
             'Model pool (for model_index):',
             'await modelPoolRosterLines(ctx, sessionId, exec?.signal)',
             'const pool = await readRootModelPool(ctx, sessionId)',
@@ -1196,7 +1193,6 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             '? `; default=${catalog.defaultEffort}`',
             'lines.push(`${i + 1}. ${entry.provider}/${entry.model}${note}${efforts}`)',
             'blackpig-roster-index',
-            'match ignored: no tools/skills selected — using the roster fallback (hint if already in context, full index otherwise)',
             "return typeof sid === 'string' && sid !== '' ? 'sid:' + sid : agent",
             'storeRosterIndexText(agent, text)',
             'roster index agent/pre-step warm',
@@ -1209,9 +1205,7 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             "ctx.on('agent/pre-step', async (payload, next) => {",
             'renderRosterTextNow({ agent, signal: payload?.signal })',
             'rosterIndexInstalled.has(agent) || rosterIndexSessions.has(key)',
-            'With no arguments/`{}` (or an empty match) it returns a one-line hint when the tool/skill index is already in your context',
             'may capture and write the tools cache',
-            'Match numbered tools/skills; empty selection falls back to the index.',
             "result.nextAction || ''",
             'return { ...result, message: formatMatchReceipt(result, sessionId) }' # 这条应已被移除：下面做反断言
         )) {
@@ -1223,6 +1217,20 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         }
         # 2026-12-18 q15: old array example / old long receipts and param prose must stay gone.
         foreach ($legacy in @(
+            "TOOL_FIRST_GRANTS_KEY = Symbol.for('dsh-blackpig-mode:tool-first-grants:v1')",
+            "import { createGrant, matchModes, rosterFingerprint, verifyGrant } from './tool-first-match.mjs'",
+            'const basic = verifyGrant(grant, {',
+            'match-preset-not-minimal',
+            'matchHasSelection',
+            'toolFirstGrantsState',
+            'TOOL_FIRST_BOOT_ID',
+            'matchFingerprint',
+            'Minimal mode(s) covering the requested tools',
+            'Dispatch with blackpig_start_task (tools.indices + task); matchFingerprint:',
+            'The grant is bound to this session + task + roster version; expires in 15 minutes or on restart; re-match if any changes.',
+            '`match: {tools:{indices|names},skills?:{indices|names},task}`',
+            'Match numbered tools/skills; empty selection falls back to the index.',
+            'Precedence: match → detail → search → near → tool index',
             'blackpig_query({match:{tools:[<indices>],skills?:[<s-indices>]}})',
             'To dispatch: pass one of those mode-xxxxxxxx as preset, repeat this exact match object (including task), and include matchFingerprint:',
             'The grant is bound to this session + task + roster version; it expires after 15 minutes or a restart. Re-match if any of them changes.',
@@ -1250,9 +1258,8 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         }
         # 2026-12-18 q19: dedupe question/prompt/query, canonical nextAction; old short array examples gone.
         foreach ($needle in @(
-            '`match: {tools:{indices|names},skills?:{indices|names},task}` returns every minimal covering mode + `matchFingerprint`;',
-            'call blackpig_query() for the numbered tool/skill index, then resend with tools.indices and the brief',
-            'call blackpig_query({match:{tools:{indices:[...]},task:"<slug>"}}) first, then dispatch with matchFingerprint'
+            'call blackpig_query() for the numbered tool/skill index, then resend with tools.indices and the brief (or pass reuse_worker to reuse a frozen worker)',
+            'pass the full childSessionId as reuse_worker, or start a new worker with tools.indices'
         )) {
             if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 q19 断言 $needle") }
         }
@@ -1264,12 +1271,11 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         )) {
             if ($rosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含 q19 已删旧串: $legacy") }
         }
-        foreach ($legacy in @('near is required: pass the absolute path this job will touch', 'Required unless you pass `detail` or `search`.')) {
+        foreach ($legacy in @('near is required: pass the absolute path this job will touch', 'Required unless you pass `detail` or `search`.', 'no current match', 'Only this session''s latest match is valid', 're-match')) {
             if ($rosterText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含 q19 near 旧串: $legacy") }
         }
         # 2026-12-21 1.2.3: indices accept integer OR sNN string; unknown names are listed in the receipt.
         foreach ($needle in @(
-            "items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] }",
             'Array.isArray(result.unknownToolNames)',
             'Array.isArray(result.unknownSkillNames)',
             'Unknown tools: ${unknownTools.join('', '')} - not in the current roster.',
@@ -1348,11 +1354,10 @@ assert.ok(isRoster((await ask({ match: { tools: { indices: [] }, skills: { names
 assert.ok(isRoster((await ask({ match: { task: 't' } })).message), 'task-only roster')
 const near = await ask({ detail: '', match: { tools: { indices: [], names: [] }, skills: { indices: [], names: [] }, task: 't' }, near: '*', search: '' })
 assert.ok(near.ok === true && near.message.startsWith('No worker is currently recorded for this tree (the tree query succeeded'), 'empty match + near:* worker list')
-const valid = await ask({ match: { tools: { indices: [1] }, task: 't' } })
-assert.ok(valid.ok === true && valid.message.includes('Minimal mode(s)') && valid.message.includes('matchFingerprint: '), 'valid match')
-const unknown = await ask({ match: { tools: { indices: [999] }, task: 't' } })
-assert.ok(unknown.ok === false && unknown.reason === 'unknown-index' && typeof unknown.nextAction === 'string' && unknown.message.includes('Unknown tools: index 999'), 'unknown-index nextAction')
-console.log('RESULT: PASS (9/9)')
+assert.ok(!Object.keys(query.parameters.properties || {}).includes('match'), 'match parameter removed')
+const legacyMatch = await ask({ match: { tools: { indices: [1] }, task: 't' } })
+assert.ok(isRoster(legacyMatch.message) && !legacyMatch.message.includes('matchFingerprint:'), 'match arg ignored -> roster')
+console.log('RESULT: PASS (10/10)')
 '@
         $queryNode = Get-Command node -ErrorAction SilentlyContinue
         if (-not $queryNode) {
@@ -1390,7 +1395,7 @@ console.log('RESULT: PASS (9/9)')
         $guardV10Text = Get-Content -LiteralPath $guardV10Path -Raw -Encoding UTF8
         if (-not $guardV10Text.Contains("'blackpig_query'")) { [void]$worklogProblems.Add('guard-v10.mjs 的 DEFAULT_KEEP 缺 blackpig_query') }
         foreach ($timelineName in @('timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read', 'timeline_reply')) {
-            if (-not $guardV10Text.Contains("'$timelineName'")) { [void]$worklogProblems.Add("guard-v10.mjs 的 DEFAULT_KEEP 缺 $timelineName") }
+            if ($guardV10Text.Contains("'$timelineName'")) { [void]$worklogProblems.Add("guard-v10.mjs 的 DEFAULT_KEEP 仍含 $timelineName（q48 已要求移除 Timeline）") }
         }
         # 2026-12-23（rc.5 公开 API）：自制过滤 root（createFilteredRoot / setRoot / toolRootsOf /
         # releaseRoot / installCoordinatorRoot）已整段删除；收窄只靠 restrict({deny}) + guard()，
@@ -1668,7 +1673,8 @@ process.exit(failures === 0 ? 0 : 1)
     $pkgPatchPath = Join-Path $pkgDir 'cordis.patch.yml'
     if (Test-Path -LiteralPath $pkgPatchPath -PathType Leaf) {
         $pkgPatchText = Get-Content -LiteralPath $pkgPatchPath -Raw -Encoding UTF8
-        if (-not $pkgPatchText.Contains('- blackpig_query')) { [void]$worklogProblems.Add('包内 cordis.patch.yml 的 keep 缺 blackpig_query') }
+    if (-not $pkgPatchText.Contains('- blackpig_query')) { [void]$worklogProblems.Add('包内 cordis.patch.yml 的 keep 缺 blackpig_query') }
+    if (-not $pkgPatchText.Contains('- blackpig_requirement')) { [void]$worklogProblems.Add('包内 cordis.patch.yml 的 keep 缺 blackpig_requirement') }
     } else {
         [void]$worklogProblems.Add('包内 cordis.patch.yml 不存在')
     }
@@ -1713,6 +1719,19 @@ process.exit(failures === 0 ? 0 : 1)
             if (-not $subtalkText.Contains($needle)) { [void]$worklogProblems.Add("subtalk.mjs 缺 q19 保留句 $needle") }
         }
         if ($subtalkText.Contains($inputNeedle)) { [void]$worklogProblems.Add('blackpig_send_to_subagent 的 message 参数仍写着路径口径（应改写为 brief 正文口径）') }
+        # 2026-12-27 1.2.16 slice 2：send_to_subagent 去掉 task 入参，按 worker 自动解析未完成任务。
+        foreach ($needle in @(
+            'Follow-up / supplement for an already-dispatched unfinished task (resolves the worker\''s open task automatically); ',
+            'to start a new task use `blackpig_start_task` (optionally with `reuse_worker`). ',
+            'const openTaskIds = openTasksOfWorker(callerSessionId, targetId)',
+            'task-not-active',
+            'Use blackpig_start_task({ reuse_worker: '
+        )) {
+            if (-not $subtalkText.Contains($needle)) { [void]$worklogProblems.Add("subtalk.mjs 缺 q32 断言 $needle") }
+        }
+        foreach ($legacy in @('task-mismatch: task=', 'const shouldBindNew =', 'task-required: a direct send must name the durable task id')) {
+            if ($subtalkText.Contains($legacy)) { [void]$worklogProblems.Add("subtalk.mjs 仍含 q32 已删路径: $legacy") }
+        }
     }
 
     # (e2) bp-schedule 1.2.1：report_mode / reasoning_effort / 跨入口互斥 / inbox 未知 fail-closed / CLOSE 控制调用
@@ -1743,11 +1762,15 @@ process.exit(failures === 0 ? 0 : 1)
             'ledgerEvictedLine',
             'evictedSlugs',
             # 2026-12-26 新契约：内部匹配/单 worker/模型池与 deadlineMs 必填；report_mode 已删。
-            'Pass `tools.indices` (and/or `skills.indices`) from the numbered roster plus a structured `brief`; no mode was matched and nothing was dispatched.',
-            'const chosen = result.matched[0]',
-            'matched: [chosen.short], bootId: TOOL_FIRST_BOOT_ID',
+            'Pass non-empty `tools.indices` from the numbered roster plus a structured `brief`; nothing was dispatched.',
+            'presetLabel = result.matched[0].short',
             'freshReason: ''new worker via blackpig_start_task; follow-ups reuse via blackpig_send_to_subagent''',
             'model_index must be an integer from 1 to ${modelPool.length}',
+            'reuse_worker',
+            'reuseNewTask',
+            'worker-busy',
+            'worker-has-open-task',
+            'resetWorkerBudget({ childId: resolved.id, tokenLimit: budgetChoice.tokenLimit })',
             'deadlineMs is required on every dispatch: pass an explicit positive number of milliseconds. It has no default. Nothing was dispatched.',
             'deadlineMs: args?.deadlineMs',
             'budget: args?.budget,',
@@ -2191,12 +2214,25 @@ process.exit(failures === 0 ? 0 : 1)
             "NEW_TASK_LIST_TOOL = 'blackpig_start_task'",
             "export const PROGRESS_UPDATE_TOOL = 'blackpig_progress_update'",
             'Start ONE new worker (one per call)',
+            'numbered tools from the roster; the plugin picks the minimal mode automatically',
+            'With `reuse_worker`: omit `tools`/`skills` — the reused worker keeps its frozen mode',
+            "if (!hasTools && !reuseRequested) missingFields.push('tools')",
             "required: ['token_limit']",
             'REQUIRED to dispatch: `{ token_limit }` positive integer, no default',
             'deadlineMs: {',
             'REQUIRED to dispatch: positive ms deadline, no default; below 60000 becomes 60000.',
             'model_index: {',
             'REQUIRED to dispatch: 1-based index in the Model pool shown in the roster',
+            'reuse_worker: {',
+            'reuse_worker: args?.reuse_worker,',
+            'Optional: reuse an existing idle/finished worker (childSessionId or unique id8 prefix)',
+            'Optional: the task id is the task-list item id (auto-generated `q<n>` when omitted)',
+            'refused with `task-id-mismatch`',
+            'Optional: omit on a dispatch to auto-create one item',
+            'export function nextQuestionId(sessionId)',
+            'export function openTasksOfWorker(sessionId, childSessionId)',
+            'task-id-mismatch',
+            'Task ${taskId} created.',
             'deadlineMs is required (a positive number of milliseconds) and has no default; nothing was registered.',
             'deadline-required',
             "required: ['text', 'tokensUsed', 'tokenLimit', 'tokensRemaining', 'status', 'usageMissing']",
@@ -2227,7 +2263,37 @@ process.exit(failures === 0 ? 0 : 1)
             'armQuestionTimeoutSweep()',
             # 2026-12-23 面板续派 bug：accepted 续派命中 answered 条目时回退 checking、worker 回 running；dropped 仍跳过。
             "if (item.status === 'dropped') continue",
-            "item.status = 'checking'"
+            "item.status = 'checking'",
+            # 2026-12-30 1.2.16 slice 5：需求实体 R（工具/状态机/持久化/归属/进度）+ [GATE] 发言闸门两套文案。
+            "export const REQUIREMENT_TOOL = 'blackpig_requirement'",
+            'export function requirementsOf(sessionId, warn)',
+            'export function nextRequirementId(sessionId)',
+            'export function createRequirement(sessionId, text, options = {})',
+            'export function updateRequirementStatus(sessionId, args, options = {})',
+            'export function attachRequirementChild(sessionId, requirementId, taskId, options = {})',
+            'export function requirementProgressOf(row, sessionId)',
+            'export function requirementOutputOf(row, sessionId)',
+            'export function gateTextFor(sessionId, options = {})',
+            'export function markUserRequest(sessionId)',
+            'export function clearUserRequest(sessionId)',
+            'export function isUserTurn(sessionId)',
+            'Requirement ${id} created.',
+            '[GATE] New user request: call blackpig_requirement({ text }) first; start_task is refused without an open requirement.',
+            'reuse it if the same; else call blackpig_requirement({ text }) first.',
+            '[GATE] No open requirement: on internal turns output NO user-facing text — zero words, no progress notes; create one with blackpig_requirement({ text }).',
+            'Internal turn: output NO user-facing text — zero words, no progress notes; only call tools or end silently.',
+            'requirement-required',
+            'requirement-unknown',
+            'requirement-closed',
+            'requirement-status-invalid',
+            'requirement-unknown-id',
+            'requirement-text-required',
+            'REQUIRED: the open/working requirement `r<n>` this task belongs to',
+            'taskItem.parent = requirementRow.id',
+            'attachRequirementChild(sessionId, requirementRow.id, taskId, { warn })',
+            'name: REQUIREMENT_TOOL,',
+            'event?.type === ''user/message''',
+            'last.role === ''user'''
         )) {
             if (-not $taskListText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺 $needle") }
         }
@@ -2359,7 +2425,7 @@ process.exit(failures === 0 ? 0 : 1)
     if ((Test-Path -LiteralPath $smPath -PathType Leaf) -and (Test-Path -LiteralPath $smClientPath -PathType Leaf)) {
         $smText = Get-Content -LiteralPath $smPath -Raw -Encoding UTF8
         $smClient = Get-Content -LiteralPath $smClientPath -Raw -Encoding UTF8
-        foreach ($needle in @('function isValueId(value)', 'isValueId(value.provider)', 'isValueId(value.model)', '!isId(record.sessionId)', '!isId(payload.sessionId)', 'isValueId(record.provider)', 'isValueId(record.model)', 'MAX_NOTE_LENGTH = 80', 'export async function readRootModelPool(ctx, sessionId)', "endpoint === 'set-pool'", 'set-pool requires sessionId and models', 'Supported endpoints are get, set, clear, and set-pool.')) {
+        foreach ($needle in @('function isValueId(value)', 'isValueId(value.provider)', 'isValueId(value.model)', '!isId(record.sessionId)', '!isId(payload.sessionId)', 'isValueId(record.provider)', 'isValueId(record.model)', 'MAX_NOTE_LENGTH = 80', 'export async function readRootModelPool(ctx, sessionId)', "endpoint === 'set-pool'", 'set-pool requires sessionId and models', 'Supported endpoints are get, set, clear, set-pool, and set-selection.', 'poolSelection', 'set-selection requires sessionId and models', 'sessionPool: sessionPoolCopy(state, payload.sessionId)', 'const setSelection = (sessionId, models, validate)', 'sessionPoolCopy(next, sessionId)', 'selected model is not in the model pool')) {
             if (-not $smText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-subagent-model.mjs 缺模型值校验 needle $needle") }
         }
         # 旧路径式校验不得再用于 provider/model。
@@ -2378,13 +2444,30 @@ process.exit(failures === 0 ? 0 : 1)
         foreach ($legacy in @('grid-template-columns:28px 1fr auto', 'slice(0, 8) · ')) {
             if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含 panel layout 旧串 $legacy") }
         }
+        # 2026-12-30 1.2.16 slice 5：需求 R 面板（panelState requirements + parent；client 按 R 分组/未归需求/3s 轮询）。
+        foreach ($needle in @('requirements: requirementsOf(sessionId)', 'parent: typeof item?.parent === ''string''')) {
+            if (-not $smText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-subagent-model.mjs 缺 requirement panel needle $needle") }
+        }
+        foreach ($needle in @('data-requirement-id', 'data-requirement-status', '未归需求', 'requirements: data?.requirements', 'const reqGroups = new Map(reqs.map', 'reqGroups.get(parent).push(row)')) {
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 requirement panel needle $needle") }
+        }
+        foreach ($needle in @('setInterval(refresh, 3000)')) {
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺面板 3s 轮询刷新 needle $needle") }
+        }
+        $ctxReminderPath = Join-Path $pkgDir 'blackpig-ctx-reminder.mjs'
+        if (Test-Path -LiteralPath $ctxReminderPath -PathType Leaf) {
+            $ctxReminderText = Get-Content -LiteralPath $ctxReminderPath -Raw -Encoding UTF8
+            foreach ($needle in @("import { gateTextFor } from './blackpig-task-list.mjs'", "name: 'blackpig:speech-gate'", 'return id === undefined ? '''' : gateTextFor(id)')) {
+                if (-not $ctxReminderText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-ctx-reminder.mjs 缺 speech gate needle $needle") }
+            }
+        }
         # 2026-12-19 user-facing panel must not render the original request section, label or request text.
         # Durable per-task request binding stays in server data/RPC; only the panel view is removed.
         foreach ($legacy in @('原始请求', 'originalRequest', 'PANEL_SLUG}-taskSource', '来源：', 'distinctRequests', '依据', '理由', 'basis')) {
             if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍渲染原始请求字段 $legacy") }
         }
         # 2026-12-19 display-only grouping（取代全局 newest-first）：未决先于已关闭，组内按创建索引倒序；源顺序/索引/计数/存储不改。
-        foreach ($needle in @('const panelDisplayGroup = item => {', "return status === 'answered' || status === 'dropped' ? 'closed' : 'unresolved';", '.map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))', "a.group === 'unresolved' ? -1 : 1", "'data-display-group': group", 'orderedItems.map(({ it, index, group }) => panelTaskRowNode(it, index, group, onOpenWorker, treeRunning))', 'const treeRunning = orderedItems.some(({ it }) =>', '已回报·树内另有运行中 worker')) {
+        foreach ($needle in @('const panelDisplayGroup = item => {', "return status === 'answered' || status === 'dropped' ? 'closed' : 'unresolved';", '.map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))', "a.group === 'unresolved' ? -1 : 1", "'data-display-group': group", 'unassigned.map(({ it, index, group }) => panelTaskRowNode(it, index, group, onOpenWorker, treeRunning))', 'const treeRunning = orderedItems.some(({ it }) =>', '已回报·树内另有运行中 worker')) {
             if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 panel grouping needle $needle") }
         }
         if ($smClient.Contains('.sort((a, b) => b.index - a.index)')) { [void]$worklogProblems.Add('client.js 仍是全局 newest-first 排序（新口径要求 unresolved 先于 closed）') }
@@ -2409,7 +2492,8 @@ process.exit(failures === 0 ? 0 : 1)
             'const panelWorkerNodes = (item, onOpenWorker) => {',
             'const panelTaskRowNode = (it, index, group, onOpenWorker, treeRunning = false) => {',
             'const panelDialogHead = sessionId =>',
-            'const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker, reminder }) => {',
+        'const panelDialogBody = ({ err, openError, orderedItems, onOpenWorker, reminder, unattachedRunning, requirements }) => {',
+            '正在运行（未挂任务）',
             "'data-unresolved-count': counts.unresolved",
             "'data-answered-count': counts.answered",
             "'data-dropped-count': counts.dropped",
@@ -2428,10 +2512,13 @@ process.exit(failures === 0 ? 0 : 1)
             'data-budget-tokens-line',
             'call(''get'', { sessionId })',
             'Array.isArray(data?.pool)',
-            'call(''set-pool'', { sessionId, models })',
+            'call(''set-pool'', { sessionId, models: globalModels })',
+            'call(''set-selection'', { sessionId, models: selectionModels })',
+            'data?.sessionPool',
+            'noteDraft',
             'poolEntryOfClient',
             '留句备注（给大脑参考，不是硬规则）',
-            '可多选模型；每模型可单独设推理等级与备注。备注只给大脑参考，不是硬规则，也不会进入 worker 提示词。',
+            '可多选模型：勾选与推理等级只对当前会话生效；备注全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。',
             '已选 ${draft.length} 个模型'
         )) {
             if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 1.2.2 面板 needle $needle") }
@@ -2508,7 +2595,7 @@ process.exit(failures === 0 ? 0 : 1)
     # roster 必须接上台账的四个入口，且 CLOSE 判定排在 duplicate-task 之前
     if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
         $rosterMissions = Get-Content -LiteralPath $rosterPath -Raw -Encoding UTF8
-        foreach ($needle in @("from './blackpig-missions.mjs'", 'recordDispatch(', 'unclosedBlock(', 'ledgerEvictedLine(', 'MISSIONS_ITEMS_MAX', 'const chosen = result.matched[0]', 'return delegate({')) {
+        foreach ($needle in @("from './blackpig-missions.mjs'", 'recordDispatch(', 'unclosedBlock(', 'ledgerEvictedLine(', 'MISSIONS_ITEMS_MAX', 'presetLabel = result.matched[0].short', 'return delegate({')) {
             if (-not $rosterMissions.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺任务台账接入 $needle") }
         }
         # 2026-12-26 新契约：CLOSE 控制路径已删（结项走 blackpig_progress_update）；
@@ -2516,7 +2603,7 @@ process.exit(failures === 0 ? 0 : 1)
         if ($rosterMissions.Contains('parseCloseDirective(') -or $rosterMissions.Contains('closeMission(')) {
             [void]$worklogProblems.Add('blackpig-roster.mjs 仍调用已删除的 CLOSE 控制路径（CLOSE 只在 blackpig_progress_update 结项）')
         }
-        $chooseAt = $rosterMissions.IndexOf('const chosen = result.matched[0]')
+        $chooseAt = $rosterMissions.IndexOf('presetLabel = result.matched[0].short')
         $delegateAt = $rosterMissions.IndexOf('return delegate({')
         if ($chooseAt -lt 0 -or $delegateAt -lt 0 -or $chooseAt -gt $delegateAt) {
             [void]$worklogProblems.Add('blackpig-roster.mjs 的内部匹配选模（chosen）没有排在 delegate 之前')
@@ -2625,6 +2712,11 @@ process.exit(failures === 0 ? 0 : 1)
             'export function initialBudgetRecord({ tokenLimit } = {})',
             'export function beginWorkerBudget(',
             'export function addWorkerBudget(',
+            'export function resetWorkerBudget({ childId, tokenLimit } = {})',
+            'record.overLimitCount = 0',
+            'export const CACHE_READ_RATIO = 0.02',
+            'parts.effective = Math.round(parts.input + parts.cacheWrite + parts.output + parts.cacheRead * CACHE_READ_RATIO)',
+            'tokens${usageGapOf(record)}',
             'export function tokenPartsOfUsage(usage)',
             '[''inputTokens'', ''input'']',
             '[''cacheReadTokens'', ''cacheRead'']',
@@ -2634,7 +2726,7 @@ process.exit(failures === 0 ? 0 : 1)
             'record.tokensCacheRead += parts.cacheRead',
             'record.tokensCacheWrite += parts.cacheWrite',
             'record.tokensOutput += parts.output',
-            'record.tokens += parts.total',
+            'record.tokens += parts.effective',
             'used >= limit * BUDGET_WARN_RATIO',
             'export function budgetOverLimit(record)',
             'export function budgetStatusOf(record)',
@@ -2644,22 +2736,24 @@ process.exit(failures === 0 ? 0 : 1)
             'export function settleWorkerBudget(childSessionId)',
             'export function coordinatorWakeText(record, overCount',
             'overCount >= OVER_LIMIT_WARN_COUNT',
-            'Over-limit ×${overCount} on this worker — reconsider your budget estimate, or split/re-scope the brief (or reassign).',
-            'Session over-limit wakes: ${totalCount} — reconsider the dispatch strategy and per-worker budget sizing.',
+            'Over-limit ×${overCount} — reconsider budget estimate or split the brief.',
+            'Session over-limit wakes: ${totalCount} — reconsider dispatch strategy/budget.',
             'const totalCount = budgetState().overLimitTotal + 1',
             'record.overLimitCount = overCount >= OVER_LIMIT_WARN_COUNT ? 0 : overCount',
             'budgetState().overLimitTotal = totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount',
             'if (record.coordWoken === true || !budgetOverLimit(record)) return false',
-            '[BUDGET-WAKE] Worker ${id8} over limit: ${figures.used}/${figures.limit} (over by ${over}). ${verdict}',
-            '[BUDGET-WAKE] Worker ${id8} at limit: ${figures.used}/${figures.limit} (no overage). ${verdict}',
-            'Auto-sent it a BUDGET CHECK — its reply follows; add only up to its NEED.',
-            'Auto BUDGET CHECK FAILED (${String(check.reason ?? ''send failed'')}) — ask it yourself.',
+            '[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit}: ${verdict}',
+            'auto BUDGET CHECK failed (${String(check.reason ?? ''send failed'')}) — ask it yourself.',
+            'if (record.reminderSent === true) return false',
+            'if (pendingId !== '''' && pendingCheck.has(pendingId)) return false',
+            'if (failReason === '''' || failReason === ''worker not live'' || failReason.startsWith(''worker settled'')) return false',
             'Over your limit you will be auto-asked for a BUDGET CHECK: answer DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.',
             'export function autoBudgetCheckText(record)',
-            '[BUDGET CHECK] You are over your token limit: ${figures.used}/${figures.limit} (over by ${over}).',
-            'Reply to the coordinator now (≤6 lines): DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.',
+            '[BUDGET CHECK] Over limit ${figures.used}/${figures.limit}${overNote}.',
+            'Reply now (≤6 lines): DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.',
             'export function budgetAlertText(record)',
-            '[BUDGET-ALERT] Worker ${id8} over limit (${figures.used}/${figures.limit}) but no BUDGET CHECK reply received — review its report, ask it, or decide.',
+            '[BUDGET-ALERT] ${id8} over limit ${figures.used}/${figures.limit}: no BUDGET CHECK reply — review, ask, or decide.',
+            'effective = input + cacheWrite + output + round(cacheRead × 0.02)',
             'const ensureAutoBudgetCheck = (record, allowAttempt = true) => {',
             'const budgetAlert = (record, why) => {',
             'const budgetCheckTimers = new Map()',

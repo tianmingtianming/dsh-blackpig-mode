@@ -552,47 +552,20 @@ export function apply(ctx, config) {
     try { return typeof ctx.get === 'function' ? ctx.get('agents') : undefined } catch { return undefined }
   }
   /**
-   * 超时那一刻唤醒发送方。
+   * 超时那一刻的「唤醒」处理。
    *
-   * **判重只看 `record.wakeSentAt`**（不是 `warnedAt`）：`warnedAt` 是「快照标记」的
-   * 时间戳、`wakeSentAt` 是「真发出去过」的时间戳，两者分开才能分辨
-   * 「标记了但没发（busy/unreachable）」与「发了」—— 前者允许下一轮再试一次，
-   * 后者绝不重发。同一 messageId 最多唤醒一次（V2 判据）。
-   *
-   * 全过程兜错：唤醒是提醒，sweep 是本体，提醒失败不许影响本体。
+   * 2026-12-27（1.2.16）：不再向协调者 followup 注入 `[MSG-ACK-WAKE]` 提示。
+   * 未认领/超时状态仍由 runtime-context 快照、面板与 trace 展示（内部记录即可）；
+   * 这里只把 `wakeSentAt` 记一次，避免每轮 sweep 重复扫描，且不产生任何发给
+   * 协调者的 user 消息。判重仍只看 `wakeSentAt`。
    */
   const wakeSender = (record, now) => {
     if (typeof record.wakeSentAt === 'number') return 'already'
-    const verdict = wakeability(agentsOf(), record.senderId)
-    // 跳过只记一次：`sweepMs` 一 tick 一次，而 `retainMs` 可能让同一条重试几十轮，
-    // 每轮一行 trace 会把日志刷满（V3 实测 5 条同一句）。状态变了才会再记。
-    const noteSkip = (why) => {
-      const line = `wake skip ${record.messageId}: ${why}`
-      if (record.wakeSkipLogged === line) return
-      record.wakeSkipLogged = line
-      trace(line)
-    }
-    if (verdict.verdict === 'unreachable') {
-      // 不是失败、也不算已发：下一轮 sweep 还会再判（发送方可能只是暂时不在表里）。
-      noteSkip(verdict.why)
-      return 'skip'
-    }
-    if (verdict.verdict === 'busy') {
-      noteSkip(`sender busy (${verdict.why})`)
-      return 'skip'
-    }
-    const label = prefixOf(record.messageId, 8)
-    try {
-      verdict.agent.followup(noticeMessage(wakeTextOf(label, timeoutMs)))
-    } catch (error) {
-      trace(`wake failed ${record.messageId}: ${error instanceof Error ? error.message : String(error)}`)
-      return 'fail'
-    }
     record.wakeSentAt = now
     record.wakeTries = (Number.isFinite(record.wakeTries) ? record.wakeTries : 0) + 1
     record.wakeSkipLogged = undefined
-    trace(`wake sent ${record.messageId} (sender ${record.senderId}, label ${label}) — self-followup OK`)
-    return 'sent'
+    trace(`wake suppressed ${record.messageId} (sender ${record.senderId}) — no coordinator followup`)
+    return 'suppressed'
   }
 
   const sweep = () => {

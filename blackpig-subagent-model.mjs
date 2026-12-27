@@ -17,7 +17,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { taskListOf, legacyRequestForTurn } from './blackpig-task-list.mjs';
+import { taskListOf, legacyRequestForTurn, requirementOutputOf, requirementsOf } from './blackpig-task-list.mjs';
 import { ceilingOfOverride } from './blackpig-effort-ceiling.mjs';
 import { budgetSummaryOf } from './blackpig-budget.mjs';
 
@@ -40,7 +40,7 @@ const MAX_NOTE_LENGTH = 80;
 // to the direct parent rather than risking an unbounded or cyclic walk.
 const MAX_PARENT_WALK = 64;
 const STATE_DIR_PARTS = [DATA_CATEGORY, 'dsh-blackpig-mode', 'subagent-models'];
-const EMPTY_STATE = () => ({ overrides: new Map(), seen: new Set(), pool: new Map() });
+const EMPTY_STATE = () => ({ overrides: new Map(), seen: new Set(), pool: new Map(), selections: new Map() });
 
 function modelKeyOf(provider, model) {
   return JSON.stringify([provider, model]);
@@ -73,6 +73,67 @@ function poolCopy(state) {
     ...(typeof entry.reasoningEffort === 'string' ? { reasoningEffort: entry.reasoningEffort } : {}),
     ...(typeof entry.note === 'string' && entry.note !== '' ? { note: entry.note } : {}),
   }));
+}
+
+// One entry of a per-session pool selection: a model that must exist in the
+// global pool, with an optional per-session reasoning effort override. Notes
+// are never per-session; they stay on the global pool entry.
+function selectionEntryOf(value) {
+  if (!isRecord(value)) return null;
+  if (!Object.keys(value).every(key => key === 'provider' || key === 'model' || key === 'reasoningEffort')) return null;
+  if (!isValueId(value.provider) || !isValueId(value.model)) return null;
+  if (value.reasoningEffort !== undefined
+    && (typeof value.reasoningEffort !== 'string' || value.reasoningEffort.length === 0)) return null;
+  return {
+    provider: value.provider,
+    model: value.model,
+    ...(typeof value.reasoningEffort === 'string' ? { reasoningEffort: value.reasoningEffort } : {}),
+  };
+}
+
+function selectionCopy(entries) {
+  return entries.map(entry => ({
+    provider: entry.provider,
+    model: entry.model,
+    ...(typeof entry.reasoningEffort === 'string' ? { reasoningEffort: entry.reasoningEffort } : {}),
+  }));
+}
+
+function normalizeSelectionInput(models) {
+  if (!Array.isArray(models) || models.length > MAX_POOL_MODELS) return null;
+  const out = [];
+  const keys = new Set();
+  for (const raw of models) {
+    const entry = selectionEntryOf(raw);
+    if (entry === null) return null;
+    const key = modelKeyOf(entry.provider, entry.model);
+    if (keys.has(key)) return null;
+    keys.add(key);
+    out.push(entry);
+  }
+  return out;
+}
+
+// The pool a given root session actually sees: its saved selection filters the
+// global pool (global order kept, unselected models dropped) and each selected
+// entry's own reasoning effort replaces the global one. A missing or empty
+// selection falls back to the whole global pool.
+function sessionPoolCopy(state, sessionId) {
+  const selection = state.selections.get(sessionId);
+  if (!Array.isArray(selection) || selection.length === 0) return poolCopy(state);
+  const chosen = new Map(selection.map(entry => [modelKeyOf(entry.provider, entry.model), entry]));
+  const out = [];
+  for (const entry of state.pool.values()) {
+    const selected = chosen.get(modelKeyOf(entry.provider, entry.model));
+    if (selected === undefined) continue;
+    out.push({
+      provider: entry.provider,
+      model: entry.model,
+      ...(typeof selected.reasoningEffort === 'string' ? { reasoningEffort: selected.reasoningEffort } : {}),
+      ...(typeof entry.note === 'string' && entry.note !== '' ? { note: entry.note } : {}),
+    });
+  }
+  return out;
 }
 
 function normalizePoolInput(models) {
@@ -226,7 +287,7 @@ function toStoredState(raw) {
   }
   const allowedTop = raw.version === 1
     ? ['format', 'version', 'selected', 'seen']
-    : ['format', 'version', 'selected', 'seen', 'pool'];
+    : ['format', 'version', 'selected', 'seen', 'pool', 'poolSelection'];
   if (!Object.keys(raw).every(key => allowedTop.includes(key))) {
     throw new Error('unexpected fields');
   }
@@ -252,6 +313,15 @@ function toStoredState(raw) {
     if (!isId(id) || state.seen.has(id)) throw new Error('invalid or duplicate seen session ID');
     state.seen.add(id);
   }
+  if (raw.version !== 1 && raw.poolSelection !== undefined) {
+    if (!isRecord(raw.poolSelection)) throw new Error('invalid pool selection map');
+    for (const [sessionId, entries] of Object.entries(raw.poolSelection)) {
+      if (!isId(sessionId) || !Array.isArray(entries)) throw new Error('invalid pool selection entry');
+      const normalized = normalizeSelectionInput(entries);
+      if (normalized === null) throw new Error('invalid pool selection entry');
+      state.selections.set(sessionId, normalized);
+    }
+  }
   if (raw.version === 1) {
     // Upgrade a v1 single root selection into a one-model pool without losing
     // the per-root override or its reasoning ceiling.
@@ -276,6 +346,14 @@ function toStoredState(raw) {
         throw new Error('override model is not in the model pool');
       }
     }
+    // A session may only select models that exist in the global pool.
+    for (const entries of state.selections.values()) {
+      for (const entry of entries) {
+        if (!state.pool.has(modelKeyOf(entry.provider, entry.model))) {
+          throw new Error('selected model is not in the model pool');
+        }
+      }
+    }
   }
   // Reject phantom entries hidden behind the ignored enumeration properties.
   if (records !== raw.selected.length + raw.seen.length) throw new Error('unexpected fields');
@@ -286,8 +364,13 @@ function serialize(state) {
   const selected = [...state.overrides.entries()]
     .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
     .map(([sessionId, selection]) => ({ sessionId, ...selection }));
+  const poolSelection = {};
+  for (const sessionId of [...state.selections.keys()].sort()) {
+    const entries = state.selections.get(sessionId);
+    if (Array.isArray(entries) && entries.length > 0) poolSelection[sessionId] = selectionCopy(entries);
+  }
   return `${JSON.stringify({ format: FORMAT, version: FORMAT_VERSION,
-    selected, seen: [...state.seen].sort(), pool: poolCopy(state) }, null, 2)}\n`;
+    selected, seen: [...state.seen].sort(), pool: poolCopy(state), poolSelection }, null, 2)}\n`;
 }
 
 async function replaceFile(path, contents) {
@@ -346,9 +429,12 @@ export async function readRootModelOverride(ctx, sessionId) {
 }
 
 /**
- * Read the global multi-select model pool, with each model's optional
- * reasoning effort and brain-reference note. Read-only; an unreadable store
- * behaves like an empty pool, exactly as no UI selection does.
+ * Read the multi-select model pool as seen by one root session: the session's
+ * saved selection filters the global pool (global order kept, unselected
+ * models dropped; each selected entry may carry its own reasoning effort),
+ * while the brain-reference note always comes from the global pool entry.
+ * Missing/empty selection falls back to the whole global pool. Read-only; an
+ * unreadable store behaves like an empty pool, exactly as no UI selection does.
  */
 export async function readRootModelPool(ctx, sessionId) {
   if (!isId(sessionId)) return null;
@@ -369,7 +455,7 @@ export async function readRootModelPool(ctx, sessionId) {
   try {
     const source = await readFile(join(directoryPath, 'overrides.json'), 'utf8');
     const state = toStoredState(JSON.parse(source.replace(/^\uFEFF/, '')));
-    return poolCopy(state);
+    return sessionPoolCopy(state, sessionId);
   } catch {
     return null;
   }
@@ -581,7 +667,10 @@ export function apply(ctx) {
       const next = await ensureState();
       if (disposed || path === undefined) throw new Error('plugin is shutting down');
       if (!isRecord(next)) throw new Error('store load failed');
-      const candidate = { overrides: new Map(next.overrides), seen: new Set(next.seen), pool: new Map(next.pool) };
+      const candidate = {
+        overrides: new Map(next.overrides), seen: new Set(next.seen), pool: new Map(next.pool),
+        selections: new Map([...next.selections].map(([id, entries]) => [id, selectionCopy(entries)])),
+      };
       mutator(candidate);
       validate(candidate);
       await mkdir(dirname(path), { recursive: true });
@@ -612,12 +701,18 @@ export function apply(ctx) {
   const clear = (sessionId, validate) => commitReplacing(next => { next.overrides.delete(sessionId); }, validate);
   const setPool = (models, validate) => commitReplacing(next => {
     next.pool = new Map(models.map(entry => [modelKeyOf(entry.provider, entry.model), entry]));
+    // Prune every session selection down to the models that still exist in
+    // the new global pool; an emptied selection reverts to the whole pool.
+    for (const [sessionId, entries] of [...next.selections.entries()]) {
+      const kept = entries.filter(entry => next.pool.has(modelKeyOf(entry.provider, entry.model)));
+      if (kept.length === 0) next.selections.delete(sessionId);
+      else next.selections.set(sessionId, kept);
+    }
     // Keep every persisted root override inside the new global pool and sync
-    // its effort to the user's per-model setting. Removed models drop their
-    // now-invalid root default (and therefore its ceiling) rather than leaving
-    // a dangling selection that dispatch could still use.
+    // its effort to what that session sees (per-session effort wins).
     for (const [sessionId, override] of [...next.overrides.entries()]) {
-      const entry = next.pool.get(modelKeyOf(override.provider, override.model));
+      const entry = sessionPoolCopy(next, sessionId)
+        .find(candidate => candidate.provider === override.provider && candidate.model === override.model);
       if (entry === undefined) { next.overrides.delete(sessionId); continue; }
       next.overrides.set(sessionId, {
         provider: entry.provider,
@@ -625,6 +720,16 @@ export function apply(ctx) {
         ...(typeof entry.reasoningEffort === 'string' ? { reasoningEffort: entry.reasoningEffort } : {}),
       });
     }
+  }, validate);
+  const setSelection = (sessionId, models, validate) => commitReplacing(next => {
+    // A model picked from the catalog for this session is added to the global
+    // pool (catalog) if missing; the selection itself stays per-session.
+    for (const entry of models) {
+      const key = modelKeyOf(entry.provider, entry.model);
+      if (!next.pool.has(key)) next.pool.set(key, { provider: entry.provider, model: entry.model });
+    }
+    if (models.length === 0) next.selections.delete(sessionId);
+    else next.selections.set(sessionId, selectionCopy(models));
   }, validate);
 
   function liveSessionOf(sessionId) {
@@ -706,7 +811,7 @@ export function apply(ctx) {
 
   async function rpc(ctx, endpoint, payload) {
     if (!isRecord(payload) || !isId(payload.sessionId)) return failure('invalid-request', 'A valid sessionId is required.');
-    if (endpoint === 'get' || endpoint === 'set' || endpoint === 'clear' || endpoint === 'set-pool') {
+    if (endpoint === 'get' || endpoint === 'set' || endpoint === 'clear' || endpoint === 'set-pool' || endpoint === 'set-selection') {
       let allowed = false;
       try { allowed = await isBlackpigRoot(payload.sessionId); } catch { allowed = false; }
       if (!allowed) {
@@ -719,6 +824,7 @@ export function apply(ctx) {
       return result({
         selection: offlineCopy(state.overrides.get(payload.sessionId) ?? null),
         pool: poolCopy(state),
+        sessionPool: sessionPoolCopy(state, payload.sessionId),
       });
     }
     if (endpoint === 'set') {
@@ -779,7 +885,31 @@ export function apply(ctx) {
         return failure('save-failed', 'Could not write the model pool.');
       }
     }
-    return failure('unknown-endpoint', 'Supported endpoints are get, set, clear, and set-pool.');
+    if (endpoint === 'set-selection') {
+      if (Object.keys(payload).length !== 2 || !Object.prototype.hasOwnProperty.call(payload, 'models')) {
+        return failure('invalid-request', 'set-selection requires sessionId and models: an array of {provider, model, optional reasoningEffort} for this session (notes stay global via set-pool).');
+      }
+      const models = normalizeSelectionInput(payload.models);
+      if (models === null) {
+        return failure('invalid-request', 'models must contain at most 32 unique provider/model entries; each allows only provider, model and optional non-empty reasoningEffort.');
+      }
+      try {
+        await setSelection(payload.sessionId, models, next => {
+          const saved = next.selections.get(payload.sessionId) ?? [];
+          if (saved.length !== models.length) throw new Error('model selection was not persisted');
+          for (const model of models) {
+            const found = saved.find(entry => entry.provider === model.provider && entry.model === model.model);
+            if (found === undefined || found.reasoningEffort !== model.reasoningEffort) throw new Error('model selection entry was not persisted');
+            if (!next.pool.has(modelKeyOf(model.provider, model.model))) throw new Error('selected model is outside the model pool');
+          }
+        });
+        return result({ ok: true });
+      } catch (error) {
+        warn(ctx, 'could not save the model selection', error);
+        return failure('save-failed', 'Could not write the model selection.');
+      }
+    }
+    return failure('unknown-endpoint', 'Supported endpoints are get, set, clear, set-pool, and set-selection.');
   }
 
   ctx.effect(() => () => { disposed = true; }, 'blackpig-subagent-model: lifetime');
@@ -954,10 +1084,67 @@ export function apply(ctx) {
         text: String(item?.text ?? ''),
         status: String(item?.status ?? 'open'),
         request: bound,
+        parent: typeof item?.parent === 'string' && item.parent !== '' ? item.parent : '',
         ...(typeof item?.note === 'string' && item.note !== '' ? { note: item.note } : {}),
         workers,
       };
     });
+    // 正在运行、但没有挂在任何任务条目 workers 里的子 worker（例如任务已结项、
+    // worker 仍在跑，或刚被唤醒）：单列出来，避免面板漏看运行中的活。
+    const attachedChildIds = new Set();
+    for (const item of items) {
+      for (const w of item.workers) {
+        if (w.childSessionId !== '') attachedChildIds.add(w.childSessionId);
+      }
+    }
+    const labelOfPanelAgent = (agent) => {
+      try {
+        const projections = (typeof ctx.get === 'function' ? ctx.get('sessionProjections') : undefined) ?? ctx.sessionProjections;
+        const session = agent?.session;
+        if (projections !== undefined && projections !== null && session !== undefined && session !== null
+          && typeof projections.getProjections === 'function') {
+          const label = projections.getProjections(session, ['subagent'])?.values?.subagent?.label;
+          if (typeof label === 'string' && label !== '') return label;
+        }
+      } catch { /* label is optional */ }
+      const header = agent?.session?.header ?? {};
+      for (const key of ['label', 'title']) {
+        if (typeof header[key] === 'string' && header[key] !== '') return header[key];
+      }
+      return '';
+    };
+    const unattachedRunning = [];
+    let liveAgents = [];
+    try { liveAgents = typeof liveAgentsForPanel?.list === 'function' ? liveAgentsForPanel.list() : []; } catch { liveAgents = []; }
+    for (const agent of Array.isArray(liveAgents) ? liveAgents : []) {
+      if (agent === null || typeof agent !== 'object') continue;
+      const childId = String(agent?.id ?? '');
+      if (childId === '' || childId === sessionId || attachedChildIds.has(childId)) continue;
+      const status = typeof agent.status === 'string' ? agent.status : '';
+      const fiberState = typeof agent?.fiber?.state === 'string' ? agent.fiber.state : '';
+      if (status !== 'running' && fiberState !== 'running') continue;
+      let node = agent;
+      let underThisRoot = false;
+      for (let depth = 0; depth < 32 && node !== null && typeof node === 'object'; depth += 1) {
+        const header = node?.session?.header ?? {};
+        const parentId = typeof header.parentSession === 'string' ? header.parentSession : '';
+        if (parentId === '') break;
+        if (parentId === sessionId) { underThisRoot = true; break; }
+        let parentAgent;
+        try { parentAgent = liveAgentsForPanel?.get?.(parentId); } catch { parentAgent = undefined; }
+        if (parentAgent === undefined || parentAgent === null) break;
+        node = parentAgent;
+      }
+      if (!underThisRoot) continue;
+      const budget = budgetSummaryOf(childId);
+      unattachedRunning.push({
+        childId,
+        id8: childId.slice(0, 8),
+        label: labelOfPanelAgent(agent),
+        status: 'running',
+        ...(budget === undefined ? {} : { budget }),
+      });
+    }
     const requests = [];
     for (const item of items) {
       if (item.request !== '' && !requests.includes(item.request)) requests.push(item.request);
@@ -965,7 +1152,9 @@ export function apply(ctx) {
     return {
       sessionId,
       originalRequest: requests.join('\n'),
+      requirements: requirementsOf(sessionId).map((row) => requirementOutputOf(row, sessionId)),
       items,
+      unattachedRunning,
     };
   }
 

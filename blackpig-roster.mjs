@@ -59,6 +59,7 @@ import {
   budgetDisplayLineFor,
   initialBudgetRecord,
   normalizeBudget,
+  resetWorkerBudget,
 } from './blackpig-budget.mjs'
 // 批次 2（改动 11）：`blackpig_query` 的 `near` 模式直接读记账员的记录。
 // 这里 import 的是**叶子式**函数（`readWorklogOf` / `WORKLOG_TTL_MS` / `WORKLOG_ITEMS_MAX`，
@@ -72,6 +73,7 @@ import {
   applyUpdates,
   inheritableQuestionOf,
   noteDispatchWithoutLedger,
+  openTasksOfWorker,
   questionIdsOf,
   questionItemOf,
   QUESTION_WORKER_RUNNING,
@@ -81,7 +83,7 @@ import {
   resolveQuestionDeadlineMs,
 } from './blackpig-task-list.mjs'
 // 工具优先匹配（提案，2026-12-18）：纯函数模块，无 ctx/fs/host 依赖。
-import { createGrant, matchModes, rosterFingerprint, verifyGrant } from './tool-first-match.mjs'
+import { matchModes } from './tool-first-match.mjs'
 import {
   isTaskBoundToChild,
   occupancyDecision,
@@ -127,24 +129,6 @@ function ledgerEvictedLine(recorded) {
 }
 
 /**
- * 工具优先派活的 grant 表：进程内、按会话 id 索引。
- * - 首次派活也必须先 `blackpig_query({match})` 拿到 grant，无 grant 一律拒（含 reuseId 路径）。
- * - grant 绑定 session + task + 所需编号 + 名册指纹 + 启动 bootId；过期 / 重启 / 变更都要重新匹配。
- * - 用 Symbol.for 是因为同一进程 preset scope 可能 apply 多次（HMR）；不进磁盘。
- */
-const TOOL_FIRST_GRANTS_KEY = Symbol.for('dsh-blackpig-mode:tool-first-grants:v1')
-const TOOL_FIRST_BOOT_ID = createHash('sha256').update(String(process.pid) + ':' + String(Date.now()), 'utf8').digest('hex').slice(0, 12)
-function toolFirstGrantsState() {
-  const bag = globalThis
-  let state = bag[TOOL_FIRST_GRANTS_KEY]
-  if (!state || typeof state !== 'object' || !(state.grants instanceof Map)) {
-    state = { grants: new Map() }
-    bag[TOOL_FIRST_GRANTS_KEY] = state
-  }
-  return state
-}
-
-/**
  * 改动 9：预设短码 —— `sha256(String(presetId))` 的前 8 位小写十六进制。
  *
  * 确定性：同一个真实 preset id 在任意进程、任意时刻都得到同一个短码；不引入随机数。
@@ -173,8 +157,8 @@ export const name = 'blackpig-roster'
 /**
  * 首次派活的安全入口：`blackpig_start_task`（由 `blackpig-task-list` 注册）内部调用。
  *
- * 本模块不再注册旧派活工具：模型只看到 `blackpig_start_task`，名册匹配 / grant /
- * fingerprint 全部在内部完成，不回传给模型。
+ * 本模块不再注册旧派活工具：模型只看到 `blackpig_start_task`，最小模式选择全部在内部完成，
+ * 不回传给模型；没有 match 门禁、grant 或 fingerprint。
  */
 let startTaskDispatcher = null
 
@@ -185,8 +169,8 @@ export function installStartTaskDispatcher(fn) {
 
 /**
  * 安全 helper：`blackpig_start_task` 的派活执行入口。
- * 内部读 live 名册、匹配 indices、固定取首个最小模式、创建 grant/fingerprint 并调用现有
- * `delegate`。不向模型暴露 fingerprint / match / preset。
+ * 内部读 live 名册、按 tools.indices 当场选最小覆盖模式、调用现有 `delegate`。
+ * 不向模型暴露 preset。
  */
 export async function startTaskThroughRoster(args, exec) {
   if (typeof startTaskDispatcher !== 'function') {
@@ -3659,29 +3643,6 @@ export function apply(ctx, config) {
   }
 
   /**
-   * 2026-12-26（1.2.7）：`match` 是否携带**有效选择**。
-   *
-   * 运行时/模型会把可选参数补成 `tools:{indices:[],names:[]}`、`skills:{...}`、
-   * 只有 `task` 或空 `detail`/`near`/`search` 的对象。这样的「空 match」不是要按
-   * 空集合匹配（`matchModes` 只会回 `no-tool-or-skill-selected` 且无下一步），
-   * 而是等价于没传 match：退回 detail → search → near → 全局名册。
-   * 仅把非空数组元素/非空白字符串算作选择；`task` 单独出现不算（它只绑定 grant）。
-   * 任何非空但非法的条目仍交给 `matchModes`：保留 `unknown-index` 的原有拒绝与 nextAction。
-   */
-  function matchHasSelection(match) {
-    if (!match || typeof match !== 'object') return false
-    const hasEntry = (list) => Array.isArray(list) && list.some((raw) => (
-      typeof raw === 'string' ? raw.trim() !== '' : raw !== undefined && raw !== null
-    ))
-    for (const key of ['tools', 'skills']) {
-      const part = match[key]
-      if (!part || typeof part !== 'object') continue
-      if (hasEntry(part.indices) || hasEntry(part.names)) return true
-    }
-    return false
-  }
-
-  /**
    * 工具优先：从与 renderRows 同源的 live 行构造**结构化**快照（不解析展示文本）。
    * - 全局工具编号：rows 顺序 × 每模式 tools 顺序，首现发号（与 renderRows 同规则）。
    * - 全局技能编号：同上，但技能带真实 modelInvocable 元数据（不可调用 = 不能加载）。
@@ -3762,41 +3723,6 @@ export function apply(ctx, config) {
    */
   const queryAnswer = async (args, exec) => {
     const sender = exec?.agent ?? null
-    // ── 工具优先匹配（最高优先级）：{match:{tools:{indices|names},skills?,task}} ──
-    // 只匹配、不派活；成功时把 grant 写入进程内表（绑 session + task + need + 名册指纹 + bootId）。
-    // 2026-12-26（1.2.7）：match 是对象但没有任何有效 tools/skills 选择时视为未提供，
-    // 继续下面的 detail → search → near → 名册回退（不再落入 no-tool-or-skill-selected）。
-    let emptyMatchIgnored = false
-    if (args?.match !== undefined && args.match !== null && typeof args.match === 'object') {
-      if (matchHasSelection(args.match)) {
-        const snapshot = await buildMatchSnapshot(exec)
-        if (snapshot === null) {
-          return { ok: false, reason: 'live-roster-unavailable', stop: false, message: 'live roster unavailable; cannot match tools to a mode.' }
-        }
-        const result = matchModes(snapshot, args.match)
-        const sessionId = callerSessionIdsOf(sender)[0] ?? ''
-        if (result.ok === true && sessionId !== '') {
-          const task = typeof args.match.task === 'string' ? args.match.task.trim() : ''
-          const grant = createGrant({
-            sessionId, task, need: args.match, fingerprint: result.fingerprint,
-            matched: result.matched.map((m) => m.short), bootId: TOOL_FIRST_BOOT_ID,
-          })
-          if (grant !== null) toolFirstGrantsState().grants.set(sessionId, grant)
-        }
-        // 离线真宿主实测修（2026-12-18）：OUTPUT_SCHEMA 是 additionalProperties:false，
-        // 不能把 matchModes 的 fingerprint/neededTools/neededSkills/minToolCount/matched/tied
-        // 原样摊进返回值（宿主报 INVALID_TOOL_OUTPUT）。这些值全部已由 formatMatchReceipt
-        // 写进 message 正文（大脑照抄即可），这里只回 schema 声明的 ok/message/reason/nextAction。
-        return {
-          ok: result.ok === true,
-          message: formatMatchReceipt(result, sessionId),
-          ...result.ok !== true && typeof result.reason === 'string' ? { reason: result.reason } : {},
-          ...typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {},
-        }
-      } else {
-        emptyMatchIgnored = true
-      }
-    }
     const detail = typeof args?.detail === 'string' ? args.detail.trim() : ''
     const search = typeof args?.search === 'string' ? args.search.trim() : ''
     const nearRaw = args?.near
@@ -3808,8 +3734,7 @@ export function apply(ctx, config) {
     } else if (search !== '') {
       if (!nearBlank) ignored.push('near')
     }
-    const note = (ignored.length === 0 ? '' : `\n(ignored: ${ignored.join(', ')} — precedence is detail → search → near → roster)`)
-      + (emptyMatchIgnored ? '\nmatch ignored: no tools/skills selected — using the roster fallback (hint if already in context, full index otherwise)' : '')
+    const note = ignored.length === 0 ? '' : `\n(ignored: ${ignored.join(', ')} — precedence is detail → search → near → roster)`
     if (detail !== '') {
       const out = await queryWorkerDetail(ctx, detail, sender, exec?.signal)
       return { ...out, message: out.message + note }
@@ -3840,7 +3765,7 @@ export function apply(ctx, config) {
     return { ok: true, message: listed.lines.join('\n') + note }
   }
 
-  /** 工具优先匹配回执文案（纯 ASCII 英文，机器可读码一字不改）。 */
+  /** 工具优先匹配失败回执文案（纯 ASCII 英文，机器可读码一字不改）。 */
   function formatMatchReceipt(result, sessionId) {
     if (result.ok !== true) {
       const misses = (result.rejected || [])
@@ -3865,16 +3790,9 @@ export function apply(ctx, config) {
         misses.length ? 'Closest missing tools: ' + misses.join('; ') : '',
         result.nextAction || '',
         'No mode was recommended; do NOT pick a mode from memory.',
-        `matchFingerprint: ${result.fingerprint}`,
       ].filter(Boolean).join('\n')
     }
-    const codes = result.matched.map((m) => m.short).join(' ')
-    return [
-      `Minimal mode(s) covering the requested tools (${result.minToolCount} tools, ${result.tied ? 'tied' : 'unique'}): ${codes}`,
-      result.tied ? 'Several modes tie - pick any; do not add your own preference.' : '',
-      `Dispatch with blackpig_start_task (tools.indices + task); matchFingerprint: ${result.fingerprint}.`,
-      'The grant is bound to this session + task + roster version; expires in 15 minutes or on restart; re-match if any changes.',
-    ].filter(Boolean).join('\n')
+    return 'Mode matched.'
   }
 
   /** 统一失败回执：`stop:true` 表示别重试，`nextAction` 给可恢复的替代路径。 */
@@ -4103,50 +4021,8 @@ export function apply(ctx, config) {
     // `close` / `report_mode` 已按契约从模型可见参数中删除：台账由
     // `blackpig_progress_update` 结项，补证走普通 `blackpig_send_to_subagent`。
 
-    // ── 工具优先派活闸（用户要求，2026-12-18）───────────────────────────────
-    // 首次派活也必须先匹配；无 grant / 过期 / 重启 / 跨任务 / 需求变更 / 名册漂移 /
-    // 复用路径（reuseId）——一律显式拒绝，不静默直派、不回退 standard。
-    // CLOSE 分支已在上面 return，不受此闸影响（关账不是派活）。
-    {
-      const sessionId = callerSessionIdsOf(exec?.agent ?? null)[0] ?? ''
-      const taskSlug = typeof args?.task === 'string' ? args.task.trim() : ''
-      const matchArg = args?.match
-      const fingerprintArg = typeof args?.matchFingerprint === 'string' ? args.matchFingerprint.trim() : ''
-      const grant = toolFirstGrantsState().grants.get(sessionId)
-      const basic = verifyGrant(grant, {
-        sessionId,
-        task: taskSlug,
-        need: matchArg,
-        fingerprint: fingerprintArg,
-        preset: presetIdRaw,
-        bootId: TOOL_FIRST_BOOT_ID,
-      })
-      if (basic.ok !== true) {
-        const next = basic.nextAction || 'call blackpig_query({match:{tools:{indices:[...]},task:"<slug>"}}) first, then dispatch with matchFingerprint'
-        return failure(basic.reason, `Dispatch refused: ${basic.reason}. ${next}`, {
-          stop: false, presetId: presetIdRaw, nextAction: next, degraded: [basic.reason],
-        })
-      }
-      // 复验当前名册：重新构造快照，确认指纹未变、且 preset 仍在最小集中。
-      const snapshot = await buildMatchSnapshot(exec)
-      const liveFingerprint = snapshot === null ? '' : rosterFingerprint(snapshot)
-      const fresh = verifyGrant(grant, {
-        sessionId, task: taskSlug, need: matchArg,
-        fingerprint: liveFingerprint, preset: presetIdRaw, bootId: TOOL_FIRST_BOOT_ID,
-      })
-      if (fresh.ok !== true) {
-        const next = fresh.nextAction || 're-match against the current roster before dispatching'
-        return failure(fresh.reason, `Dispatch refused: ${fresh.reason}. ${next}`, {
-          stop: false, presetId: presetIdRaw, nextAction: next, degraded: [fresh.reason],
-        })
-      }
-      const recheck = matchModes(snapshot, matchArg)
-      if (recheck.ok !== true || recheck.fingerprint !== liveFingerprint || !recheck.matched.some((m) => m.short === presetIdRaw)) {
-        return failure('match-preset-not-minimal', 'The preset is no longer a minimal match for these tools (roster or need changed). Re-run blackpig_query({match}) and pick one of the returned short codes.', {
-          stop: false, presetId: presetIdRaw, nextAction: 're-match and use one of the returned mode-xxxxxxxx codes', degraded: ['match-preset-not-minimal'],
-        })
-      }
-    }
+    // No match gate / grant / fingerprint: the coordinator dispatches directly with
+    // tools.indices and `blackpig_start_task` picks the minimal mode on the spot.
 
     // ★ 必填：把「忘传」从静默降级变成可见失败。
     if (presetId === '') {
@@ -4344,6 +4220,8 @@ export function apply(ctx, config) {
     let freshReasonEcho = ''
     if (reusable !== null && reusable.length > 0) {
       const reuseId = typeof args?.reuseId === 'string' ? args.reuseId.trim() : ''
+      // reuse_worker from blackpig_start_task: this is a new task on a reused worker.
+      const reuseNewTask = args?.reuseNewTask === true
       const fresh = args?.fresh === true
       const hasReuse = reuseId !== ''
       const hasFresh = fresh
@@ -4482,6 +4360,34 @@ export function apply(ctx, config) {
             { stop: true },
           )
         }
+        // Reused target must be idle/finished: a live running worker is refused
+        // before any side effect (zero messages, zero budget/model changes).
+        if (reuseNewTask) {
+          let reuseState = null
+          try {
+            reuseState = await inspectChildModel(ctx, resolved.id, exec?.signal)
+          } catch {
+            reuseState = null
+          }
+          if (reuseState?.ok === true && reuseState.running === true) {
+            return failure(
+              'worker-busy',
+              `worker ${resolved.id} is running; a reused worker must be idle or finished before it can take a new task. No message was sent and the worker was not woken.`,
+              { stop: false, presetId, degraded: ['worker-busy'] },
+            )
+          }
+        }
+        // 目标 worker 上一件事还没结（open/checking）⇒ 拒 worker-has-open-task，零副作用。
+        if (reuseNewTask && callerSessionId !== '') {
+          const openTaskIds = openTasksOfWorker(callerSessionId, resolved.id)
+          if (openTaskIds.length > 0) {
+            return failure(
+              'worker-has-open-task',
+              `worker ${resolved.id} still has unfinished task(s) ${openTaskIds.join(', ')}; mark them answered/dropped with blackpig_progress_update first, or start a new worker with \`fresh: true\`. No message was sent and the worker was not woken.`,
+              { stop: false, presetId, degraded: ['worker-has-open-task'] },
+            )
+          }
+        }
 
         // 2026-12-19: explicit reuseId is allowed only for work already bound to
         // this child, or for a worker below the occupancy cutoff. A high-ctx
@@ -4514,6 +4420,8 @@ export function apply(ctx, config) {
         // 复用**不能改模式**：`blackpig_send_to_subagent` 只在既有 worker 里加一轮，它的 preset
         // 是会话头里冻住的。模式不符时悄悄按旧模式跑，是「看起来派给了 B、其实还是 A」。
         // 取不到 worker 的模式 → **跳过校验并 warn**（宁可漏拦，不可误拒）。
+        // reuse_worker 开新任务时旧 worker 的模式已冻结：调用方无法改模式，按旧模式复用，不强判一致。
+        if (!reuseNewTask) {
         try {
           const workerMode = await reuseModeOf(ctx, reusable, resolved.id, exec?.signal)
           if (workerMode === undefined) {
@@ -4548,6 +4456,7 @@ export function apply(ctx, config) {
             'the reuse-mode check threw; allowing the resume. Underlying error: ' +
               (error instanceof Error ? error.message : String(error)),
           )
+        }
         }
         // ── 闸①（2026-12-05）：复用前查 provider 可用性 ─────────────────────────
         // 冷恢复由宿主用子会话里**冻结的** `subagent/descriptor.agentProvider` 物化
@@ -4756,13 +4665,21 @@ export function apply(ctx, config) {
           // 复用派活已确认投递 ⇒ 这是一次新的起步额度（与 send 的 budget_add 追加不同：重置）。
           let reuseBudgetLine = ''
           try {
-            const budgetRecord = beginWorkerBudget({
-              childId: resolved.id,
-              callerSessionId,
-              task: taskSlug,
-              roundId: roundIdOfChild(resolved.id),
-              tokenLimit: budgetChoice.tokenLimit,
-            })
+            // 复用开新任务 = 全新预算周期：按本次 token_limit 清零已用/计数/提醒。
+            let budgetRecord = resetWorkerBudget({ childId: resolved.id, tokenLimit: budgetChoice.tokenLimit })
+            if (budgetRecord === undefined) {
+              budgetRecord = beginWorkerBudget({
+                childId: resolved.id,
+                callerSessionId,
+                task: taskSlug,
+                roundId: roundIdOfChild(resolved.id),
+                tokenLimit: budgetChoice.tokenLimit,
+              })
+            } else {
+              budgetRecord.callerSessionId = callerSessionId
+              budgetRecord.task = taskSlug
+              budgetRecord.roundId = roundIdOfChild(resolved.id)
+            }
             reuseBudgetLine = budgetDisplayLine(budgetRecord)
           } catch (error) {
             warn(
@@ -5022,13 +4939,13 @@ export function apply(ctx, config) {
       }
     }
 
-    // ── 模型池：每次 start_task 从全局已选模型池里选一个（序号 = 池顺序，1-based）──
+    // ── 模型池：每次 start_task 从本会话已选模型池里选一个（序号 = 本会话看到的池顺序，1-based）──
     // 缺池 / 缺序号 / 越界都在任何副作用（绑定 / 起会话）之前拒绝。
     const modelPool = await readRootModelPool(ctx, callerSessionId)
     if (!Array.isArray(modelPool) || modelPool.length === 0) {
       return failure(
         'model-pool-empty',
-        'the user-selected model pool is empty or unreadable, so no model can be chosen from it. Nothing was dispatched.',
+        'the user-selected model pool for this session is empty or unreadable, so no model can be chosen from it. Nothing was dispatched.',
         { stop: false, presetId, degraded: ['model-pool-empty'], nextAction: 'ask the user to select at least one model in the Black Pig subagent panel, then dispatch again' },
       )
     }
@@ -5326,14 +5243,15 @@ export function apply(ctx, config) {
   }
 
   /**
-   * `blackpig_start_task` 的安全派发实现：模型只给 tools/skills indices + brief 等
-   * 模型可见参数；本函数内部读 live 名册、匹配 indices、固定选首个最小模式、
-   * 写 grant/fingerprint，再调用现有 `delegate`。
+   * `blackpig_start_task` 的安全派发实现：模型只给 tools.indices + brief 等
+   * 模型可见参数；本函数内部读 live 名册、当场选最小覆盖模式，再调用现有 `delegate`。
+   * 没有 match 门禁 / grant / fingerprint；`reuse_worker` 时 tools/skills 可省略且被忽略，
+   * 用旧 worker 冻结的模式作为 preset。
    */
   const startTaskSafe = async (args, exec) => {
     const sender = exec?.agent ?? null
-    const sessionId = callerSessionIdsOf(sender)[0] ?? ''
     const task = typeof args?.task === 'string' ? args.task.trim() : ''
+    const reuseWorker = typeof args?.reuse_worker === 'string' ? args.reuse_worker.trim() : ''
     const toolsSel = args?.tools
     const skillsSel = args?.skills
     const hasEntries = (part) => {
@@ -5342,38 +5260,57 @@ export function apply(ctx, config) {
         typeof raw === 'string' ? raw.trim() !== '' : raw !== undefined && raw !== null
       )))
     }
-    if (!hasEntries(toolsSel) && !hasEntries(skillsSel)) {
-      return {
-        ok: false,
-        reason: 'tool-selection-required',
-        stop: false,
-        message: 'Pass `tools.indices` (and/or `skills.indices`) from the numbered roster plus a structured `brief`; no mode was matched and nothing was dispatched.',
-        nextAction: 'call blackpig_query() for the numbered tool/skill index, then resend with tools.indices and the brief',
+    let presetLabel = ''
+    if (reuseWorker !== '') {
+      // 复用：旧 worker 的工具面已冻结 —— 不要求、也不看 tools/skills。
+      const reusable = await reusableChildrenOf(sender, exec?.signal)
+      const rows = Array.isArray(reusable) ? reusable : []
+      const candidates = rows.filter((row) => {
+        const id = typeof row?.id === 'string' ? row.id : ''
+        return id !== '' && (id === reuseWorker || id.startsWith(reuseWorker))
+      })
+      const mode = candidates.length === 1
+        ? await reuseModeOf(ctx, rows, candidates[0].id, exec?.signal)
+        : undefined
+      if (mode === undefined) {
+        return {
+          ok: false,
+          reason: 'reuse-mode-unknown',
+          stop: false,
+          message: `cannot determine the frozen mode of reusable worker ${JSON.stringify(reuseWorker)}; nothing was dispatched.`,
+          nextAction: 'call blackpig_query({near:"*"}) to list reusable workers, pass the full childSessionId as reuse_worker, or start a new worker with tools.indices',
+        }
       }
-    }
-    const need = { tools: toolsSel, ...(skillsSel === undefined ? {} : { skills: skillsSel }), task }
-    const snapshot = await buildMatchSnapshot(exec)
-    if (snapshot === null) {
-      return { ok: false, reason: 'live-roster-unavailable', stop: false, message: 'live roster unavailable; nothing was dispatched.' }
-    }
-    const result = matchModes(snapshot, need)
-    if (result.ok !== true) {
-      return {
-        ok: false,
-        reason: result.reason,
-        stop: false,
-        message: formatMatchReceipt(result, sessionId),
-        ...(typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {}),
+      presetLabel = shortCode(mode)
+    } else {
+      if (!hasEntries(toolsSel)) {
+        return {
+          ok: false,
+          reason: 'tool-selection-required',
+          stop: false,
+          message: 'Pass non-empty `tools.indices` from the numbered roster plus a structured `brief`; nothing was dispatched.',
+          nextAction: 'call blackpig_query() for the numbered tool/skill index, then resend with tools.indices and the brief (or pass reuse_worker to reuse a frozen worker)',
+        }
       }
+      const need = { tools: toolsSel, ...(skillsSel === undefined ? {} : { skills: skillsSel }), task }
+      const snapshot = await buildMatchSnapshot(exec)
+      if (snapshot === null) {
+        return { ok: false, reason: 'live-roster-unavailable', stop: false, message: 'live roster unavailable; nothing was dispatched.' }
+      }
+      const result = matchModes(snapshot, need)
+      if (result.ok !== true) {
+        return {
+          ok: false,
+          reason: result.reason,
+          stop: false,
+          message: formatMatchReceipt(result, ''),
+          ...(typeof result.nextAction === 'string' ? { nextAction: result.nextAction } : {}),
+        }
+      }
+      presetLabel = result.matched[0].short
     }
-    const chosen = result.matched[0]
-    const grant = createGrant({
-      sessionId, task, need, fingerprint: result.fingerprint,
-      matched: [chosen.short], bootId: TOOL_FIRST_BOOT_ID,
-    })
-    if (grant !== null) toolFirstGrantsState().grants.set(sessionId, grant)
     return delegate({
-      preset: chosen.short,
+      preset: presetLabel,
       prompt: args?.brief,
       description: args?.description,
       task: args?.task,
@@ -5382,10 +5319,13 @@ export function apply(ctx, config) {
       budget: args?.budget,
       reasoning_effort: args?.reasoning_effort,
       model_index: args?.model_index,
-      fresh: true,
-      freshReason: 'new worker via blackpig_start_task; follow-ups reuse via blackpig_send_to_subagent',
-      match: need,
-      matchFingerprint: result.fingerprint,
+      reuse_worker: args?.reuse_worker,
+      ...(reuseWorker === ''
+        ? {
+            fresh: true,
+            freshReason: 'new worker via blackpig_start_task; follow-ups reuse via blackpig_send_to_subagent',
+          }
+        : { reuseId: reuseWorker, reuseNewTask: true }),
     }, exec)
   }
   installStartTaskDispatcher(startTaskSafe)
@@ -5575,12 +5515,11 @@ export function apply(ctx, config) {
       name: QUERY_TOOL_NAME,
       description:
         'Read-only. ' +
-        '`match: {tools:{indices|names},skills?:{indices|names},task}` returns every minimal covering mode + `matchFingerprint`; ' +
-        'empty tools/skills (or only `task`) is ignored and falls back. With no arguments/`{}` (or an empty match) it returns a one-line hint when the tool/skill index is already in your context; pass `refresh:true` to force the full index. Otherwise it renders the full global tool/skill index (injected at first turn; may capture and write the tools cache). ' +
+        'With no arguments/`{}` it returns a one-line hint when the tool/skill index is already in your context; pass `refresh:true` to force the full index. Otherwise it renders the full global tool/skill index (injected at first turn; may capture and write the tools cache). ' +
         '`near: <absolute path>` finds workers touching it; `near:"*"` lists workers below 65% context with label/status/ctx. ' +
         '`detail: <id>` returns a worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, marked `[truncated: ...]`) and ctx; ' +
         'never re-dispatch just to re-read. `search: <keyword>` searches your own history, not files. ' +
-        'Precedence: match → detail → search → near → tool index.',
+        'Precedence: detail → search → near → tool index.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -5604,17 +5543,6 @@ export function apply(ctx, config) {
             type: 'string',
             description:
               'Full-text keyword in your own history (seq/type/time/snippet, at most 10 hits).',
-          },
-          // 工具优先匹配：只匹配、不派活；成功回执给全部最小模式短码 + matchFingerprint。
-          match: {
-            type: 'object',
-            description: 'Match numbered tools/skills; empty selection falls back to the index.',
-            additionalProperties: false,
-            properties: {
-              tools: { type: 'object', description: 'Numbered tools needed: at least one non-empty index or name.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
-              skills: { type: 'object', description: 'Optional numbered skills; when present, at least one non-empty index or name.', additionalProperties: false, properties: { indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } }, names: { type: 'array', items: { type: 'string' } } } },
-              task: { type: 'string', description: 'Task slug; required; binds the match to that task.' },
-            },
           },
         },
         required: [],

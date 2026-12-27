@@ -6,7 +6,8 @@
  *     本模块不提供任何默认额度；缺失 / 非法在副作用前拒绝（`normalizeBudget`）。
  *     `model_calls` / `tool_calls` / `step` 只是辅助展示数据，**不作为预算限制**。
  *   · **四类 token 分别计量**：`inputTokens` / `cacheReadTokens` / `cacheWriteTokens` /
- *     `outputTokens` 分别累加，并保留一个合计 `tokens` 用于额度判断；缓存 token 必须计入。
+ *     `outputTokens` 分别累加（保留作内部字段）；额度判断用的 `tokens` 是有效值
+ *     `effective = input + cacheWrite + output + round(cacheRead × 0.02)`（缓存命中按 2% 折算）。
  *     拿不到 usage 的模型调用不会伪造数字，记入 `usageMissing` 标记（展示上明确标注）。
  *   · **worker checkpoint 与超限唤醒协调者**：worker 在 20/40/60/80/100% 各刷新同一可撤回
  *     runtime-context 快照；根协调者（`callerSessionId`）不再常驻预算快照，只在 worker
@@ -35,6 +36,9 @@ export const BUDGET_WARN_RATIO = 0.8
 
 /** 显式 `token_limit` 的上限（正整数的合法范围 1..BUDGET_TOKEN_LIMIT_MAX）。 */
 export const BUDGET_TOKEN_LIMIT_MAX = 1000000000
+
+/** 缓存命中折算率：cacheRead 按 2%（= 1/50）计入有效 token。 */
+export const CACHE_READ_RATIO = 0.02
 
 /** 同一 worker 累计被超限唤醒达到该次数时，唤醒文本追加一句反思提醒。 */
 export const OVER_LIMIT_WARN_COUNT = 3
@@ -268,14 +272,49 @@ export function addWorkerBudget({ childId, tokenAdd = 0 } = {}) {
 }
 
 /**
+ * 复用旧 worker 开新任务：本次 `budget.token_limit` 视为全新预算周期，清零已用/计数/提醒状态。
+ * 不改 `addWorkerBudget`（追加不清零）语义。
+ */
+export function resetWorkerBudget({ childId, tokenLimit } = {}) {
+  const record = budgetOf(childId)
+  if (record === undefined) return undefined
+  record.tokenLimit = Number.isInteger(tokenLimit) && tokenLimit > 0 ? tokenLimit : 0
+  record.tokensInput = 0
+  record.tokensCacheRead = 0
+  record.tokensCacheWrite = 0
+  record.tokensOutput = 0
+  record.tokens = 0
+  record.usageCalls = 0
+  record.usageMissing = 0
+  record.modelUsed = 0
+  record.toolUsed = 0
+  record.stepUsed = 0
+  record.warned = false
+  record.warnPending = false
+  record.warnText = ''
+  record.workerMilestone = 0
+  record.coordWoken = false
+  record.overLimitCount = 0
+  record.reminderAttempts = 0
+  record.reminderSent = false
+  record.reminderError = ''
+  record.budgetCheckPending = false
+  record.budgetAlerted = false
+  record.settled = false
+  record.settledAt = 0
+  record.updatedAt = Date.now()
+  return record
+}
+
+/**
  * 从 usage 对象取四类 token（只认有限非负数；一个可识别字段都没有返回 undefined）。
- * 缓存 token（cacheReadTokens / cacheWriteTokens）与 input / output 一并计入合计。
+ * `total` 是四类原始合计；`effective` 是算额度用的有效值（缓存命中按 2% 折算）。
  *
- * @returns `{ input, cacheRead, cacheWrite, output, total }` 或 undefined。
+ * @returns `{ input, cacheRead, cacheWrite, output, total, effective }` 或 undefined。
  */
 export function tokenPartsOfUsage(usage) {
   if (usage === null || typeof usage !== 'object' || Array.isArray(usage)) return undefined
-  const parts = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 }
+  const parts = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, effective: 0 }
   let any = false
   for (const [key, field] of [
     ['inputTokens', 'input'],
@@ -290,13 +329,14 @@ export function tokenPartsOfUsage(usage) {
       any = true
     }
   }
+  parts.effective = Math.round(parts.input + parts.cacheWrite + parts.output + parts.cacheRead * CACHE_READ_RATIO)
   return any ? parts : undefined
 }
 
-/** 从 usage 对象取可累加的 token 合计（一个都没有返回 undefined）。 */
+/** 从 usage 对象取有效 token（一个都没有返回 undefined）。 */
 export function tokenSumOfUsage(usage) {
   const parts = tokenPartsOfUsage(usage)
-  return parts === undefined ? undefined : parts.total
+  return parts === undefined ? undefined : parts.effective
 }
 
 /** 记一次模型调用（来自 worker 会话的 `assistant/message` 事件）。 */
@@ -313,7 +353,7 @@ export function noteBudgetModelCall(childSessionId, usage) {
     record.tokensCacheRead += parts.cacheRead
     record.tokensCacheWrite += parts.cacheWrite
     record.tokensOutput += parts.output
-    record.tokens += parts.total
+    record.tokens += parts.effective
     record.usageCalls += 1
   }
   record.updatedAt = Date.now()
@@ -497,10 +537,9 @@ export function autoBudgetCheckText(record) {
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
   const over = Math.max(0, figures.used - figures.limit)
-  const head = over > 0
-    ? `[BUDGET CHECK] You are over your token limit: ${figures.used}/${figures.limit} (over by ${over}).`
-    : `[BUDGET CHECK] You are at your token limit: ${figures.used}/${figures.limit} (no overage).`
-  return `${head} Reply to the coordinator now (≤6 lines): DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.`
+  const overNote = over > 0 ? ` (over ${over})` : ''
+  return `[BUDGET CHECK] Over limit ${figures.used}/${figures.limit}${overNote}.`
+    + ' Reply now (≤6 lines): DONE / CAN-FINISH yes|no / NEED +n / WHY / CUT.'
 }
 
 /** Coordinator-side alert when a sent BUDGET CHECK never got a reply. */
@@ -508,28 +547,23 @@ export function budgetAlertText(record) {
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
   const id8 = String(record.childId ?? '').slice(0, 8)
-  return `[BUDGET-ALERT] Worker ${id8} over limit (${figures.used}/${figures.limit}) but no BUDGET CHECK reply received — review its report, ask it, or decide.`
+  return `[BUDGET-ALERT] ${id8} over limit ${figures.used}/${figures.limit}: no BUDGET CHECK reply — review, ask, or decide.`
 }
 
 /** Followup text sent once per worker when it reaches/overruns its soft limit. */
 export function coordinatorWakeText(record, overCount = (Number.isInteger(record?.overLimitCount) ? record.overLimitCount : 0), totalCount = budgetState().overLimitTotal, check = null) {
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
-  const over = Math.max(0, figures.used - figures.limit)
   const id8 = String(record.childId ?? '').slice(0, 8)
   const verdict = check === null
     ? 'Ask for a BUDGET CHECK before adding budget.'
-    : check.sent === true
-      ? 'Auto-sent it a BUDGET CHECK — its reply follows; add only up to its NEED.'
-      : `Auto BUDGET CHECK FAILED (${String(check.reason ?? 'send failed')}) — ask it yourself.`
-  const base = over > 0
-    ? `[BUDGET-WAKE] Worker ${id8} over limit: ${figures.used}/${figures.limit} (over by ${over}). ${verdict}`
-    : `[BUDGET-WAKE] Worker ${id8} at limit: ${figures.used}/${figures.limit} (no overage). ${verdict}`
+    : `auto BUDGET CHECK failed (${String(check.reason ?? 'send failed')}) — ask it yourself.`
+  const base = `[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit}: ${verdict}`
   const repeated = overCount >= OVER_LIMIT_WARN_COUNT
-    ? ` Over-limit ×${overCount} on this worker — reconsider your budget estimate, or split/re-scope the brief (or reassign).`
+    ? ` Over-limit ×${overCount} — reconsider budget estimate or split the brief.`
     : ''
   const sessionWide = totalCount >= OVER_LIMIT_TOTAL_WARN
-    ? ` Session over-limit wakes: ${totalCount} — reconsider the dispatch strategy and per-worker budget sizing.`
+    ? ` Session over-limit wakes: ${totalCount} — reconsider dispatch strategy/budget.`
     : ''
   return base + repeated + sessionWide
 }
@@ -742,10 +776,22 @@ export function apply(ctx, config) {
    * settled (short-lived worker path): `coordWoken` alone dedupes the cycle.
    * An offline or busy coordinator is retried when it appears or returns to
    * idle; `budget_add` resets `coordWoken` so a later overrun wakes again.
+   * A successfully auto-sent BUDGET CHECK needs NO coordinator wake: the
+   * worker's reply carries the verdict, and a missing reply is handled by
+   * the timeout `[BUDGET-ALERT]`. Only a failed send or a pending send
+   * (scheduled check still in flight) changes the wake decision here.
+   * When the check could not be sent because the worker is gone
+   * (`worker not live` / settled), the coordinator is NOT woken at all —
+   * the worker's report is already on its way; only internal state records it.
    */
   const wakeCoordinatorIfIdle = (record) => {
     if (record === undefined || record === null) return false
     if (record.coordWoken === true || !budgetOverLimit(record)) return false
+    if (record.reminderSent === true) return false
+    const pendingId = typeof record.childId === 'string' ? record.childId : ''
+    if (pendingId !== '' && pendingCheck.has(pendingId)) return false
+    const failReason = String(record.reminderError ?? '')
+    if (failReason === '' || failReason === 'worker not live' || failReason.startsWith('worker settled')) return false
     const rootId = typeof record.callerSessionId === 'string' ? record.callerSessionId : ''
     if (rootId === '') return false
     const agent = liveAgentOf(rootId)
