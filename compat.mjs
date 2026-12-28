@@ -403,19 +403,17 @@ export function targetOf(args) {
     throw new Error(
       'this tool takes either "agent" or "agent_id", not both with different values ' +
         '(agent=' + JSON.stringify(fromAgent) + ', agent_id=' + JSON.stringify(fromId) + '). ' +
-        'Correct form: keep exactly ONE of them. ' +
-        '"agent" must be the agent NAME (a name/path such as "reviewer/checker" — resolve names with list_agents first); ' +
-        '"agent_id" must be the FULL childSessionId returned by blackpig_start_task — either the bare "<uuid>" form or the "session-<uuid>" form; both are accepted. ' +
-        'These two values address different targets or one of them is malformed: re-check which worker you mean, ' +
-        'then resend with only the correct parameter.',
+        'Keep exactly ONE: "agent" is the agent NAME (e.g. "reviewer/checker"; resolve with list_agents); ' +
+        '"agent_id" is the FULL childSessionId from blackpig_start_task (bare "<uuid>" or "session-<uuid>"). ' +
+        'Re-check which worker you mean, then resend with only the correct parameter.',
     )
   }
   const target = fromAgent ?? fromId
   if (target === undefined) {
     throw new Error(
-      'this tool requires a target: pass either "agent" (the agent NAME, new hosts; resolve names with list_agents first) ' +
-        'or "agent_id" (the FULL childSessionId returned by blackpig_start_task — the bare "<uuid>" form or the "session-<uuid>" form; both are accepted). ' +
-        'Neither was provided, so nothing was sent.',
+      'this tool requires a target: pass "agent" (agent NAME; resolve with list_agents) ' +
+        'or "agent_id" (FULL childSessionId from blackpig_start_task; bare "<uuid>" or "session-<uuid>"). ' +
+        'Nothing was sent.',
     )
   }
   return target
@@ -543,24 +541,23 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
     if (!similar.searched) {
       // 名册读不到 → 明说，不假装「没有候选」。这是与「名册为空」必须区分的两种状态。
       candidateNote =
-        ' Your durable child catalog is UNREADABLE in this composition (catalog unavailable: neither ' +
-        'sessionQuery.subagentCatalog nor subagents.listDescendants() could be read), so no closest entries ' +
-        'can be listed. Do not guess an id — copy the full childSessionId from the original blackpig_start_task receipt.'
+        ' Your durable child catalog is UNREADABLE (neither sessionQuery.subagentCatalog nor ' +
+        'subagents.listDescendants() could be read); no closest entries can be listed. ' +
+        'Do not guess an id — copy the full childSessionId from the original blackpig_start_task receipt.'
     } else if (similar.exact.length > 0) {
       candidateNote =
-        ' Your id prefix matched ' + similar.exact.length + ' of your children — it is ambiguous, so nothing ' +
-        'was guessed. Candidates (copy one in full): ' + renderCandidates(similar.exact) + '.'
+        ' Your id prefix matched ' + similar.exact.length + ' of your children — ambiguous, nothing guessed. ' +
+        'Candidates (copy one in full): ' + renderCandidates(similar.exact) + '.'
     } else if (candidates.length > 0) {
       candidateNote =
-        ' No exact prefix match. Closest entries in YOUR durable child catalog (copy one in full): ' +
+        ' No exact prefix match. Closest entries in YOUR child catalog (copy one in full): ' +
         renderCandidates(candidates) + '.'
     } else if (similar.total === 0) {
       candidateNote =
-        ' Your durable child catalog was read successfully and is EMPTY — you have no child sessions in this ' +
-        'conversation, so no candidate id exists to copy.'
+        ' Your durable child catalog is EMPTY — you have no child sessions in this conversation.'
     } else {
       candidateNote =
-        ' Your durable child catalog was read (' + similar.total + ' entries) but none is close to this value; ' +
+        ' Your durable child catalog has ' + similar.total + ' entries, none close to this value; ' +
         'do not retry a truncated id — copy the full childSessionId from the original blackpig_start_task receipt.'
     }
   } catch {
@@ -568,15 +565,11 @@ async function unresolvedTargetError(target, tried, api, ctx, sub, sender, signa
     candidateNote = ''
   }
   const error = new Error(
-    'cannot resolve agent target ' + JSON.stringify(target) + ': it is neither a known live/catalogued agent id ' +
-      'nor a resolvable agent name (tried: ' + (tried.join(', ') || 'nothing') + '). ' +
-      'Nothing was sent. ' +
-      'Correct form: pass the FULL childSessionId — the exact UUID (or "session-<uuid>") string that ' +
-      '`blackpig_start_task` returned in its childSessionId field — as agent_id. ' +
-      'An abbreviated id (a prefix) is only accepted when it matches exactly one child of yours; ' +
-      'if the value you hold is truncated or decorated, do not retry it: re-read the original ' +
-      'dispatch receipt (the blackpig_start_task result; blackpig_query can look up workers you previously dispatched) and copy the full id verbatim. ' +
-      'The blackpig task list tracks dispatched tasks only; Timeline is only for multi-stage, cross-round, dependency, or batched execution plans, not a per-worker id book.' + candidateNote,
+    'cannot resolve agent target ' + JSON.stringify(target) + ': not a known live/catalogued agent id and not a ' +
+      'resolvable agent name (tried: ' + (tried.join(', ') || 'nothing') + '). Nothing was sent. ' +
+      'Pass the FULL childSessionId (exact UUID or "session-<uuid>") from `blackpig_start_task` as agent_id; ' +
+      'a prefix is accepted only when it matches exactly one child. If your value is truncated or decorated, ' +
+      'do not retry it — re-read the original dispatch receipt (blackpig_query can look up prior workers) and copy the full id verbatim.' + candidateNote,
   )
   error.name = UNRESOLVED_TARGET
   error.code = UNRESOLVED_TARGET
@@ -1103,22 +1096,20 @@ export async function callSendMessage(ctx, opts = {}) {
   // 只加校验，不改动要投递的正文（正常消息逐字节不变；带首尾空格的正文也照原样发）。
   if (message.trim() === '') {
     throw new Error(
-      'callSendMessage rejected a whitespace-only "message": it would put an empty message in the inbox ' +
-        'while the receipt claimed success; nothing was sent. Send non-blank text instead.',
+      'callSendMessage rejected a whitespace-only "message" (it would deliver an empty message while claiming success); ' +
+        'nothing was sent. Send non-blank text instead.',
     )
   }
   const sender = opts.sender
   if (sender === undefined || sender === null) {
     throw new Error(
-      'callSendMessage requires the calling agent (exec.agent) as "sender"; without it the host cannot ' +
-        'authorise delivery and nothing was sent',
+      'callSendMessage requires the calling agent (exec.agent) as "sender"; without it the host cannot authorise delivery and nothing was sent',
     )
   }
   const sub = resolveSub(ctx, opts.sub)
   if (sub === undefined || sub === null || typeof sub.sendMessage !== 'function') {
     throw new Error(
-      'callSendMessage requires the subagents service (ctx.get("subagents").sendMessage), which is not ' +
-        'available in this composition; nothing was sent',
+      'callSendMessage requires the subagents service (ctx.get("subagents").sendMessage), unavailable in this composition; nothing was sent',
     )
   }
 
@@ -1152,8 +1143,7 @@ export async function callSendMessage(ctx, opts = {}) {
       ok: false,
       reason: 'message-id-missing',
       message:
-        'The host admitted sendMessage but returned no usable message id (expected a non-empty string); ' +
-        'the send cannot be confirmed.',
+        'The host admitted sendMessage but returned no usable message id; the send cannot be confirmed.',
       targetId: resolved.id,
       resolvedBy: resolved.how,
       requested: typeof target === 'string' ? target : undefined,

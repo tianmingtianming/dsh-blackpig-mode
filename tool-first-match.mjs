@@ -159,7 +159,7 @@ export function matchModes(snapshot, need) {
       tools.unknownNames.length === 0 && skills.unknownNames.length === 0) {
     return {
       ok: false, reason: 'no-tool-or-skill-selected', fingerprint: fp,
-      nextAction: 'call blackpig_query with no arguments or {} to get the current tool/skill index, then resend `match` with the tools/skills you need',
+      nextAction: 'call blackpig_query() for the current tool/skill index, then resend with the tools/skills you need',
     }
   }
   if (tools.unknown.length > 0 || skills.unknown.length > 0 ||
@@ -168,7 +168,7 @@ export function matchModes(snapshot, need) {
       ok: false, reason: 'unknown-index', fingerprint: fp,
       unknownToolIndices: tools.unknown, unknownSkillIndices: skills.unknown,
       unknownToolNames: tools.unknownNames, unknownSkillNames: skills.unknownNames,
-      nextAction: 'call blackpig_query with no arguments to get the current numbered index, then resend valid indices or exact names',
+      nextAction: 'call blackpig_query() for the current numbered index, then resend valid indices or exact names',
     }
   }
 
@@ -224,7 +224,7 @@ export function matchModes(snapshot, need) {
       return {
         ok: false, reason: 'no-mode-covers', fingerprint: fp,
         neededTools: tools.names, neededSkills: skills.names, rejected,
-        nextAction: 'no selectable mode covers any requested item: these tools are not in the same mode; split the task or dispatch them one tool per mode, drop non-essential tools, or ask the user for a mode that covers the missing items',
+        nextAction: 'no mode covers any requested item: split the task, dispatch them one tool per mode, drop non-essential tools, or ask the user for a covering mode',
       }
     }
     return {

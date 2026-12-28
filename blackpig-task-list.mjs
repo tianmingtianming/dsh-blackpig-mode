@@ -307,17 +307,17 @@ export const QUESTION_SWEEP_ENV = 'DSH_BLACKPIG_QUESTION_SWEEP_MS'
 // ── 2026-12-28 report_limit（用户批准）：协调者每次派活给出的报告上限 ─────────────
 /** worker 任务文本里自动追加的一行（逐字）。 */
 export function reportLimitLine(limit) {
-  return `REPORT LIMIT: ≤ ${limit.max_lines} lines, ≤ ${limit.max_chars} chars. Lead with RESULT; one line per item; evidence = key numbers/file:line only; no raw logs or whole-file dumps. Details stay with you — the coordinator will ask if needed.`
+  return `REPORT LIMIT: ≤ ${limit.max_lines} lines, ≤ ${limit.max_chars} chars. Lead RESULT; one line/item; evidence = key numbers/file:line only; no raw logs/whole-file dumps; details stay with you.`
 }
 /** 校验 `{ max_lines, max_chars }` 均为正整数。 */
 export function parseReportLimit(raw) {
   if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { ok: false, message: '`report_limit` is required: pass `{ max_lines: <positive integer>, max_chars: <positive integer> }`; nothing was done.' }
+    return { ok: false, message: '`report_limit` required: `{ max_lines, max_chars }` positive integers; nothing done.' }
   }
   const maxLines = raw.max_lines
   const maxChars = raw.max_chars
   if (!Number.isInteger(maxLines) || maxLines < 1 || !Number.isInteger(maxChars) || maxChars < 1) {
-    return { ok: false, message: '`report_limit` is invalid: `max_lines` and `max_chars` must both be positive integers; nothing was done.' }
+    return { ok: false, message: '`report_limit` invalid: max_lines/max_chars must be positive integers; nothing done.' }
   }
   return { ok: true, value: { max_lines: maxLines, max_chars: maxChars } }
 }
@@ -338,7 +338,7 @@ export function taskReportLimitOf(callerSessionId, task) {
 }
 /** 超限返工消息（逐字；N/M 取该任务 report_limit 值）。 */
 export function REPORT_LIMIT_REWORK_TEXT(maxLines, maxChars) {
-  return `report over limit: cut to ≤${maxLines} lines / ≤${maxChars} chars (keep details on your side) and resend; if you believe the extra length is necessary, keep it, say why in one line, and resend as is.`
+  return `report over limit: cut to ≤${maxLines} lines / ≤${maxChars} chars and resend; if the extra length is essential, keep it, say why in one line, and resend as is.`
 }
 /** 统计最终报告的行数（按 \n 切分）与字符数（UTF-16 code units 长度）。 */
 export function reportLimitCounts(text) {
@@ -397,11 +397,11 @@ export const PENDING_MARKER = '[PENDING]'
 
 /** 待齐提醒的抬头：证据没回来之前不许作答（英文，面向大脑）。 */
 export const PENDING_REMINDER_HEADER =
-  'Investigation is NOT back. Do not answer, conclude, or guess while any worker here is still running; no outcome forecasts, no "if this fails" branches, no failure-report promises. Speak only when the user must act; else wait.'
+  'Investigation is NOT back: do not answer, conclude, guess, or forecast while any worker is running. Speak only when the user must act; else wait.'
 
 /** 待齐提醒的落款：让协调者自己判手里的证据够不够开口。 */
 export const PENDING_REMINDER_FOOTER =
-  'Judge whether your evidence is enough to speak; if not, say it is still being checked, or that you are unsure.'
+  'Judge whether your evidence is enough to speak; if not, say it is still being checked.'
 
 /** 任何「还在跑」的 worker 都让 answered 被拒：错误码（单一权威来源，roster/测试都取自这里）。 */
 export const QUESTION_WORKERS_PENDING = 'question-workers-pending'
@@ -558,6 +558,7 @@ const OUTPUT_SCHEMA = {
         status: { type: 'string', enum: [...REQUIREMENT_STATUSES] },
         progress: { type: 'string', description: '`<terminal>/<total>` child tasks of this requirement (terminal = answered + dropped).' },
         note: { type: 'string' },
+        lastActivityAt: { type: 'number', description: 'Last activity time (ms since epoch) for panel ordering.' },
       },
       required: ['id', 'text', 'status', 'progress'],
     },
@@ -573,6 +574,7 @@ const OUTPUT_SCHEMA = {
           status: { type: 'string', enum: [...REQUIREMENT_STATUSES] },
           progress: { type: 'string' },
           note: { type: 'string' },
+          lastActivityAt: { type: 'number', description: 'Last activity time (ms since epoch) for panel ordering.' },
         },
         required: ['id', 'text', 'status', 'progress'],
       },
@@ -1196,7 +1198,7 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
     item,
     workers,
     running,
-    line: `${PENDING_MARKER} ${String(item.id)}: ${running} running - do not answer or conclude until it reports.`,
+    line: `${PENDING_MARKER} ${String(item.id)}: ${running} running - do not answer/conclude before it reports.`,
   }
 }
 
@@ -1516,11 +1518,10 @@ export function staleOpenLine(item, turns, options = {}) {
   // 去重键固定为 `[STALE-OPEN] <id>`：第二次起正文逐字不变，ctx-reminder 的
   // `existing.text === value` 去重才可能命中（`elapsed` 只在第一次出现时写）。
   const head = count <= 1
-    ? `${STALE_OPEN_MARKER} ${String(item.id)} has been open for ${elapsed} turns with no worker on it. `
-    : `${STALE_OPEN_MARKER} ${String(item.id)} is still open with no worker on it. `
+    ? `${STALE_OPEN_MARKER} ${String(item.id)} open ${elapsed} turns with no worker. `
+    : `${STALE_OPEN_MARKER} ${String(item.id)} still open with no worker. `
   return head +
-    'You said you would handle it — dispatch a worker for it, or drop it with `blackpig_progress_update`. ' +
-    'Never report an open item as done.'
+    'You said you would handle it — dispatch a worker or drop it with `blackpig_progress_update`; never report an open item as done.'
 }
 
 /**
@@ -1573,18 +1574,18 @@ export function questionWorkerLine(item, now) {
   }
   const timeoutDisabledRunning = running.filter((worker) => isQuestionWorkerTimeoutDisabled(worker)).length
   if (timeoutDisabledRunning > 0) {
-    parts.push(`${timeoutDisabledRunning} timeout-disabled (no stored deadline; the worker is not stopped and may still be running)`)
+    parts.push(`${timeoutDisabledRunning} timeout-disabled (no stored deadline; still running, not stopped)`)
   }
   if (failed > 0) parts.push(`${failed} failed`)
   if (emptyReport > 0) parts.push(`${emptyReport} empty-report`)
-  if (readError > 0) parts.push(`${readError} read-error (the report could not be read; the worker is not failed or empty)`)
+  if (readError > 0) parts.push(`${readError} read-error (report unreadable; not failed/empty)`)
   if (timeouts > 0) {
     const durations = settled
       .filter((worker) => worker.status === QUESTION_WORKER_TIMEOUT)
       .map((worker) => formatTimeoutElapsed((worker.settledAt ?? at) - worker.startedAt))
     // 2026-12-21：timeout 只是清单侧的降级标记，**不是**「worker 已停下」——
     // 旧文案只写 `1 timeout (12m)`（配合 `0 running`）会被读成「工人没了、可以按失败作答」。
-    parts.push(`${timeouts} timeout (${durations.join(', ')}) (the deadline passed; the worker is not stopped and may still be running)`)
+    parts.push(`${timeouts} timeout (${durations.join(', ')}) (deadline passed; still running, not stopped)`)
   }
   return `${PENDING_MARKER} ${String(item.id)}: ${parts.join(', ')}`
 }
@@ -1598,9 +1599,9 @@ export function questionWorkerLine(item, now) {
  * 「报告已回、缺的是下一步决定」必须和「没回来」的 PENDING 抬头分开说。
  */
 export const REPORT_WAITING_NEXT =
-  'The report is in hand. Next: dispatch implementation or acceptance work (follow up the reporting worker with blackpig_send_to_subagent, or start a new worker), ' +
-  'mark it answered, set needs_user, set deferred with the named dependency, or drop it. ' +
-  'Do not answer from a partial report.'
+  'The report is in hand. Next: dispatch implementation/acceptance work (follow up via `blackpig_send_to_subagent` or start a new worker), ' +
+  'mark answered, set needs_user, set deferred with the named dependency, or drop it. ' +
+  'Never answer from a partial report.'
 
 /**
  * `checking` 条目下全部 worker 已 reported、却仍无人接手结算时的提醒行。
@@ -2026,7 +2027,7 @@ const NON_HUMAN_REQUEST_PREFIXES = [
   '[IDLE-CHECK]', '[WATCHDOG-STALLED]', '[SETTLE-MISSED]', '[SETTLE-STUCK]',
   '[PENDING]', '[REPORT-WAITING]', '[STALE-OPEN]', '[TASK-LIST-STATE]',
   '[MSG-STATE]', '[CRASH-RECONCILE]', '[CTX-HIGH]', '[CONTEXT-STATE]',
-  '[BUDGET CHECK]', '[BUDGET-ALERT]', '[BUDGET-WAKE]', '[MSG-ACK-WAKE]',
+  '[BUDGET-ALERT]', '[BUDGET-WAKE]', '[MSG-ACK-WAKE]',
 ]
 
 /**
@@ -2212,13 +2213,54 @@ export function requirementProgressOf(row, sessionId) {
 /** 需求 → 输出形状（面板/回执共用；进度现算）。 */
 export function requirementOutputOf(row, sessionId) {
   const progress = requirementProgressOf(row, sessionId)
+  const bucket = taskListOf(sessionId)
+  const children = Array.isArray(bucket?.items)
+    ? bucket.items.filter((item) => item !== null && typeof item === 'object' && String(item.parent ?? '') === String(row?.id ?? ''))
+    : []
+  const latestChildAt = children.reduce((max, item) => Math.max(max, Number.isFinite(item?.updatedAt) ? item.updatedAt : 0), 0)
+  const rowAt = Number.isFinite(row?.lastActivityAt) ? row.lastActivityAt : (Number.isFinite(row?.updatedAt) ? row.updatedAt : 0)
+  const lastActivityAt = Math.max(rowAt, latestChildAt)
   return {
     id: String(row?.id ?? ''),
     text: String(row?.text ?? ''),
     status: String(row?.status ?? 'open'),
     progress: progress.text,
+    lastActivityAt,
     ...typeof row?.note === 'string' && row.note !== '' ? { note: row.note } : {},
   }
+}
+
+/** 记录一次需求/任务/writer 活动时间戳（面板活跃度排序用；纯内存、零副作用于存储）。 */
+export function noteRequirementActivity(sessionId, requirementId, at = Date.now()) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  const rows = requirementsOf(sessionId)
+  const index = rows.findIndex((row) => String(row?.id ?? '').toLowerCase() === String(requirementId ?? '').toLowerCase())
+  if (index === -1) return false
+  rows[index].lastActivityAt = at
+  return true
+}
+
+/** 标记某 worker 因 100% 预算软停而等待追加（或追加后清除）。 */
+export function markWorkerBudgetStopped(sessionId, childSessionId, stopped = true) {
+  if (typeof sessionId !== 'string' || sessionId === '' || typeof childSessionId !== 'string' || childSessionId === '') return false
+  const bucket = taskListOf(sessionId)
+  const items = Array.isArray(bucket?.items) ? bucket.items : []
+  const now = Date.now()
+  let changed = false
+  for (const item of items) {
+    if (item === null || typeof item !== 'object') continue
+    for (const worker of (Array.isArray(item.workers) ? item.workers : [])) {
+      if (String(worker?.childSessionId ?? '') !== childSessionId) continue
+      if (stopped === true) {
+        if (worker.budgetStopped !== true) { worker.budgetStopped = true; changed = true }
+      } else if (worker.budgetStopped === true) {
+        delete worker.budgetStopped
+        changed = true
+      }
+    }
+    if (changed) item.updatedAt = now
+  }
+  return changed
 }
 
 /** 新建需求 `r<n>`（回执 `Requirement r<n> created.`）；非法输入零副作用。 */
@@ -2294,11 +2336,10 @@ function userTurnState() {
   const bag = globalThis
   let current = bag[USER_TURN_KEY]
   if (current === undefined || current === null || typeof current !== 'object' || !(current.bySession instanceof Map)) {
-    current = { bySession: new Map(), toolUsed: new Set(), humanSessions: new Set() }
+    current = { bySession: new Map(), toolUsed: new Set() }
     bag[USER_TURN_KEY] = current
   }
   if (!(current.toolUsed instanceof Set)) current.toolUsed = new Set()
-  if (!(current.humanSessions instanceof Set)) current.humanSessions = new Set()
   return current
 }
 /** 记下「本回合由用户新消息触发」。 */
@@ -2307,12 +2348,6 @@ export function markUserRequest(sessionId) {
   const state = userTurnState()
   state.bySession.set(sessionId, true)
   state.toolUsed.delete(sessionId)
-  state.humanSessions.add(sessionId)
-}
-/** 记下「本会话出现过真实人类消息」（重启后从会话日志补记，供内部回合文本丢弃判定）。 */
-export function markHumanSession(sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '') return
-  userTurnState().humanSessions.add(sessionId)
 }
 /** 回合结束清掉标记（下一个内部回合用内部 [GATE]）。 */
 export function clearUserRequest(sessionId) {
@@ -2335,31 +2370,6 @@ export function markTurnToolUsed(sessionId) {
 export function userTurnToolUsed(sessionId) {
   return typeof sessionId === 'string' && sessionId !== '' && userTurnState().toolUsed.has(sessionId)
 }
-/** 本会话是否出现过真实人类消息。 */
-export function hasHumanSession(sessionId) {
-  return typeof sessionId === 'string' && sessionId !== '' && userTurnState().humanSessions.has(sessionId)
-}
-/**
- * 必须丢弃 assistant 文本的回合：出现过人类消息的会话里，
- * 内部回合（无用户标记）或用户回合已发生 tool/call 的后续 step。
- * 用户回合尚未发生工具调用时返回 false，由 llm/stream 按本 step 是否含 tool-call 判定。
- */
-export function shouldSuppressInternalText(sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '') return false
-  const state = userTurnState()
-  if (!state.humanSessions.has(sessionId)) return false
-  return !state.bySession.has(sessionId) || state.toolUsed.has(sessionId)
-}
-/**
- * 用户回合且本回合尚未发生 tool/call：本 step 的 assistant 文本需先缓冲，
- * 流中出现 tool-call 则丢文本，纯文本（无工具）作为最终答复保留。
- */
-export function shouldBufferUserTurnText(sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '') return false
-  const state = userTurnState()
-  return state.humanSessions.has(sessionId) && state.bySession.has(sessionId) && !state.toolUsed.has(sessionId)
-}
-
 /**
  * [GATE] 文本（模型可见、非聊天消息；ctx-reminder 的 systemPrompt.context 调用）。
  * 内部回合列未完成 R + Speech gate 规则；用户回合用「新用户请求」文案并区分同/新需求。
@@ -2372,14 +2382,14 @@ export function gateTextFor(sessionId, options = {}) {
   const toolUsed = options?.turnToolsUsed === true || userTurnToolUsed(sessionId)
   if (userTurn && toolUsed !== true) {
     if (open.length === 0) {
-      return '[GATE] New user request: call blackpig_requirement({ text }) first; start_task is refused without an open requirement. Answer the user only — no waiting/progress/confirmation text.'
+      return '[GATE] New user request: call blackpig_requirement({ text }) first; start_task is refused without an open requirement. Waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and speak only when the result is ready.'
     }
-    return `[GATE] New user request: ${open.map(summarize).join(', ')} — reuse it if the same; else call blackpig_requirement({ text }) first. Answer the user only — no waiting/progress/confirmation text.`
+    return `[GATE] New user request: ${open.map(summarize).join(', ')} — reuse it if the same; else call blackpig_requirement({ text }) first. Waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and speak only when the result is ready.`
   }
   if (open.length === 0) {
-  return '[GATE] No open requirement: on internal turns output NO text — no placeholders, no notes; only call tools or end silently; create one with blackpig_requirement({ text }).'
+  return '[GATE] No open requirement: Internal turn: waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and end; create one with blackpig_requirement({ text }).'
   }
-  return `[GATE] Active requirements: ${open.map(summarize).join(', ')}. Internal turn: output NO text — no placeholders, no notes; only call tools or end silently.`
+  return `[GATE] Active requirements: ${open.map(summarize).join(', ')}. Internal turn: waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and end.`
 }
 
 /**
@@ -2676,20 +2686,18 @@ const UPDATE_TOOL_DESCRIPTION =
   'Move task-list entries to a new status: `answered` (answer ready), `checking` (worker verifying), ' +
   '`needs_user` (blocked on user), `deferred` (paused on a named external dependency; `note` required), ' +
   '`open` (release a deferred/needs_user item back to pending), `dropped` (no longer asked). ' +
-  'Call before answering when this turn CONTINUES listed work. `id` is the task id `q<n>` (e.g. from the `blackpig_start_task` receipt or the panel); ' +
-  'unknown ids are refused and existing ids are listed. `note` is required for `deferred`, optional for other statuses. ' +
+  'Call before answering when this turn CONTINUES listed work. `id` is the task id `q<n>`; ' +
+  'unknown ids are refused. `note` is required for `deferred`, optional for other statuses. ' +
   '`checking` is automatic on dispatch. `answered` is refused (`question-workers-pending`) while a registered worker is running; ' +
-  'settled failed, empty-report, or timed-out workers do not block. A never-dispatched `open` entry cannot become `answered` ' +
+  'settled failed/empty-report/timeout workers do not block. A never-dispatched `open` entry cannot become `answered` ' +
   '(`answered-without-dispatch`): dispatch a worker or drop it.'
 
 /** 首次任务派活工具（`blackpig_start_task`）的模型可见说明。 */
 const START_TOOL_DESCRIPTION =
   'Start ONE new worker (one per call); optionally create/update the task list via `items` first. ' +
   'Pass `tools.indices` (numbered tools from the roster; the plugin picks the minimal mode automatically — never a preset or mode code). With `reuse_worker`, omit `tools`/`skills`: the reused worker keeps its frozen mode. ' +
-  '`brief` must contain TASK: / INPUT: / OUT:. Dispatch requires explicit `budget.token_limit`, `deadlineMs`, ' +
-  '`model_index`, and `reasoning_effort` when exposed (see schema); the task id defaults to a generated `q<n>`; `reasoning_effort` must stay within ' +
-  'the user\'s per-model ceiling (`ceiling=`). Briefs are self-contained; the worker cannot see this conversation. ' +
-  '`requirement` is REQUIRED: pass the open/working `r<n>` (refusals in schema). ' +
+  'Dispatch requires explicit `budget.token_limit`, `deadlineMs`, `model_index`, and `reasoning_effort` when exposed (see schema); ' +
+  '`reasoning_effort` must stay within the user\'s per-model ceiling (`ceiling=`). ' +
   'A receipt without `childSessionId` means nothing was dispatched; follow up with `blackpig_send_to_subagent`.'
 
 /**
@@ -2711,7 +2719,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             type: 'array',
             minItems: 1,
             maxItems: TASK_LIST_MAX_ITEMS,
-            description: 'Optional: omit on a dispatch to auto-create one item `{ id: "q<n>", text: description or brief first line }` whose id is the task id. Pass `{ id, text }` entries to state them yourself; each item id (e.g. `q30`) is its task id.',
+            description: 'Optional: omit on a dispatch to auto-create one item `{ id: "q<n>", text: brief first line }` (id = task id). Pass `{ id, text }` entries to state them yourself; each item id (e.g. `q30`) is its task id.',
             items: {
               type: 'object',
               additionalProperties: false,
@@ -2765,7 +2773,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           question: {
             type: 'string',
-            description: 'Task-list entry id this worker answers (e.g. `q3`). REQUIRED when the root coordinator dispatches: omitting it is refused with `question-required`, and an unknown id is refused with `question-unknown`. Non-root workers may omit it: the dispatch inherits the parent question when one exists, and otherwise proceeds without linking a task-list entry.',
+            description: 'REQUIRED for the root coordinator: task-list entry id this worker answers (`q<n>`); missing → `question-required`, unknown → `question-unknown`. Non-root workers may omit it: the dispatch inherits the parent question when one exists.',
           },
           description: {
             type: 'string',
@@ -2799,7 +2807,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           reuse_worker: {
             type: 'string',
-            description: 'Optional: reuse an existing idle/finished worker (childSessionId or unique id8 prefix) for this task instead of starting a new one. A live running worker is refused with `worker-busy` (zero side effects); the worker must be idle or finished, and the new task id applies to it. With `reuse_worker`: omit `tools`/`skills` — the reused worker keeps its frozen mode; any tools/skills passed are ignored.',
+            description: 'Optional: reuse an idle/finished worker (childSessionId or unique id8 prefix) instead of starting a new one. A live running worker is refused with `worker-busy` (zero side effects). With `reuse_worker`: omit `tools`/`skills` — the reused worker keeps its frozen mode; any tools/skills passed are ignored.',
           },
         },
         required: [],
@@ -2981,7 +2989,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
               type: 'object',
               additionalProperties: false,
               properties: {
-                id: { type: 'string', description: 'The task id `q<n>` (e.g. from the `blackpig_start_task` receipt or the panel), such as `q30`; not an agent_id/childSessionId.' },
+                id: { type: 'string', description: 'The task id `q<n>` (not an agent_id/childSessionId).' },
                 status: {
                   type: 'string',
                   enum: [...TASK_STATUSES],
@@ -3021,10 +3029,9 @@ export function registerTaskListTools(ctx, warn = () => {}) {
     ctx.tools.register({
       name: REQUIREMENT_TOOL,
       description:
-        'Restate a user requirement as the root of the work. Call with `{ text }` when the user sends a new request: ' +
-        'creates `r<n>` with status `open` (e.g. `Requirement r5 created.`). Call with `{ id: "r<n>", status, note? }` to move it to ' +
-        '`working`, `done`, or `blocked`. Every `blackpig_start_task` must pass an open/working `requirement` r<n>. ' +
-        'Speak to the user only when you mark a requirement done (report its result), need the user, or the user sent a message.',
+        'Restate a user requirement as the root of the work. `{ text }` creates `r<n>` with status `open` (e.g. `Requirement r5 created.`). ' +
+        '`{ id: "r<n>", status, note? }` moves it to `working`, `done`, or `blocked`. ' +
+        'Every `blackpig_start_task` needs an open/working `requirement` r<n>.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -3154,8 +3161,8 @@ const idleWakeState = new Map()
 export const IDLE_CHECK_MARKER = '[IDLE-CHECK]'
 /** 短唤醒正文（状态与下一步动作放在 `blackpig:idle-check` runtime-context 快照里，不留在永久 followup）。 */
 export const IDLE_CHECK_WAKE_TEXT =
-  `${IDLE_CHECK_MARKER} Unfinished task items remain; no real waiting object exists. ` +
-  'See the blackpig:idle-check snapshot; act this turn.'
+  `${IDLE_CHECK_MARKER} Unfinished items remain; no real waiting object exists. ` +
+  'See blackpig:idle-check; act this turn.'
 /** sessionId -> 最近一个正常 completed 的回合号（等待 status 回落 idle 后判）。 */
 const pendingIdleCheck = new Map()
 /** 哪些条目算「未结」：不是 answered / dropped。 */
@@ -3374,13 +3381,6 @@ function installStaleOpenScan(ctx, warn) {
           && last !== null && typeof last === 'object' && last.role === 'user'
           && humanMessageTextOf({ type: 'user/message', data: last }) !== ''
         ) markUserRequest(sessionId)
-        // 重启后内存标记为空：从会话日志补记「出现过人类消息」，供内部回合文本丢弃判定。
-        if (typeof sessionId === 'string' && sessionId !== '' && !hasHumanSession(sessionId)) {
-          const events = eventsOfAgent(payload?.agent)
-          for (let i = events.length - 1; i >= 0; i -= 1) {
-            if (humanMessageTextOf(events[i]) !== '') { markHumanSession(sessionId); break }
-          }
-        }
       } catch { /* 判定失败不拦 pre-step */ }
       return typeof next === 'function' ? await next() : undefined
     })
@@ -3429,9 +3429,8 @@ function attemptIdleWake(ctx, warn, sessionId) {
   const pending = items.filter(itemUnfinished).map((it) => `${String(it.id)} [${String(it.status)}]`).join(', ')
   try {
     setIdleCheckReminder(sessionId,
-      `${IDLE_CHECK_MARKER} Unfinished: ${pending}. No real waiting object exists. Next: dispatch a worker; ` +
-      'mark answered; set needs_user with reason; set deferred with named dependency; or drop it. ' +
-      'Sent once for this state.')
+      `${IDLE_CHECK_MARKER} Unfinished: ${pending}. No waiters. Next: dispatch, mark answered, ` +
+      'needs_user with reason, deferred with a named dependency, or drop. Once per state.')
     agent.followup({
       id: `bp-idle-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
       role: 'user',

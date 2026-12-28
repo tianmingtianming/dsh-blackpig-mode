@@ -157,7 +157,7 @@ const PARAMETERS = {
       type: 'array',
       items: { type: 'string' },
       description:
-        'Paths to inspect, resolved by the filesystem backend (relative paths use the session working directory); required unless `list` is true.',
+        'Paths to inspect (relative paths use the session working directory); required unless `list` is true.',
     },
     path: {
       type: 'string',
@@ -232,12 +232,12 @@ const OUTPUT_SCHEMA = {
             type: 'string',
             enum: ['file', 'directory', 'other', 'missing', 'error'],
             description:
-              'What this path is. `missing` = absent, `error` = it could not be inspected (see note), `other` = neither a regular file nor a directory.',
+              'What this path is: `missing` = absent, `error` = uninspectable (see note), `other` = neither file nor directory.',
           },
           sizeKnown: {
             type: 'boolean',
             description:
-              'True only when this entry carries an authoritative byte count. False means the size is UNKNOWN, which is never the same as 0 bytes.',
+              'True only when the byte count is authoritative; false means UNKNOWN, never 0 bytes.',
           },
           sizeBytes: {
             type: 'integer',
@@ -263,12 +263,12 @@ const OUTPUT_SCHEMA = {
         errors: { type: 'integer' },
         bytes: {
           type: 'integer',
-          description: 'Sum of the KNOWN byte counts only. Unknown sizes contribute nothing, so read unknownSizes before treating this as a total.',
+          description: 'Sum of KNOWN byte counts only; read unknownSizes before treating this as a total.',
         },
         unknownSizes: { type: 'integer', description: 'How many regular files reported no byte count.' },
         complete: {
           type: 'boolean',
-          description: 'True only when every requested path is a regular file whose byte count is known.',
+          description: 'True only when every requested path is a regular file with a known byte count.',
         },
       },
       required: [

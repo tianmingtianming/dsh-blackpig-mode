@@ -47,10 +47,10 @@
 - 工具面：`blackpig_start_task` 是新建任务与首次派活的唯一入口（`blackpig_new_task_list` 的正式改名），`blackpig_subagent_preset` 已删除；新增 `blackpig_requirement`（需求 R 台账）；`blackpig_query` / `blackpig_send_to_subagent` / `blackpig_progress_update` / `blackpig_stop_subagent` 保留。协调者不再放行 `timeline_*`（1.2.16 已移除）；`todo_write` 指令已移除。
 - 需求 R 与归属：用户消息先 `blackpig_requirement({ text })` 建 `r<n>`（内存 + 台账已有最大值 +1 续号，跨重启），`blackpig_start_task` 的 `requirement` 必填（未传拒 `requirement-required`、未知 `requirement-unknown`、已结 `requirement-closed`，均零副作用）；子任务 `q<n>` 自动编号并挂到该 R 的 `children`；`blackpig_requirement({ id, status, note? })` 改状态 `open | working | done | blocked`。
 - 派活：一次只派一个 worker；`blackpig_start_task` 的 brief 必含 `TASK` / `INPUT` / `OUT`；**删掉 `match` 门禁**——没有 grant / fingerprint / `match-need-changed`，直接按 `tools.indices` 当场选最小覆盖模式；`reuse_worker`（childSessionId 或 id8 前缀）复用既有 worker，上一件事未结拒 `worker-has-open-task`、仍在运行拒 `worker-busy`，复用时旧 worker 保持冻结模式、`tools` / `skills` 可省略；补证走 `blackpig_send_to_subagent`，只能跟进未完成任务（无 `task` 入参，自动解析该 worker 唯一未完成任务，否则拒 `task-not-active`）；`blackpig_progress_update` 只用 `q<n>` 条目 id；无可见 `close`。`report_limit:{ max_lines, max_chars }` 必填（新派活），worker 的 brief 末尾追加 `REPORT LIMIT` 行，超限先返工一次、第二次收并标注。
-- 预算：`budget:{ token_limit }` 显式必填、无默认；四类 token 内部分别累加，额度判断用有效值 `effective = input + cacheWrite + output + round(cacheRead × 0.02)`（缓存命中按 2% 折算）；cached 不显示，提醒为短文案；worker 每 20% 刷新一次快照；达到 80% 唤醒空闲协调者一次（每个 worker 生命周期仅一次），超过 100% 更新超限快照并向在线 worker 自动发 `[BUDGET CHECK]`（单 worker 3 次 / 全局 10 次上限，提醒后清零；发送 `setTimeout(0)` 延迟 + `pendingCheck` 去重 + 发送前重查超限 / 在线，仅成功才置 `reminderSent`，`reminderAttempts` + `BUDGET_CHECK_MAX_ATTEMPTS=3`）；worker 已结束 / 离线时静默、不唤醒不告警（settle / disposed 也补发一次，每周期一次）；发出后 180000 ms 无回复发 `[BUDGET-ALERT]`（`noteBudgetCheckReply` 识别 worker 会话里 `CAN-FINISH` / `NEED` / `DONE` 回复并清 pending）；不自动停止、不截断、不中断；`deadlineMs` 显式无默认、超时只提醒。
+- 预算：`budget:{ token_limit }` 显式必填、无默认；四类 token 内部分别累加，额度用有效值 `effective = input + cacheWrite + output + round(cacheRead × 0.02)`（缓存命中按 2% 折算）；worker 在 20/40/60/80/100% 检查点刷新快照，80% 末段警告，100% 软停（下一次工具调用拒绝、60 秒无汇报兜底 `[BUDGET-ALERT]`），`budget_add` 续跑不清已用计数；单 worker 累计 3 次或进程全局 10 次向协调者发 `[BUDGET-WAKE]` 复查提醒，送达后清零对应计数，协调者离线时保留计数并在 pre-step / agent/status / created 重试；`deadlineMs` 显式无默认、超时只提醒。
 - 模型：面板模型池按会话勾选（`poolSelection[sessionId]`，未选回落全局池全部），每次派活必须用 `model_index`（1 起始）从本会话所见池选一个模型；备注全局共享仅给大脑参考；每模型推理上限继续生效，越顶拒 `effort-ceiling-exceeded`、无法判定拒 `effort-ceiling-unverifiable`。
 - 结项：无 `basis` / `reason` 字段，任务由 `blackpig_progress_update` 结项；复用筛选条件保留。
-- 发言闸门（Speech gate）与面板：人格 Speech gate 句 + `systemPrompt.context` 的 `[GATE]`（内部回合列未完成 R + 一行发言规则，引用人格不重复全句；用户回合 `[GATE] New user request` 并附 “Answer the user only — no waiting/progress/confirmation text.”，无未完成 R 的内部回合 `[GATE] No open requirement`；用户回合标记来自 `session/event` 的 `user/message`，`turn/end` 清除，pre-step 同步注入）；**同一用户回合一旦发生工具调用（任意工具，`session/event` 的 `tool/call` 记录），后续 step 切回内部禁言 `[GATE]`**；**内部回合（该回合无人类 user 消息）的 assistant 文本在 `llm/stream` 漏斗里丢弃、不显示**（仅对出现过人类消息的黑猪工具面会话生效，用户回合原文保留）。面板 `panelState` 按 R 分组（`requirements`：`{ id, text, status, progress }`，进度按 task 的 `parent` 现算、**分母含 dropped、分子 = 终态 answered + dropped**，例如 2/4），R 卡片下展开 q 卡片；R 芯片显示实际在跑子任务数（`2/4 · 1 在跑`，无在跑不显示，不用 R 的 status 冒充运行数），无 R 的历史任务归「未归需求」，保留「正在运行（未挂任务）」块，每 3s 轮询。
+- 发言闸门（Speech gate）与面板：人格 Speech gate 句 + `systemPrompt.context` 的 `[GATE]`（内部回合列未完成 R + 一行发言规则，引用人格不重复全句；用户回合 `[GATE] New user request` 并附 “Waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and speak only when the result is ready.”，无未完成 R 的内部回合 `[GATE] No open requirement`；用户回合标记来自 `session/event` 的 `user/message`，`turn/end` 清除，pre-step 同步注入）；**同一用户回合一旦发生工具调用（任意工具，`session/event` 的 `tool/call` 记录），后续 step 切回内部禁言 `[GATE]`**；**事前提示层（1.2.21）**：不再有 `llm/stream` 后置文本丢弃；GATE 与人格 Speech gate 用 soft 语气提示内部回合等待子代理/汇报进度/确认都不必要、0 text is fine、只调工具即可，用户回合 GATE 同步说明等待与汇报不必要。面板 `panelState` 按 R 分组（`requirements`：`{ id, text, status, progress }`，进度按 task 的 `parent` 现算、**分母含 dropped、分子 = 终态 answered + dropped**，例如 2/4），R 卡片下展开 q 卡片；R 芯片显示实际在跑子任务数（`2/4 · 1 在跑`，无在跑不显示，不用 R 的 status 冒充运行数），无 R 的历史任务归「未归需求」，保留「正在运行（未挂任务）」块，每 3s 轮询。
 - **Timeline 提示在黑猪侧屏蔽（1.2.19）**：不关闭 Timeline 插件、不改其它模式。黑猪 preset 的 `section-mute` 在模型提示面静音全局 `timeline:planning`（协调者 `## Task planning with Timeline` / worker `## Shared task planning` 同一段），并在 preset scope 用同名空 context 遮蔽 `timeline:state` / `timeline:maintenance` 两个 required runtime-context；`system-prompt/assemble` 漏斗同时过滤 `decision.sections` 与 `decision.contexts`。chat 等未挂 `section-mute` 的模式不受影响。
 - 下文 `已发布的能力` 中 1.2.13 及更早段落与各历史版本小节是发布时点的记录，旧参数名只在历史语境出现；本节与 1.2.16 小节是现行契约。 〔2026-12-30 改·事实〕
 
@@ -63,7 +63,7 @@
 - **干净上下文**：正文、命令、搜索都留在子代理自己的会话里；主会话只拿结论、证据和需要你拍板的事，长项目也不被素材淹没。
 - **派活零门槛**：`blackpig_query()` 给编号名册，`blackpig_start_task({ tools: { indices: [...] } })` 当场选最小覆盖模式；没有 `match` / grant / fingerprint 门禁，也不许模型猜模式名。
 - **需求有台账**：每个用户请求是一条 `r<n>`，子任务 `q<n>` 自动挂在其下；面板按 R 分组、显示进度、每 3 秒自动刷新，未挂任务的运行中 worker 单独列出。
-- **预算看得住**：按有效 token 计（缓存命中 ~1/50 折算），80% 提醒、超限自动 `[BUDGET CHECK]`、明确 `GRANTED` 行与超限静音规则（单 worker ×3 / 全局 ×10 提醒后清零），全程不自动停止、不截断。
+- **预算看得住**：按有效 token 计（缓存命中 ~1/50 折算），20/40/60/80/100% 检查点、80% 末段警告、100% 软停（下次工具拒绝、60 秒无汇报兜底 `[BUDGET-ALERT]`）、明确 `GRANTED` 行与单 worker ×3 / 全局 ×10 的 `[BUDGET-WAKE]` 复查提醒（送达清零），全程不自动停止、不截断。
 - **不乱说话**：pre-step `[GATE]` + 人格 Speech gate 让内部回合（子代理回报、插件通知）零用户可见文字（不写占位/进度注/确认），只在用户整体请求完成、需要用户决定或用户来消息时说话。
 - **模型池按会话勾选**：每个会话自己勾选可用模型，备注全局共享只作参考；推理上限硬约束不被绕过。
 - **可核验**：worker 必须交证据（path:line、字节数、命令输出），报告有 `REPORT LIMIT` 且超限先返工；超时、空报告、失败不伪装成成功。
@@ -72,13 +72,19 @@
 
 - **兼容**：`blackpig_query({search})` 在 0.4.0 用 `session.readEvents()` / `snapshotEvents()` 取事件（旧宿主回退 `session.log`），恢复排除本次调用的上界；客户端优先取 `remote:models` 并兼容旧点号键。
 - **上下文**：协调者放行 `timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`，人格移除 `todo_write` 指令（Timeline 由自身 guidance 指导）；`includeRuntimeContext:false` 关闭宿主可选 runtime-context，黑猪自有 10 个 context 全部 `required:true`，因此 task-list、预算、待齐、空闲、上下文、消息确认、stale guard 等提醒仍保留；静音 `tool:pty` / `tool:pty-panel`。
-- **预算**：worker 在 20% / 40% / 60% / 80% / 100% 刷新同一份可撤回快照；worker 超限时自动向在线 worker 发送 `[BUDGET CHECK]`，**发送成功不唤醒协调者**（回复随 worker 报告回来）；仅当 worker 仍在但发送失败时 `followup` 唤醒空闲协调者（`[BUDGET-WAKE] … auto BUDGET CHECK failed (<reason>)`；忙碌/离线保留并在 idle/created/pre-step 重试），worker 已结束/settled 导致没发出时不唤醒也不告警、仅内部记录；`[BUDGET CHECK]` 发出后超时无回复才发 `[BUDGET-ALERT]`；唤醒后协调者先通过 `blackpig_send_to_subagent` 询问 worker 实情与方向是否需要调整，再自行决定——追加预算或收尾只是可能的结果，无需询问用户；超过 100% 不再唤醒，只更新超限快照；worker 结算或追加额度时撤下旧快照提醒，已唤醒标记不重置；提醒只保留总量 / 额度、剩余或超出、状态与 usage 缺失标记；`blackpig_query` 明细、回执与面板均不再显示四类 token 拆分和 model/tool/step 计数。
+- **预算（历史 1.2.10）**：旧自动检查 / 不可达唤醒路径已在 1.2.23 删除；现行 100% 软停与 `[BUDGET-WAKE]` 口径见「预算与面板」。
 - **工具 schema**：压缩黑猪自定义工具的描述与参数说明，参数名、必填项、枚举、拒绝码与行为不变。
 - **遗留**：`check.ps1` 接受现代 profile 的顶层 `- id:` patch 数组（旧式 `- insert:` + `plugins:` 仍检查）；修正 1.2.9 的候选 / 未发布旧文案。 〔2026-12-27 改·事实〕
 
-1.2.7 在 1.2.6 之上修一处 `blackpig_query` 空 `match` 卡死：模型把可选参数补成 `match:{tools:{indices:[],names:[]},skills:{indices:[],names:[]},task:"..."}` 时，不再进入匹配分支返回无下一步的 `no-tool-or-skill-selected`；tools/skills 没有任何有效索引或名字时整个 `match` 视为未提供，继续按 `detail` → `search` → `near` → 全局名册/工具索引回退（只有 `task` 不算有效选择）。`blackpig_query` 无参 / `{}` / `match:null` / 空 `match` 都回全局工具与技能索引；空 `match` 与 `near:"*"` 一起时照常回 worker 列表；有真实 tools/skills 的 `match` 仍走原最小覆盖匹配与 grant，`unknown-index` 等拒绝码与 nextAction 不变；`no-tool-or-skill-selected` 分支也补上了 `call blackpig_query with no arguments or {} ...` 的下一步，且工具描述与 schema 明确要求不要发送空 `match`。1.2.6 在 1.2.5 之上加入**软预算 v1**与**报告格式标注**：`blackpig_subagent_preset` 可选 `budget: { model_calls?, tool_calls? }`（默认 8 次模型调用 / 24 次工具调用；到 80% 给 worker 一次可撤回提醒；**无硬停、无自动中断**），`blackpig_send_to_subagent` 可选 `budget_add` 追加额度且不清零；回执、任务清单与 `blackpig_query({detail})` 展示 used/limit 与 `under-limit` / `near-limit` / `over-limit`，计数仅在进程内（重启不继承已用计数），token 仅在 usage 可见时展示，非法值拒 `budget-invalid`。汇报契约改为结论先行 + 证据索引（`claim/fact | path:line | short quote or measurement`），去掉字数目标；`analyzeReportFormat` 结算时静态标注 `RESULT/EVIDENCE/FILES` 与可核验证据（仅展示，不拦截、不改正文）；`[IDLE-CHECK]` 改为短唤醒 + `blackpig:idle-check` 快照。**0.4.0 兼容性未纳入本版**：官方目前只有 `0.4.0-alpha.1`，后续升级另行适配；`engines.dsh` 保持 `>=0.3.0-rc.1 <0.4.0`。
+1.2.7 在 1.2.6 之上修一处 `blackpig_query` 空 `match` 卡死：模型把可选参数补成 `match:{tools:{indices:[],names:[]},skills:{indices:[],names:[]},task:"..."}` 时，不再进入匹配分支返回无下一步的 
+no-tool-or-skill-selected`；tools/skills 没有任何有效索引或名字时整个 `match` 视为未提供，继续按 `detail` → `search` → 
+near` → 全局名册/工具索引回退（只有 `task` 不算有效选择）。`blackpig_query` 无参 / `{}` / `match:null` / 空 `match` 都回全局工具与技能索引；空 `match` 与 
+near:"*"` 一起时照常回 worker 列表；有真实 tools/skills 的 `match` 仍走原最小覆盖匹配与 grant，`unknown-index` 等拒绝码与 nextAction 不变；
+no-tool-or-skill-selected` 分支也补上了 `call blackpig_query with no arguments or {} ...` 的下一步，且工具描述与 schema 明确要求不要发送空 `match`。1.2.6 在 1.2.5 之上加入**软预算 v1**与**报告格式标注**：`blackpig_subagent_preset` 可选 `budget: { model_calls?, tool_calls? }`（默认 8 次模型调用 / 24 次工具调用；到 80% 给 worker 一次可撤回提醒；**无硬停、无自动中断**），`blackpig_send_to_subagent` 可选 `budget_add` 追加额度且不清零；回执、任务清单与 `blackpig_query({detail})` 展示 used/limit 与 `under-limit` / 
+near-limit` / `over-limit`，计数仅在进程内（重启不继承已用计数），token 仅在 usage 可见时展示，非法值拒 `budget-invalid`。汇报契约改为结论先行 + 证据索引（`claim/fact | path:line | short quote or measurement`），去掉字数目标；`analyzeReportFormat` 结算时静态标注 `RESULT/EVIDENCE/FILES` 与可核验证据（仅展示，不拦截、不改正文）；`[IDLE-CHECK]` 改为短唤醒 + `blackpig:idle-check` 快照。**0.4.0 兼容性未纳入本版**：官方目前只有 `0.4.0-alpha.1`，后续升级另行适配；`engines.dsh` 保持 `>=0.3.0-rc.1 <0.4.0`。
 
-1.2.5 在 1.2.4 之上修掉一处系统提示泄漏：协调者 preset 的 `tool-fs` 改成 `config: { read: false, readImage: true, write: false, edit: false }`、`tool-fs-search` 挂载行整行删除——宿主 0.3.0-rc.5 的 `tool:<name>` guidance 只看工具在本 scope 是否 `registered()`（不看 root `allow`），原先无 config 的挂载会把 read / write / edit / apply_patch / glob / grep 的 6 条 guidance 漏进系统提示（协调者工具面里始终没有这些工具）。1.2.4 在 1.2.3 之上对齐宿主 0.3.0-rc.5 的公开工具面 API：工具面读取全部走公开 `tools.getAll`，守卫不再自建过滤根（改 `restrict` + `guard`，协调者 14 项由 preset 级 `tool-registry-native` 允许名单加 `restrict` 摘层共同保障），`blackpig_file_info` 不再报 mtime，人格再精简（11,009 → 9,106 字符），面板续派把上一轮的「已完成」回退成「进行中」并清掉旧依据/理由。1.2.3 在 1.2.2 之上修正工具优先匹配三处：技能标签 `[s01]` 可传整数 `1` 或字符串 `"s01"`（工具/技能 `indices` 同样接受 `sNN` 标签）；`names` 大小写不敏感、写错会以 `unknown-index` 拒绝并在回执里点名；grant 的 need 改为规范化比较（键序、索引顺序、`1` 与 `"s01"`、空 `skills` 对象均等价，grant 存在但派活不带 `match` 仍拒 `match-need-changed`）。1.2.2 在 1.2.1 之上加入**显式关闭、思考强度上限与面板 / 超时 / 恢复**：关闭任务台账只认结构化 `close: true` + `task: "<slug>"`（正文里写 `task: <slug> CLOSE` 不再被猜成关闭，旧写法直接拒 `close-requires-flag`）；用户在子代理面板选定的推理等级成为子代理思考强度的硬上限（越顶拒 `effort-ceiling-exceeded`，不同模型或档位表排不上时拒 `effort-ceiling-unverifiable`，不静默降档）；面板计数重做为未结 / 进行中任务 / 运行中 worker / 超时标记 worker / 已完成 / 已放弃，超时不再伪装成失败或已停止，每个 worker 行可直接打开子会话；任务清单在重启后按派活台账最小恢复在飞的 worker，超时扫描定时器归任务清单自己所有（看门狗不在也不会丢）；台账到 50 条上限时先淘汰已回报记录、仍 open 的最旧记录会逐个具名提示，绝不静默丢弃。1.2.1 的 `report_mode` 与按实际模型动态校验的 `reasoning_effort` 必填口径、跨入口同 worker 互斥保护、inbox/模型状态未知 fail-closed，以及 1.2.0 的只记已派任务清单、`answered` 独立 `basis`/`reason`、原始人类请求绑定、上下文复用闸、报告结算与唤醒、子代理模型选择、任务面板**未决优先显示分组**与 header 工具槽「会话」入口全部保留。安装以 npm 为主源（`dsh-blackpig-mode@1.2.7`），GitHub Release 资产为备用；两者内容同源。
+1.2.5 在 1.2.4 之上修掉一处系统提示泄漏：协调者 preset 的 `tool-fs` 改成 `config: { read: false, readImage: true, write: false, edit: false }`、`tool-fs-search` 挂载行整行删除——宿主 0.3.0-rc.5 的 `tool:<name>` guidance 只看工具在本 scope 是否 `registered()`（不看 root `allow`），原先无 config 的挂载会把 read / write / edit / apply_patch / glob / grep 的 6 条 guidance 漏进系统提示（协调者工具面里始终没有这些工具）。1.2.4 在 1.2.3 之上对齐宿主 0.3.0-rc.5 的公开工具面 API：工具面读取全部走公开 `tools.getAll`，守卫不再自建过滤根（改 `restrict` + `guard`，协调者 14 项由 preset 级 `tool-registry-native` 允许名单加 `restrict` 摘层共同保障），`blackpig_file_info` 不再报 mtime，人格再精简（11,009 → 9,106 字符），面板续派把上一轮的「已完成」回退成「进行中」并清掉旧依据/理由。1.2.3 在 1.2.2 之上修正工具优先匹配三处：技能标签 `[s01]` 可传整数 `1` 或字符串 `"s01"`（工具/技能 `indices` 同样接受 `sNN` 标签）；
+names` 大小写不敏感、写错会以 `unknown-index` 拒绝并在回执里点名；grant 的 need 改为规范化比较（键序、索引顺序、`1` 与 `"s01"`、空 `skills` 对象均等价，grant 存在但派活不带 `match` 仍拒 `match-need-changed`）。1.2.2 在 1.2.1 之上加入**显式关闭、思考强度上限与面板 / 超时 / 恢复**：关闭任务台账只认结构化 `close: true` + `task: "<slug>"`（正文里写 `task: <slug> CLOSE` 不再被猜成关闭，旧写法直接拒 `close-requires-flag`）；用户在子代理面板选定的推理等级成为子代理思考强度的硬上限（越顶拒 `effort-ceiling-exceeded`，不同模型或档位表排不上时拒 `effort-ceiling-unverifiable`，不静默降档）；面板计数重做为未结 / 进行中任务 / 运行中 worker / 超时标记 worker / 已完成 / 已放弃，超时不再伪装成失败或已停止，每个 worker 行可直接打开子会话；任务清单在重启后按派活台账最小恢复在飞的 worker，超时扫描定时器归任务清单自己所有（看门狗不在也不会丢）；台账到 50 条上限时先淘汰已回报记录、仍 open 的最旧记录会逐个具名提示，绝不静默丢弃。1.2.1 的 `report_mode` 与按实际模型动态校验的 `reasoning_effort` 必填口径、跨入口同 worker 互斥保护、inbox/模型状态未知 fail-closed，以及 1.2.0 的只记已派任务清单、`answered` 独立 `basis`/`reason`、原始人类请求绑定、上下文复用闸、报告结算与唤醒、子代理模型选择、任务面板**未决优先显示分组**与 header 工具槽「会话」入口全部保留。安装以 npm 为主源（`dsh-blackpig-mode@1.2.7`），GitHub Release 资产为备用；两者内容同源。
 
 ### 1.2.9 新派活契约、显式 token 预算与全局模型池
 
@@ -93,9 +99,14 @@
 
 ### 1.2.7 `blackpig_query` 空 `match` 回退
 
-- **空 `match` 视为未提供**：`match` 是对象但 `tools` / `skills` 的 `indices` / `names` 全空、全空白或缺失（仅 `task` 非空不算选择）时，`queryAnswer` 不进入匹配，按 `detail` → `search` → `near` → 全局名册回退；`{}`、无参、`match:null` 仍回名册，空 `match` + `near:"*"` 回 worker 列表。
+- **空 `match` 视为未提供**：`match` 是对象但 `tools` / `skills` 的 `indices` / 
+names` 全空、全空白或缺失（仅 `task` 非空不算选择）时，`queryAnswer` 不进入匹配，按 `detail` → `search` → 
+near` → 全局名册回退；`{}`、无参、`match:null` 仍回名册，空 `match` + 
+near:"*"` 回 worker 列表。
 - **有效 `match` 行为不变**：真实 tools/skills 的 `match` 仍走原 `matchModes`，最小覆盖结果、fingerprint、grant 与 `unknown-index` 等拒绝码/nextAction 均不变。
-- **`no-tool-or-skill-selected` 补下一步**：该分支返回 `nextAction`（重新无参或 `{}` 调 `blackpig_query` 取当前工具/技能索引，再带真实选择重发 `match`），并出现在失败回执正文；工具描述/schema 明确「不要发送空 tools/skills 的 match；空 match 会被忽略并回退」。
+- **
+no-tool-or-skill-selected` 补下一步**：该分支返回 
+nextAction`（重新无参或 `{}` 调 `blackpig_query` 取当前工具/技能索引，再带真实选择重发 `match`），并出现在失败回执正文；工具描述/schema 明确「不要发送空 tools/skills 的 match；空 match 会被忽略并回退」。
 
 ### 1.2.6 软预算 v1 与报告格式标注
 
@@ -113,7 +124,8 @@
 ### 1.2.3 工具优先匹配修正
 
 - **`sNN` 标签**：工具/技能索引既可用整数（如 `1`），也可用名册里印的标签字符串（如 `"s01"`）；`skills:{indices:["s01"]}` 与 `skills:{indices:[1]}` 等价。
-- **未知名字具名**：`tools.names` / `skills.names` 大小写不敏感；名字不在当前索引里会被拒为 `unknown-index`，回执的 `Unknown tools:` / `Unknown skills:` 行会列出原名字与下一步，不再落成含糊的 `no-mode-covers`。
+- **未知名字具名**：`tools.names` / `skills.names` 大小写不敏感；名字不在当前索引里会被拒为 `unknown-index`，回执的 `Unknown tools:` / `Unknown skills:` 行会列出原名字与下一步，不再落成含糊的 
+o-mode-covers`。
 - **need 规范化**：grant 绑定比较忽略键序、indices 顺序、`1` 与 `"s01"` 写法差异和空 `skills` 对象；`task` 仍单独绑定，grant 存在但派活不带 `match` 仍拒 `match-need-changed`。
 
 ### 1.2.2 显式关闭、思考强度上限、面板与恢复
@@ -135,6 +147,7 @@
 - **运行中同任务补充 / CLOSE 例外**：给运行中（或有排队输入）且已绑定同一 task 的 worker 发补充/纠错时，`report_mode` / `reasoning_effort` 可省略，且不会调档；任何情况下都不允许借补充为**空闲** worker 或**新任务**逃避必填。`task: <slug> CLOSE` 是控制调用：只关调用方任务台账、不要求这两个参数、**不向 worker 发送任何消息**、不调档。
 - **失败边界与根选择优先级**：换档只在目标空闲且无 pending 输入时经宿主 `selectModel` 进行；忙碌/排队时要求换档会被拒（`busy-cannot-switch-effort`）；选档成功但消息发送失败会明确回 `effort-applied-send-failed`，不要盲目重发。同一 worker 的并发选档/发送会被互斥位拒绝（`effort-lock-conflict`）。模型或队列状态读不到时按未知处理（`model-state-unknown`），不调档、不派活、不发信。新派 worker 的实际模型按根会话的模型选择（根覆盖）优先，否则继承父会话；每次派活的档位不会被根选择覆盖。
 - **pwsh 两短提示**：受控 worker 的 pwsh 描述前缀与开场提示现在明确：省略 `uses` 表示本轮不限次数；新轮或声明票 `uses` 用完需重新声明。`blackpig_scope` 声明票、`readOnly` / `paths` / `dirs` / `drop` 语义不变。
+- **单 worker 豁免 / 2+ worker 自动上闸（1.2.23 q130）**：树内只有 1 个 running 子代理（不计根）时，`write` / `edit` / `apply_patch` 等路径可推导的写工具免 `blackpig_scope` 声明且不占锁；每次 `tools/pre-execute` 现算同树 running worker 数，取不到 agents 状态按 fail-closed 照常加闸。豁免期间的写入记入 `bag.exemptWrites` 账本；出现第 2 个 worker 时先把账本转正为 `bag.scope` claim（owner=原 worker，ticket=`exempt:<sid>`），此后多 worker 写工具必须显式声明（旧自动声明已移除）。`fs/*-intent` 在飞豁免写若已多写者则单目标试占、冲突抛 `scope-conflict`（带 holder），成功由 post-execute 释放；旧 child 结束账本降历史不阻塞新 child；disposed/teardown 清账本；intent 缺失/键失败把 root 标 dirty 强制加闸。单 child 的 `pwsh` 仍 `scope-required`；`blackpig_scope` 工具仍可声明与 `drop`。`SCOPE_TOOL_DESCRIPTION` 1959→883 字符、参数 schema 6 项总 2713→623 字符、pwsh 前缀 252→188、开场提示 200→148（均含 “when 2+ workers are active” 语义，锚点/错误码/参数名不变）。
 
 ## 黑猪的核心取舍
 
@@ -162,13 +175,24 @@ dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-bla
 - 派活被拒 `effort-ceiling-exceeded` / `effort-ceiling-unverifiable`：说明用户在子代理面板给模型设了推理上限；把 `reasoning_effort` 改成上限以内的 id、省略它保持现档，或用上限内的模型，不要去改上限；全局备注只是给大脑的参考，不参与校验或拦截。 〔2026-12-26 改·事实〕
 - `verify.ps1 -Profile desktop -StrictSizes` 可核对安装文件字节；`dsh-verify` 的 entries 与本机实测不一致时先核对 profile 当前 bundle 组合，不应改官方基线来掩盖。历史变更、验收细节与排障台账见 [CHANGELOG.md](CHANGELOG.md)，完整技术说明保留在源码注释与维护文档中。 〔2026-12-27 改·事实〕
 
+## 预算与面板（1.2.22 / 1.2.23 待发）
+
+- **100% 软停计数与复查（1.2.23）**：每次 worker 100% 软停首次触发计一次（重复事件不重复计；`budget_add` 不重置计数、续跑后再停计新一次；`resetWorkerBudget` 清零）；单 worker 累计 3 次或进程全局 10 次时向协调者发一条 `[BUDGET-WAKE]` 复查提醒（正常软停不额外提醒/ALERT），送达后清零对应计数，协调者离线则保留并在后续 pre-step/created/idle 重试；旧自动 旧式检查/不可达 WAKE 路径与状态已删除。
+- **全量提示压缩（q103）**：协调者 persona 去重压缩（保留安全/权限句与全部机器锚点）；`blackpig_scope`/start/update/send/query 工具描述、GATE、预算文案、CONTEXT-STATE/coverage/shell 提示均缩短为语义不变的最短文本；1.2.22 的预算契约、20/40/60/80/100 分段、80% 最后 20% 警告、100% 严格软停语义逐条保留。worker persona 在独立私包内，未改。
+- **剩余提示压缩（q107）**：idle-check 快照/短唤醒、`[PENDING]`、`[STALE-OPEN]`、`[REPORT-WAITING]`、report_limit 与拒绝文案缩写；锚点/错误码/协议字段与 1.2.22 预算语义不变。
+- **其余提示压缩（q108）**：roster 拒绝/回执、subtalk 拒绝/回执、file-guard 冲突/stale 拒绝、watchdog 通知、guard 拒绝文案缩写；锚点/错误码/字段不变。
+- **收尾压缩（q110）**：预算契约注明 `(cached input ~1/50)`；effort-ceiling/tool-first-match/msg-ack/crash-reconcile/file-info schema/compat/subagent-model 文案缩写；锚点/字段不变。
+- 派活时一次性注入预算契约（effective tokens、随时 `NEED +n: reason`、20% 提醒、80% 末段警告、100% 软停），不每 step 重复；`budget_add` +N 后按 `L_old + 20..100% × N` 分段提醒。
+- `used >= limit` 严格 100% 软停：下一次工具调用被拒、允许纯文本 DONE/NEED 汇报；60 秒无汇报兜底 `[BUDGET-ALERT]`；面板显示「等追加/已停」，追加后消失。
+- 面板 R 与子任务按「在跑 > 最近活动 > 完成」排，未挂任务/未归需求仍在最后。
+
 ## 需求（R）与发言闸门（1.2.16 slice 5；1.2.19 收紧）
 
 - **流程**：用户发来新消息 → `blackpig_requirement({ text })` 复述为 `r<n>`（回执 `Requirement r<n> created.`）→ `blackpig_start_task({ requirement: "r<n>", … })`（**必填、显式指定**；不再自动挂唯一 R）→ 子任务 `q<n>` 与 worker → 结果齐了再 `blackpig_requirement({ id: "r<n>", status: "done" })` 才向用户说话。
 - **工具**：`blackpig_requirement({ text })` 新建（`r<n>` 从内存 + 台账已有最大值 +1 续号，跨重启）；`blackpig_requirement({ id, status, note? })` 改状态 `open | working | done | blocked`；无效 id 拒 `requirement-unknown-id`、非法 status 拒 `requirement-status-invalid`（零副作用）。需求记录 `{ id, text, status, children }` 存进程内状态 + `<hash>.requirements.json`（与 missions 台账同目录）。
 - **start_task 错误码**：未传 `requirement` → `requirement-required`（回执列出当前 open id，提示用 `blackpig_requirement({ text })` 新建或填现有 `r<n>`）；id 不存在 → `requirement-unknown`；已 `done`/`blocked` → `requirement-closed`；全部零副作用。归属写入 R.children 与任务项 `parent` 字段。
 - **面板**：`panelState` 返回 `requirements`（`{ id, text, status, progress: "2/4" }`，按 task 的 `parent` 现算，**分母含 dropped、分子 = 终态 answered + dropped**）与每 task 的 `parent`；client.js 顶部渲染 R 卡片（文本 + 状态 + 进度 + 实际在跑子任务数，如 `2/4 · 1 在跑`），其下展开 q 卡片；无 R 的历史任务归「未归需求」；保留「正在运行（未挂任务）」块。面板每 3s 轮询刷新，建/改 R 与任务增删、状态变化自动反映。
-- **[GATE]**（`systemPrompt.context`，模型可见、非聊天消息）：内部回合列未完成 R + 一行发言规则（引用人格 Speech gate，不重复全句）；用户回合用 `[GATE] New user request` 提示新建 / 沿用 R 并附 “Answer the user only — no waiting/progress/confirmation text.”，无未完成 R 的内部回合用 `[GATE] No open requirement`。用户回合标记来自 `session/event` 的 `user/message`，`turn/end` 清除；**同一用户回合一旦出现 `tool/call`，后续 step 的 `[GATE]` 切回内部禁言文案**。**内部回合 assistant 文本兜底丢弃**：`llm/stream` 漏斗按 `sessionId` 判当前是否内部回合（该会话出现过人类消息且当前无用户回合标记），丢弃 text block-start / text-delta / text block-end，保留工具调用与 finish。
+- **[GATE]**（`systemPrompt.context`，模型可见、非聊天消息）：内部回合列未完成 R + 一行发言规则（引用人格 Speech gate，不重复全句）；用户回合用 `[GATE] New user request` 提示新建 / 沿用 R 并附 “Waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and speak only when the result is ready.”，无未完成 R 的内部回合用 `[GATE] No open requirement`。用户回合标记来自 `session/event` 的 `user/message`，`turn/end` 清除；**同一用户回合一旦出现 `tool/call`，后续 step 的 `[GATE]` 切回内部禁言文案**。**事前提示层（1.2.21）**：`llm/stream` 不再做任何文本丢弃；GATE 与人格 Speech gate 以 soft 语气提示等待/汇报进度/确认都不必要、0 text is fine、只调工具即可（用户回合 GATE 同步）。
 
 ## Timeline 提示的黑猪侧屏蔽（1.2.19）
 

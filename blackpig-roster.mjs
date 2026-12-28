@@ -57,6 +57,7 @@ import {
   BUDGET_TOKEN_LIMIT_MAX,
   budgetDisplayLine,
   budgetDisplayLineFor,
+  budgetContractText,
   initialBudgetRecord,
   normalizeBudget,
   resetWorkerBudget,
@@ -1258,7 +1259,7 @@ function renderRows(rows) {
   }
 
   const lines = [
-    'Tool roster (A numbering: first-seen order across presets; a needed mode not in the roster: ask the user, never guess an id)',
+    'Tool roster (A numbering: first-seen order across presets; a needed mode not listed: ask the user, never guess).',
     // 工具优先（用户要求）：初始名册只列全局工具编号 + 必要功能说明 + 可选技能索引，
     // 绝不出现任何模式行。选模式由 blackpig_query({match}) 依据所需编号程序化完成。
     '',
@@ -4097,7 +4098,7 @@ export function apply(ctx, config) {
     if (inputPaths.length === 0 && hasInputSectionWithContent(prompt)) {
       return failure(
         'input-paths-unparseable',
-        'the INPUT section exists but no valid absolute path could be parsed; put one absolute path per line - the worker cannot see this conversation.',
+        'INPUT has no parsable absolute path; put one absolute path per line - the worker cannot see this conversation.',
         {
           stop: false,
           nextAction: 'write the file paths into the INPUT section, one absolute path per line (Windows: C:\\dir\\file.md; POSIX: /dir/file.md), then resend this exact call.',
@@ -4113,13 +4114,13 @@ export function apply(ctx, config) {
     if (taskSlug === '') {
       return failure(
         'task-invalid',
-        `\`task\` must be a usable label (received ${JSON.stringify(args?.task ?? null)}, empty after normalization).` +
-          `rules: lowercase, spaces become \`-\`, only [a-z0-9._-], at most ${TASK_SLUG_MAX} characters,` +
-          'e.g. `fix-parser` / `batch2.brief-check`. One label per job, every time.',
+        `\`task\` invalid (received ${JSON.stringify(args?.task ?? null)}, empty after normalization): ` +
+          `lowercase [a-z0-9._-], spaces→\`-\`, <=${TASK_SLUG_MAX} chars` +
+          ', e.g. `fix-parser`; one label per job, every time.',
         {
           stop: false,
           presetId,
-          nextAction: 'give this dispatch a stable label (a-z 0-9 . _ - only, <=64 chars, e.g. `fix-parser`), fill it into `task`, then resend.',
+          nextAction: 'pass a stable `task` label ([a-z0-9._-] <=64, e.g. `fix-parser`), then resend.',
           degraded: ['task-invalid'],
         },
       )
@@ -4153,7 +4154,7 @@ export function apply(ctx, config) {
       if (callerIsRoot(parent)) {
         return failure(
           'question-required',
-          'A `question` id is required: the task-list entry this worker answers (an id from `blackpig_start_task`, e.g. `q3`). ' +
+          '`question` is required: the task-list entry id this worker answers (from `blackpig_start_task`, e.g. `q3`). ' +
             'Call `blackpig_start_task` first if the list is empty, then resend with `question`.',
           { stop: true },
         )
@@ -4192,8 +4193,8 @@ export function apply(ctx, config) {
         presetId,
         degraded: ['budget-invalid'],
         nextAction:
-          `pass \`budget\` as \`{ token_limit: <positive integer 1..${BUDGET_TOKEN_LIMIT_MAX}> }\`; ` +
-          'the token limit is explicit and has no default',
+          `pass \`budget\`: \`{ token_limit: 1..${BUDGET_TOKEN_LIMIT_MAX} }\`; ` +
+          'explicit, no default',
       })
     }
     const budgetPreview = initialBudgetRecord({ tokenLimit: budgetChoice.tokenLimit })
@@ -4203,7 +4204,7 @@ export function apply(ctx, config) {
     if (typeof deadlineMs !== 'number' || !Number.isFinite(deadlineMs) || deadlineMs <= 0) {
       return failure(
         'deadline-required',
-        'deadlineMs is required on every dispatch: pass an explicit positive number of milliseconds. It has no default. Nothing was dispatched.',
+        'deadlineMs is required (positive ms, no default). Nothing was dispatched.',
         { stop: false, presetId, degraded: ['deadline-required'], nextAction: 'pass `deadlineMs` (positive milliseconds) and resend' },
       )
     }
@@ -4265,8 +4266,8 @@ export function apply(ctx, config) {
           // 旧闸原文逐字保留：无 INPUT 路径 ⇒ 完全维持现有行为。
           return failure(
             'reusable-worker-exists',
-            `${reusable.length} reusable worker(s) exist. Think about which one, if any, did related work. ` +
-              'If you do not remember, call blackpig_query with near:"<path>". Pass reuseId or fresh.',
+            `${reusable.length} reusable worker(s) exist. Check which one, if any, did related work ` +
+              'via blackpig_query({near:"<path>"}); pass reuseId or fresh.',
             { stop: true, degraded: ['reuse-choice-required'] },
           )
         }
@@ -4287,10 +4288,10 @@ export function apply(ctx, config) {
         const weakOnlyCount = related.length - strongCount
         return failure(
           'reusable-worker-exists',
-          `${reusable.length} reusable worker(s) exist, ${related.length} of which touched this brief's INPUT` +
-            ` (${strongCount} read/searched it, ${weakOnlyCount} only wrote it).` +
-            '\ncandidates that touched the INPUT path (id8 + hit path + kind):\n' + lines.join('\n') + '\n' +
-            'if none fit, pass `fresh: true`; to check which worker did this job use `blackpig_query({near:"<path>"})`.',
+          `${reusable.length} reusable worker(s) exist, ${related.length} touched this brief's INPUT` +
+            ` (${strongCount} read/searched, ${weakOnlyCount} only wrote).` +
+            '\ncandidates (id8 + hit path + kind):\n' + lines.join('\n') + '\n' +
+            'if none fit, pass `fresh: true`; to check who did this job use `blackpig_query({near:"<path>"})`.',
           { stop: true, degraded: ['reuse-choice-required'] },
         )
       }
@@ -4530,7 +4531,7 @@ export function apply(ctx, config) {
             {
               stop: false,
               presetId,
-              nextAction: 'pass `fresh: true` to dispatch again (do not also pass `reuseId`); or reselect a currently registered provider in the original worker\'s session, then reuse it with `reuseId`.',
+              nextAction: 'pass `fresh: true` (not both reuseId/fresh); or reselect a registered provider in the original worker\'s session, then reuse it with `reuseId`.',
               degraded: ['reuse-provider-unavailable'],
             },
           )
@@ -4656,7 +4657,7 @@ export function apply(ctx, config) {
             resolvedId: resolved.id,
             resolvedBy: resolved.how,
             resolutionNote: resolved.note,
-            message: appendBudgetHint(prompt, budgetPreview),
+            message: prompt,
             sender: parent,
             signal: exec?.signal,
             sub,
@@ -4668,9 +4669,9 @@ export function apply(ctx, config) {
             if (reuseSwitched) {
               return failure(
                 'effort-applied-send-failed',
-                `reasoning_effort=${JSON.stringify(reuseChoice.effort)} WAS already recorded for worker ${resolved.id} ` +
-                  `by the host selectModel call, but the message was NOT delivered: ${sent?.message ?? 'no message id from host'}. ` +
-                  'Do not blind-resend: the worker is already at the requested effort; re-send only the message if you still need it delivered.',
+                `reasoning_effort=${JSON.stringify(reuseChoice.effort)} already set for worker ${resolved.id}; ` +
+                  `message NOT delivered: ${sent?.message ?? 'no message id from host'}. ` +
+                  'Do not blind-resend; re-send only the message if needed.',
                 { stop: false, presetId, degraded: ['effort-applied-send-unconfirmed'] },
               )
             }
@@ -4852,9 +4853,9 @@ export function apply(ctx, config) {
           if (reuseSwitched) {
             return failure(
               'effort-applied-send-failed',
-              `reasoning_effort=${JSON.stringify(reuseChoice.effort)} WAS already recorded for worker ${resolved.id} ` +
-                `by the host selectModel call, but resuming it failed: ${error instanceof Error ? error.message : String(error)}. ` +
-                'Do not blind-resend: the worker is already at the requested effort; re-send only the message if you still need it delivered.',
+                `reasoning_effort=${JSON.stringify(reuseChoice.effort)} already set for worker ${resolved.id}; ` +
+                  `resuming it failed: ${error instanceof Error ? error.message : String(error)}. ` +
+                  'Do not blind-resend; re-send only the message if needed.',
               { stop: false, presetId, degraded: ['effort-applied-send-unconfirmed'] },
             )
           }
@@ -4964,7 +4965,7 @@ export function apply(ctx, config) {
     if (!Array.isArray(modelPool) || modelPool.length === 0) {
       return failure(
         'model-pool-empty',
-        'the user-selected model pool for this session is empty or unreadable, so no model can be chosen from it. Nothing was dispatched.',
+        'the session model pool is empty/unreadable; no model can be chosen. Nothing was dispatched.',
         { stop: false, presetId, degraded: ['model-pool-empty'], nextAction: 'ask the user to select at least one model in the Black Pig subagent panel, then dispatch again' },
       )
     }
@@ -4972,7 +4973,7 @@ export function apply(ctx, config) {
     if (!Number.isInteger(modelIndex) || modelIndex < 1 || modelIndex > modelPool.length) {
       return failure(
         'model-index-invalid',
-        `model_index must be an integer from 1 to ${modelPool.length} (1 = the first model in the selected pool); received ${JSON.stringify(modelIndex ?? null)}. Nothing was dispatched.`,
+        `model_index must be 1..${modelPool.length} (1 = first in the session pool); got ${JSON.stringify(modelIndex ?? null)}. Nothing was dispatched.`,
         { stop: false, presetId, degraded: ['model-index-invalid'], nextAction: `pick one model from the selected pool and pass model_index (1..${modelPool.length})` },
       )
     }
@@ -5047,8 +5048,11 @@ export function apply(ctx, config) {
       return failure('subagents-unavailable', 'The subagent service is unavailable, so no mode can be dispatched to.', { stop: true, presetId })
     }
 
-    // 与上游 `tool-subagent` 同形：可选字段只在有值时才写，避免显式 undefined 顶掉后端默认。
-    const deliveredPrompt = appendBudgetHint(prompt, budgetPreview)
+    // 1.2.22：预算契约在首次派活的 brief 末尾一次性加入（普通 user 消息，
+    // 只进历史一次；不再用 systemPrompt.context，宿主会每 step 重投 required
+    // runtime-context 导致同一 worker 反复看到契约）。续派只带 GRANTED 行。
+    const contractNote = budgetContractText(budgetPreview)
+    const deliveredPrompt = contractNote === '' ? prompt : `${prompt}\n\n${contractNote}`
     const request = {
       prompt: [{ type: 'text', text: deliveredPrompt }],
       parent,
@@ -5222,12 +5226,10 @@ export function apply(ctx, config) {
         presetId,
         childSessionId,
         message:
-          `Started a "${presetId}" worker: ${childSessionId}. ` +
-          'Keep this childSessionId. ' +
-          'It is a continuable subagent in this tree, not a member of a team: `blackpig_query` with `near:\'*\'` shows who is running right now, and a `running` row means it is working. Tell the user ' +
-          'what you dispatched, ' +
-          'then either end your turn (its completion notice will wake you) or do independent work ' +
-          'that writes different files (a peer write to a file another worker holds is rejected).' +
+          `Started a "${presetId}" worker: ${childSessionId}. Keep this childSessionId. ` +
+          'Continuable subagent in this tree, not a team member; `blackpig_query` with `near:\'*\'` shows who is running (`running` = working). ' +
+          'Tell the user what you dispatched, then end your turn (its completion notice will wake you) or do independent work ' +
+          'on different files (a peer write to a held file is rejected).' +
           // item5：默认回执只给变化/待办/异常；诊断 hints 与 unclosed 明细走 detail:true 按需查询。
           // 复用关联提示属异常（worker 碰过 INPUT 却没复用）⇒ 始终保留；其余默认静默。
           (reuseMissedHint === null ? '' : '\n' + reuseMissedHint) +
@@ -5298,8 +5300,8 @@ export function apply(ctx, config) {
           ok: false,
           reason: 'reuse-mode-unknown',
           stop: false,
-          message: `cannot determine the frozen mode of reusable worker ${JSON.stringify(reuseWorker)}; nothing was dispatched.`,
-          nextAction: 'call blackpig_query({near:"*"}) to list reusable workers, pass the full childSessionId as reuse_worker, or start a new worker with tools.indices',
+          message: `cannot read the frozen mode of reusable worker ${JSON.stringify(reuseWorker)}; nothing was dispatched.`,
+          nextAction: 'call blackpig_query({near:"*"}) to list workers; pass the full childSessionId as reuse_worker, or start a new worker with tools.indices',
         }
       }
       presetLabel = shortCode(mode)
@@ -5310,7 +5312,7 @@ export function apply(ctx, config) {
           reason: 'tool-selection-required',
           stop: false,
           message: 'Pass non-empty `tools.indices` from the numbered roster plus a structured `brief`; nothing was dispatched.',
-          nextAction: 'call blackpig_query() for the numbered tool/skill index, then resend with tools.indices and the brief (or pass reuse_worker to reuse a frozen worker)',
+          nextAction: 'call blackpig_query() for the numbered index, then resend with tools.indices and the brief (or reuse_worker)',
         }
       }
       const need = { tools: toolsSel, ...(skillsSel === undefined ? {} : { skills: skillsSel }), task }
@@ -5417,7 +5419,7 @@ export function apply(ctx, config) {
       return {
         ok: false,
         code: 'unknown-mode-short-code',
-        message: `The mode identifier "${raw}" is not a valid mode-xxxxxxxx label (expected mode- plus 8 lowercase hex characters). Call blackpig_query with no arguments to get the current roster.`,
+        message: `Invalid mode id "${raw}" (expected \`mode-\` + 8 lowercase hex). Call blackpig_query for the current roster.`,
       }
     }
 
@@ -5426,7 +5428,7 @@ export function apply(ctx, config) {
       return {
         ok: false,
         code: 'registry-unavailable',
-        message: `The agent-preset registry is unavailable, so the mode identifier "${raw}" cannot be resolved.`,
+        message: `Preset registry unavailable; cannot resolve "${raw}".`,
       }
     }
     const listed = await safeList(registry)
@@ -5434,7 +5436,7 @@ export function apply(ctx, config) {
       return {
         ok: false,
         code: 'registry-unreadable',
-        message: `The agent-preset registry could not be read, so the mode identifier "${raw}" cannot be checked. This is a registry read failure, not proof that the mode does not exist: ${listed.error}`,
+        message: `Preset registry unreadable; cannot check "${raw}" (a read failure, not proof it is missing): ${listed.error}`,
       }
     }
 
@@ -5446,7 +5448,7 @@ export function apply(ctx, config) {
       return {
         ok: false,
         code: 'unknown-mode-short-code',
-        message: `The mode identifier "${raw}" does not exist in the current roster. Call blackpig_query with no arguments to get the current roster; the mode-xxxxxxxx label there is the value to pass as preset.`,
+        message: `Mode "${raw}" is not in the current roster; pass a mode-xxxxxxxx label from blackpig_query.`,
       }
     }
     if (hits.length > 1) {
@@ -5454,7 +5456,7 @@ export function apply(ctx, config) {
       return {
         ok: false,
         code: 'ambiguous-mode-short-code',
-        message: `The mode identifier "${raw}" matches more than one installed preset. Pass the real preset id instead.`,
+        message: `Mode "${raw}" matches multiple presets; pass the real preset id.`,
       }
     }
     return { ok: true, id: hits[0] }
@@ -5542,10 +5544,10 @@ export function apply(ctx, config) {
       name: QUERY_TOOL_NAME,
       description:
         'Read-only. ' +
-        'With no arguments/`{}` it returns a one-line hint when the tool/skill index is already in your context; pass `refresh:true` to force the full index. Otherwise it renders the full global tool/skill index (injected at first turn; may capture and write the tools cache). ' +
-        '`near: <absolute path>` finds workers touching it; `near:"*"` lists workers below 65% context with label/status/ctx. ' +
+        'No arguments/`{}` returns a one-line hint when the tool/skill index is already in context; `refresh:true` forces the full index. Otherwise returns the full global tool/skill index (injected at first turn; may capture and write the tools cache). ' +
+        '`near: <absolute path>` finds workers touching it; `near:"*"` lists workers below 65% context. ' +
         '`detail: <id>` returns a worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, marked `[truncated: ...]`) and ctx; ' +
-        'never re-dispatch just to re-read. `search: <keyword>` searches your own history, not files. ' +
+        'never re-dispatch to re-read. `search: <keyword>` searches your own history, not files. ' +
         'Precedence: detail → search → near → tool index.',
       parameters: {
         type: 'object',
@@ -5553,13 +5555,13 @@ export function apply(ctx, config) {
         properties: {
           refresh: {
             type: 'boolean',
-            description: 'true: force rendering and returning the full tool/skill index even when the roster is already injected in your context (use after roster changes or context loss). Default false.',
+            description: 'true: force the full tool/skill index even when already in context (use after roster changes or context loss). Default false.',
           },
           near: {
             type: 'string',
             description:
-              'Absolute path this job will touch; bidirectional prefix matching (a file matches workers recording its parent directory). ' +
-              '`*` lists workers below 65% context with label/status/ctx. Optional; empty/omitted falls back to the roster response (hint if already in context, full index otherwise); relative/non-string is refused.',
+              'Absolute path; bidirectional prefix matching (a file matches workers recording its parent directory). ' +
+              '`*` lists workers below 65% context. Optional; empty falls back to the roster response; relative/non-string is refused.',
           },
           detail: {
             type: 'string',

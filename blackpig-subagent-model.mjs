@@ -17,9 +17,9 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { taskListOf, legacyRequestForTurn, requirementOutputOf, requirementsOf } from './blackpig-task-list.mjs';
+import { taskListOf, legacyRequestForTurn, requirementOutputOf, requirementsOf, noteRequirementActivity, markWorkerBudgetStopped } from './blackpig-task-list.mjs';
 import { ceilingOfOverride } from './blackpig-effort-ceiling.mjs';
-import { budgetSummaryOf } from './blackpig-budget.mjs';
+import { budgetSummaryOf, budgetOf, budgetOverLimit } from './blackpig-budget.mjs';
 
 export const name = 'blackpig-subagent-model';
 export const inject = [];
@@ -483,8 +483,8 @@ export async function effectiveNewDelegateSelection(ctx, options = {}) {
       ok: false,
       code: 'model-unknown',
       message:
-        'the provider/model this dispatch would run with could not be read (neither a saved root selection ' +
-        'nor the parent\'s current model is available); reasoning_effort cannot be validated and nothing was dispatched',
+        'the provider/model for this dispatch is unknown (no saved root selection or parent model); ' +
+        'reasoning_effort cannot be validated; nothing was dispatched',
     };
   }
   return { ok: true, selection: inherited, source: 'inherited' };
@@ -815,7 +815,7 @@ export function apply(ctx) {
       let allowed = false;
       try { allowed = await isBlackpigRoot(payload.sessionId); } catch { allowed = false; }
       if (!allowed) {
-        return failure('not-allowed', 'Subagent model overrides are only available for root sessions running the blackpigmodel preset.');
+        return failure('not-allowed', 'Model overrides work only for blackpigmodel root sessions.');
       }
     }
     if (endpoint === 'get') {
@@ -829,7 +829,7 @@ export function apply(ctx) {
     }
     if (endpoint === 'set') {
       if (Object.keys(payload).length !== 2 || !isSelection(payload.selection)) {
-        return failure('invalid-request', 'set requires sessionId and a selection with non-empty provider and model strings (valid provider/model values may contain any catalog characters, including slashes) and an optional non-empty reasoningEffort string.');
+        return failure('invalid-request', 'set requires sessionId and a selection `{ provider, model, reasoningEffort? }` with non-empty strings.');
       }
       const selection = { provider: payload.selection.provider, model: payload.selection.model };
       if (typeof payload.selection.reasoningEffort === 'string') selection.reasoningEffort = payload.selection.reasoningEffort;
@@ -864,7 +864,7 @@ export function apply(ctx) {
       }
       const models = normalizePoolInput(payload.models);
       if (models === null) {
-        return failure('invalid-request', 'models must contain at most 32 unique provider/model entries; each allows only provider, model, optional non-empty reasoningEffort and optional note up to 80 characters.');
+        return failure('invalid-request', 'models: at most 32 unique provider/model entries; each allows provider, model, optional non-empty reasoningEffort, optional note <=80 chars.');
       }
       try {
         await setPool(models, next => {
@@ -887,11 +887,11 @@ export function apply(ctx) {
     }
     if (endpoint === 'set-selection') {
       if (Object.keys(payload).length !== 2 || !Object.prototype.hasOwnProperty.call(payload, 'models')) {
-        return failure('invalid-request', 'set-selection requires sessionId and models: an array of {provider, model, optional reasoningEffort} for this session (notes stay global via set-pool).');
+        return failure('invalid-request', 'set-selection requires sessionId and models: `{ provider, model, reasoningEffort? }` (notes stay global via set-pool).');
       }
       const models = normalizeSelectionInput(payload.models);
       if (models === null) {
-        return failure('invalid-request', 'models must contain at most 32 unique provider/model entries; each allows only provider, model and optional non-empty reasoningEffort.');
+        return failure('invalid-request', 'models: at most 32 unique provider/model entries; each allows provider, model, optional non-empty reasoningEffort.');
       }
       try {
         await setSelection(payload.sessionId, models, next => {
@@ -1073,8 +1073,10 @@ export function apply(ctx) {
         ...(Number.isFinite(w?.settledAt) ? { settledAt: w.settledAt } : {}),
         ...(() => {
           const budget = budgetSummaryOf(String(w?.childSessionId ?? ''));
-          return budget === undefined ? {} : { budget };
+          if (budget === undefined) return {};
+          return { budget, budgetStopped: budgetOverLimit(budgetOf(String(w?.childSessionId ?? ''))) === true || w?.budgetStopped === true };
         })(),
+        ...(Number.isFinite(w?.budgetStoppedAt) ? { budgetStoppedAt: w.budgetStoppedAt } : {}),
       })) : [];
       const bound = typeof item?.request === 'string' && item.request.trim() !== ''
         ? item.request.trim()
@@ -1085,6 +1087,7 @@ export function apply(ctx) {
         status: String(item?.status ?? 'open'),
         request: bound,
         parent: typeof item?.parent === 'string' && item.parent !== '' ? item.parent : '',
+        lastActivityAt: Number.isFinite(item?.lastActivityAt) ? item.lastActivityAt : (Number.isFinite(item?.updatedAt) ? item.updatedAt : 0),
         ...(typeof item?.note === 'string' && item.note !== '' ? { note: item.note } : {}),
         workers,
       };

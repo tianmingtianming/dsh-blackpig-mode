@@ -187,8 +187,8 @@ export const MSG_ACK_WAKE_MARKER = '[MSG-ACK-WAKE]'
  */
 export function wakeTextOf(label, timeoutMs) {
   const minutes = Math.max(1, Math.round((Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 60_000))
-  return `${MSG_ACK_WAKE_MARKER} message ${label} unclaimed for over ${minutes} minute(s).`
-    + 'this is a hint, not a failure; **do not resend**; state is in the runtime-context snapshot, or blackpig_query({near:"*"}).'
+  return `${MSG_ACK_WAKE_MARKER} message ${label} unclaimed for over ${minutes} min.`
+    + 'Hint, not a failure; **do not resend**; state is in the runtime-context snapshot, or blackpig_query({near:"*"}).'
     + ''
 }
 
@@ -394,7 +394,7 @@ export function renderSenderText(bucket, now, opts = {}) {
   // `text.includes('超时告警')` 判「这一条是不是告警」，legend 里带同一个词会让每一次
   // 请求都被判成告警（2026-12-04 实测踩到）。
   const legend = rows.some((r) => r.state === 'pending' || r.state === 'timeout')
-    ? `\n${MSG_ACK_MARKER} legend: unclaimed = target has not started on your message; "alert" = past the threshold; others need no action.`
+    ? `\n${MSG_ACK_MARKER} legend: unclaimed = target has not started on your message; "alert" = overdue; others need no action.`
     : ''
   return listed.join('\n') + legend
 }

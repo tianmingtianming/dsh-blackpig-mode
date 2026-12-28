@@ -551,11 +551,19 @@ window.__ModuleLoader__.load({
         const status = panelWorkerState(item?.status);
         return status === 'answered' || status === 'dropped' ? 'closed' : 'unresolved';
       };
-      // Display-only sort: unresolved before closed, newest creation first inside
-      // each group. It sorts a fresh copy and never reorders source items or storage.
+      // Display-only sort: unresolved before closed; running first, then most recent
+      // activity (lastActivityAt/updatedAt), then newest creation. Never mutates storage.
+      const panelItemRunning = it => Array.isArray(it?.workers) && it.workers.some(worker => panelWorkerRawState(worker) === 'running');
+      const panelItemActivity = it => {
+        const at = Number(it?.lastActivityAt ?? it?.updatedAt);
+        return Number.isFinite(at) ? at : 0;
+      };
       const panelOrderedItems = items => items
         .map((it, index) => ({ it, index, group: panelDisplayGroup(it) }))
-        .sort((a, b) => (a.group === b.group ? 0 : a.group === 'unresolved' ? -1 : 1) || b.index - a.index);
+        .sort((a, b) => (a.group === b.group ? 0 : a.group === 'unresolved' ? -1 : 1)
+          || Number(panelItemRunning(b.it)) - Number(panelItemRunning(a.it))
+          || panelItemActivity(b.it) - panelItemActivity(a.it)
+          || b.index - a.index);
 
       // ── One summary for every surface ────────────────────────────────────────
       // The header chip, its aria-label/title, the Picker menu row, the dialog and
@@ -671,6 +679,7 @@ window.__ModuleLoader__.load({
                 'data-budget-usage': String(budget.usageMissing),
                 'data-budget-tokens-line': 'true',
               }, panelBudgetLine(budget)),
+          worker?.budgetStopped === true && h('span', { className: `${PANEL_SLUG}-overTag`, 'data-budget-stopped': 'true', title: '100% 软停，等待追加预算' }, '等追加/已停'),
           over && h('span', { className: `${PANEL_SLUG}-overTag`, title: '超出预算上限' }, '超限'),
           h('button', {
             type: 'button',
@@ -730,6 +739,16 @@ window.__ModuleLoader__.load({
         // 需求分组：按 task 的 parent 现算（不存冗余 children）；无 R 的历史任务归「未归需求」。
         const reqs = Array.isArray(requirements) ? requirements : [];
         const reqGroups = new Map(reqs.map(r => [String(r?.id ?? ''), []]));
+        const reqActivity = r => {
+          const at = Number(r?.lastActivityAt ?? r?.updatedAt);
+          return Number.isFinite(at) ? at : 0;
+        };
+        const sortedReqs = [...reqs].sort((a, b) => {
+          const runningOf = r => (reqGroups.get(String(r?.id ?? '')) ?? []).some(({ it }) => panelItemRunning(it));
+          return Number(runningOf(b)) - Number(runningOf(a))
+            || reqActivity(b) - reqActivity(a)
+            || String(b?.id ?? '').localeCompare(String(a?.id ?? ''));
+        });
         const unassigned = [];
         for (const row of orderedItems) {
           const parent = String(row.it?.parent ?? '');
@@ -737,7 +756,7 @@ window.__ModuleLoader__.load({
           else unassigned.push(row);
         }
         const unassignedRows = unassigned.map(({ it, index, group }) => panelTaskRowNode(it, index, group, onOpenWorker, treeRunning));
-        const requirementCards = reqs.map(r => {
+        const requirementCards = sortedReqs.map(r => {
           const rid = String(r?.id ?? '');
           const status = String(r?.status ?? 'open');
           const done = status.toLowerCase() === 'done';

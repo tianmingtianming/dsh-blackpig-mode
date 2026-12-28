@@ -2843,10 +2843,10 @@ export function apply(ctx, config) {
           // （第 1 轮代码审计 2026-10-30 B-4，已核实：代码里没有任何一层会拦它。）
           if (toolName === 'run_code') {
             return (
-              'blackpig mode: "run_code" is a PTC transport name; it is **permanently forbidden** in brain mode. ' +
+              'blackpig mode: "run_code" is a PTC transport name and is **permanently forbidden** in brain mode. ' +
               (teamMode
-                ? 'to run code, write it as a brief for a teammate (subagents have the full tool surface).'
-                : 'to run code, write it as a brief and dispatch it (blackpig_start_task; subagents have the full tool surface).')
+                ? 'write it as a brief for a teammate (subagents have the full tool surface).'
+                : 'write it as a brief and dispatch via blackpig_start_task (subagents have the full tool surface).')
             )
           }
           // ① 不在保留集 → 拒。
@@ -2927,14 +2927,13 @@ export function apply(ctx, config) {
                 // team_task_get，团队分支的文案不能指引 solo 模型去调不存在的工具。
                 return teamMode
                   ? (
-                      `blackpig mode: ${Math.round(sinceMs / 100) / 10} seconds ago you queried ${toolName} with exactly the same arguments; ` +
-                      'nothing changed in between, so re-querying yields nothing new. Just wait for the settlement notice (it arrives on its own); ' +
-                      'to check one task, fetch it by id with team_task_get.'
+                      `blackpig mode: ${Math.round(sinceMs / 100) / 10}s ago you queried ${toolName} with the same arguments; ` +
+                      'nothing changed. Wait for the settlement notice; to check one task, use team_task_get by id.'
                     )
                   : (
-                      `blackpig mode: ${Math.round(sinceMs / 100) / 10} seconds ago you queried ${toolName} with exactly the same arguments; ` +
-                      'nothing changed in between, so re-querying yields nothing new. This session has no task board and no team tools (team_task_* and send_message are not on the tool surface): ' +
-                      'to wait for a subagent, rely on its settlement notice (it arrives on its own); for more, follow up with blackpig_send_to_subagent.'
+                      `blackpig mode: ${Math.round(sinceMs / 100) / 10}s ago you queried ${toolName} with the same arguments; ` +
+                      'nothing changed. This session has no task board or team tools; ' +
+                      'wait for the subagent\'s settlement notice, or follow up with blackpig_send_to_subagent.'
                     )
               }
             }
@@ -2957,14 +2956,12 @@ export function apply(ctx, config) {
               // ⚠️ 同上：solo 模式不得提 team_task_get。
               return teamMode
                 ? (
-                    `blackpig mode: this session you already ran ${used} calls of ${toolName} (budget ${pollingBudget}). ` +
-                    'listing is not waiting and should not be the main work - fetch by id with team_task_get, ' +
-                    'or wait for the settlement notice (it arrives on its own) and write the rest as briefs.'
+                    `blackpig mode: ${used} calls of ${toolName} this session (budget ${pollingBudget}). ` +
+                    'Listing is not waiting; fetch by id with team_task_get, or wait for the settlement notice and write the rest as briefs.'
                   )
                 : (
-                    `blackpig mode: this session you already ran ${used} calls of ${toolName} (budget ${pollingBudget}). ` +
-                    'listing is not waiting and should not be the main work - this session has no teammate to wait for: ' +
-                    'write the rest as briefs and dispatch them, or end this turn and wait for the settlement notice.'
+                    `blackpig mode: ${used} calls of ${toolName} this session (budget ${pollingBudget}). ` +
+                    'Listing is not waiting; this session has no teammate to wait for: write the rest as briefs and dispatch, or end this turn and wait for the settlement notice.'
                   )
             }
           }

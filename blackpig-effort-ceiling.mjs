@@ -151,10 +151,10 @@ export function judgeEffortCeiling({ ceiling, target, targetCatalog, requested }
       ceiling: cap,
       requested,
       message:
-        `the model reasoning_effort=${JSON.stringify(requested)} would apply to is unknown, so it cannot be checked ` +
-        `against the user's cap on child reasoning strength (${capText}). Nothing was dispatched or sent.`,
+        `reasoning_effort=${JSON.stringify(requested)} applies to an unknown model; cannot check it against the user cap (${capText}). ` +
+        'Nothing was dispatched or sent.',
       nextAction:
-        'dispatch to a model whose provider/model is known, or omit reasoning_effort to keep the current effort',
+        'use a model with a known provider/model, or omit reasoning_effort to keep the current effort',
     }
   }
   if (targetProvider !== cap.provider || targetModel !== cap.model) {
@@ -165,12 +165,11 @@ export function judgeEffortCeiling({ ceiling, target, targetCatalog, requested }
       ceiling: cap,
       requested,
       message:
-        `reasoning_effort=${JSON.stringify(requested)} applies to ${targetProvider}/${targetModel}, but the user capped ` +
-        `child reasoning strength on ${capText}. Effort tiers are ordered per model only (the host tier list of that ` +
-        'exact provider/model), so these two cannot be compared - this is a refusal, not a downgrade. ' +
+        `reasoning_effort=${JSON.stringify(requested)} applies to ${targetProvider}/${targetModel}, but the user's cap (${capText}) ` +
+        'is for a different model; effort tiers are ordered per model only, so these cannot be compared — a refusal, not a downgrade. ' +
         'Nothing was dispatched or sent.',
       nextAction:
-        `omit reasoning_effort to keep the worker's current effort, or use the model the user selected (${cap.provider}/${cap.model})`,
+        `omit reasoning_effort to keep the worker's current effort, or use the user-selected model (${cap.provider}/${cap.model})`,
     }
   }
   const ids = effortTierIdsOf(targetCatalog)
@@ -191,9 +190,9 @@ export function judgeEffortCeiling({ ceiling, target, targetCatalog, requested }
       requested,
       message:
         `cannot order reasoning_effort=${JSON.stringify(requested)} against the user's cap (${JSON.stringify(cap.effort)}) ` +
-        `for ${targetProvider}/${targetModel}: that model's effort tier list contains ${missing}. Reported tiers: ${listed}. ` +
-        'The catalog may have changed since the cap was picked (or the tier list is unreadable), so the comparison is ' +
-        'refused rather than guessed. Nothing was dispatched or sent.',
+        `for ${targetProvider}/${targetModel}: its effort tiers contain ${missing}. Reported tiers: ${listed}. ` +
+        'The catalog may have changed since the cap was picked (or is unreadable), so the comparison is refused rather than guessed. ' +
+        'Nothing was dispatched or sent.',
       nextAction:
         'omit reasoning_effort to keep the worker\'s current effort, or re-pick (or clear) the child model in the panel so the cap matches this catalog',
     }
@@ -207,11 +206,10 @@ export function judgeEffortCeiling({ ceiling, target, targetCatalog, requested }
       ceiling: cap,
       requested,
       message:
-        `reasoning_effort=${JSON.stringify(requested)} is above the user's cap for child reasoning strength ` +
+        `reasoning_effort=${JSON.stringify(requested)} is above the user's cap ` +
         `(${JSON.stringify(cap.effort)} = tier ${capIndex + 1} of ${ids.length} on ${targetProvider}/${targetModel}; ` +
-        `tiers are ordered low to high in the host catalog list: ${ids.join(', ')}). Allowed at or below the cap: ` +
-        `${allowed.join(', ')}. The cap is the user's choice in the subagent panel and a coordinator cannot raise it. ` +
-        'Nothing was dispatched or sent.',
+        `host tiers low to high: ${ids.join(', ')}). Allowed at or below the cap: ${allowed.join(', ')}. ` +
+        'The cap is the user\'s choice in the subagent panel; a coordinator cannot raise it. Nothing was dispatched or sent.',
       nextAction: `pass reasoning_effort as one of: ${allowed.join(', ')}`,
     }
   }

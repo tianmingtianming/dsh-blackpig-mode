@@ -629,11 +629,9 @@ export function apply(ctx, config) {
       description:
         'Follow-up / supplement for an already-dispatched unfinished task (resolves the worker\'s open task automatically); ' +
         'to start a new task use `blackpig_start_task` (optionally with `reuse_worker`). ' +
-        'Pass the worker\'s `childSessionId` as `agent_id`. ' +
-        'Only a DIRECT child is addressable; for a grandchild, message its parent to forward. ' +
+        'Pass the worker\'s `childSessionId` as `agent_id`; only a DIRECT child is addressable (for a grandchild, message its parent to forward). ' +
         'Receipt `messageId` proves host inbox admission only, not that the child read or stopped. ' +
-        'Delivery does not interrupt unless `interrupt: true`; then a cancel is requested ' +
-        '(`interruptRequested=true`, `interruptVerified=false`), and a running child reads this at its NEXT TURN. ' +
+        'Delivery does not interrupt unless `interrupt: true` (cancel requested at its NEXT TURN; `interruptVerified=false`). ' +
         'OUT must name verifiable evidence (path:line, byte counts, or exact counts); prefer earlier notes over re-reading source.',
       // ⚠️ 2026-11-06 通用化：目标参数改成「两种名字都收」。
       //   · 旧宿主（rc.1 及以前）只有 agent_id（会话 id）；
@@ -651,11 +649,11 @@ export function apply(ctx, config) {
           message: {
             type: 'string',
             description:
-              'Message body to deliver, not a file path. For a supplement/correction to a worker already bound to this task, plain prose is enough ' +
+              'Message body to deliver, not a file path. For a supplement/correction to a worker already bound to this task, plain prose is enough. ' +
               'For NEW work, send a self-contained brief: `TASK:` / `INPUT:` (absolute paths) / `OUT:` (required result and evidence); ' +
               'incomplete briefs are refused as `brief-not-structured`. Start `TASK:` with the normalized stable slug, ' +
-              'e.g. `TASK: occ-a supplement for panel`; only the first `[a-z0-9._-]+` token after `TASK:` is the task id — ' +
-              'the rest of the line is ignored for matching, so a malformed/non-slug token never matches a task.',
+              'e.g. `TASK: occ-a supplement for panel`; only the first `[a-z0-9._-]+` token after `TASK:` is the task id; ' +
+              'the rest is ignored (a malformed/non-slug token never matches a task).',
           },
           report_limit: {
             type: 'object',
@@ -679,19 +677,19 @@ export function apply(ctx, config) {
           reasoning_effort: {
             type: 'string',
             description:
-              'Same rules as `blackpig_start_task` (`efforts=` id; required for multi-effort models; no auto or silent downgrade; ' +
+              'Same rules as `blackpig_start_task` (`efforts=` id; required for multi-effort models; no auto/silent downgrade; ' +
               'the per-model `ceiling=` is a hard cap; busy workers are never re-tuned). If effort applies but send fails, ' +
-              'the receipt says `effort-applied-send-failed` — do not blind-resend. Optional only for a pure supplement/steer to a BUSY same-task worker.',
+              'the receipt says `effort-applied-send-failed` — do not blind-resend. Optional only for a pure supplement to a BUSY same-task worker.',
           },
           budget_add: {
             type: 'object',
             additionalProperties: false,
             required: ['token_limit'],
             description:
-              `Optional ADDITIONAL token limit for this worker (\`{ token_limit: 1..${BUDGET_TOKEN_LIMIT_MAX} }\`). ` +
-              'Adds to the current limit and never resets used tokens; the updated balance is appended to the message and shown in the receipt. ' +
+              `Optional ADDITIONAL token limit (\`{ token_limit: 1..${BUDGET_TOKEN_LIMIT_MAX} }\`): ` +
+              'adds to the current limit, never resets used tokens; the new balance is appended to the message and receipt. ' +
               'Soft only: never stops, truncates or interrupts; a grant withdraws old reminders and resets the once-per-cycle over-limit wake. ' +
-              'Use only after the worker answered a BUDGET CHECK; amount ≤ its NEED; the message must state the remaining items and what to cut. ' +
+              'Use only after the worker asked for more budget (NEED +n: reason); amount ≤ its NEED; the message must state the remaining items and what to cut. ' +
               'Invalid values are refused with `budget-invalid` before any side effect.',
             properties: {
               token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },
@@ -756,7 +754,7 @@ export function apply(ctx, config) {
                   ` | interruptRequested=${value?.interruptRequested === true ? 'true' : 'false'}` +
                   ` | interruptVerified=false (the host issues no interrupt receipt)` +
                   (value?.interruptRequested === true && value?.targetState === 'running'
-                    ? ' | NOTE: because the child was running, this message is processed when its NEXT TURN starts — the action in flight may still finish first'
+                    ? ' | NOTE: child was running — the message is processed at its NEXT TURN; the action in flight may finish first'
                     : '') +
                   (typeof value?.reason === 'string' && value.reason !== '' ? ` | note=${value.reason}` : '') +
                   // soft budget：追加/沿用后的余额行（未跟踪时缺省不打印）。
@@ -835,9 +833,8 @@ export function apply(ctx, config) {
             reason:
               typeof args?.message !== 'string'
                 ? 'the "message" must be a string; nothing was sent and no interrupt was issued'
-                : 'callSendMessage rejected an empty or whitespace-only "message": it would put an empty ' +
-                  'message in the inbox while the receipt claimed success; nothing was sent and no ' +
-                  'interrupt was issued. Send non-blank text instead.',
+                    : 'callSendMessage rejected an empty/whitespace-only "message" (the receipt would claim success); ' +
+                      'nothing was sent and no interrupt was issued. Send non-blank text instead.',
             interruptRequested: false,
             interruptVerified: false,
             targetState: target.state,
@@ -942,12 +939,10 @@ export function apply(ctx, config) {
               ok: false,
               refused: true,
               reason:
-                `reuse-provider-unavailable: the provider "${providerLabel}" / model "${modelLabel}" frozen on worker ${targetId} ` +
-                'has no registered adapter in this host (currently registered providers: ' +
-                registered +
-                '). Cold-resume would use it, so this turn would end in `NO_ADAPTER`; nothing was sent and no interrupt was issued. ' +
-                'Use `blackpig_start_task` to start a new worker, or reselect a currently registered provider in the original ' +
-                "worker's session and send it a message again.",
+                `reuse-provider-unavailable: provider "${providerLabel}" / model "${modelLabel}" frozen on worker ${targetId} ` +
+                'has no registered adapter (registered: ' + registered + '). Cold-resume would end in `NO_ADAPTER`; nothing was sent and no interrupt issued. ' +
+                'Use `blackpig_start_task` for a new worker, or reselect a registered provider in the original ' +
+                "worker's session and resend.",
               interruptRequested: false,
               interruptVerified: false,
               targetState: target.state,
@@ -965,8 +960,8 @@ export function apply(ctx, config) {
             ok: false,
             refused: true,
             reason:
-              `effort-lock-conflict: another dispatch or send is already selecting the model or delivering a message for ` +
-              `worker ${targetId}; nothing was switched, sent or interrupted. Retry after that call returns`,
+              `effort-lock-conflict: another call is selecting the model or delivering a message for ` +
+              `worker ${targetId}; nothing switched/sent/interrupted. Retry after it returns`,
             interruptRequested: false,
             interruptVerified: false,
             targetState: target.state,
@@ -1176,7 +1171,10 @@ export function apply(ctx, config) {
             ? { ...budgetStateBefore, tokenLimit: budgetStateBefore.tokenLimit + addToken }
             : budgetStateBefore)
         const reportLimitAppend = reportLimitValue === undefined ? '' : `\n\n${reportLimitLine(reportLimitValue)}`
-        const deliveredMessage = appendBudgetHint(String(args.message) + reportLimitAppend, budgetPreview, { addedTokens: addToken })
+        // 1.2.22：预算契约已一次性注入 worker context；续派消息只写正文 + 报告上限 + GRANTED 行。
+        const deliveredMessage = addToken > 0
+          ? appendBudgetHint(String(args.message) + reportLimitAppend, budgetPreview, { addedTokens: addToken })
+          : String(args.message) + reportLimitAppend
         let sent
         try {
           sent = await callSendMessage(compatView.ctx, {
@@ -1199,10 +1197,10 @@ export function apply(ctx, config) {
               ok: false,
               refused: true,
               reason:
-                `effort-applied-send-failed: reasoning_effort=${JSON.stringify(switchChosen)} WAS already recorded for worker ` +
-                `${targetId} by the host selectModel call, but delivering the message failed: ` +
+                `effort-applied-send-failed: reasoning_effort=${JSON.stringify(switchChosen)} already set for worker ` +
+                `${targetId}, but delivering the message failed: ` +
                 (error instanceof Error ? error.message : String(error)) +
-                '. Do not blind-resend: the worker is already at the requested effort; re-send only the message if you still need it delivered',
+                '. Do not blind-resend; re-send only the message if needed',
               interruptRequested,
               interruptVerified: false,
               targetState: target.state,
@@ -1219,10 +1217,10 @@ export function apply(ctx, config) {
               ok: false,
               refused: true,
               reason:
-                `effort-applied-send-failed: reasoning_effort=${JSON.stringify(switchChosen)} WAS already recorded for worker ` +
-                `${targetId} by the host selectModel call, but the message was NOT delivered: ` +
+                `effort-applied-send-failed: reasoning_effort=${JSON.stringify(switchChosen)} already set for worker ` +
+                `${targetId}, but the message was NOT delivered: ` +
                 (typeof sent?.reason === 'string' && sent.reason !== '' ? sent.reason : 'message-id-missing') +
-                '. Do not blind-resend: the worker is already at the requested effort; re-send only the message if you still need it delivered',
+                '. Do not blind-resend; re-send only the message if needed',
               interruptRequested,
               interruptVerified: false,
               targetState: target.state,
@@ -1351,12 +1349,11 @@ export function apply(ctx, config) {
             // `unknown` 同样要显式说明：`ok:true` + `messageId` 只证明宿主接纳，
             // 目标没查成时不能让 render 无条件说「已送达 intended worker」。
             : target.state === 'finished'
-              ? 'the target had already ended (absent from the live registry) before this send; ' +
-                'the host restored it and admitted the message, so this was a COLD RESUME of the existing ' +
-                'worker with its whole history — not a failure and not a no-op. Do not resend to confirm: ' +
-                'a second send runs the brief a second time.'
+              ? 'the target had already ended (absent from the live registry); the host restored it and admitted the message — ' +
+                'a COLD RESUME with full history, not a failure or no-op. Do not resend to confirm: ' +
+                'a second send runs the brief twice.'
               : target.state === 'unknown'
-                ? 'the target could not be checked (neither the live agent registry nor the durable child catalog could be read); the host accepted the message, but nothing here proves it reached the intended worker. Do not resend to confirm.'
+                ? 'the target could not be checked (live agent registry and durable child catalog both unreadable); the host accepted the message, but nothing proves it reached the intended worker. Do not resend to confirm.'
                 : '') + (effortNote === '' ? '' : (interruptReason !== '' || target.state === 'finished' || target.state === 'unknown' ? ' | ' : '') + effortNote),
           interruptRequested,
           // 宿主 `interrupt()` 没有返回值、对不存在目标是静默 no-op —— 永远无法验证。
@@ -1385,8 +1382,8 @@ export function apply(ctx, config) {
       name: INTERRUPT_TOOL_NAME,
       description:
         'Stop a worker\'s current turn; its inbox and descendants stay intact. Coordinator-only. ' +
-        'The host returns nothing and an unknown/ended target is a silent no-op, so `stopRequested` with ' +
-        '`verified=false` never proves a stop; existence is checked first and failures are refused rather than faked. ' +
+        'An unknown/ended target is a silent no-op, so `stopRequested` with `verified=false` never proves a stop; ' +
+        'existence is checked first and failures are refused, not faked. ' +
         'Use this to stop without sending anything; `blackpig_send_to_subagent` interrupts only with `interrupt: true`.',
       // 同 blackpig_send_to_subagent：两种名字都收，由 compat.applyToTools 统一算 required。
       parameters: applyToTools({
@@ -1462,8 +1459,8 @@ export function apply(ctx, config) {
             verified: false,
             outcome: 'coordinator-only',
             detail:
-              'blackpig_stop_subagent is coordinator-only: a delegated child cannot stop other agents or its own parent. ' +
-              'Nothing was stopped and no interrupt was issued.',
+              'blackpig_stop_subagent is coordinator-only: a delegated child cannot stop other agents or its own parent; ' +
+              'nothing was stopped and no interrupt was issued.',
           }
         }
         const sub = subagentsOf(ctx)
