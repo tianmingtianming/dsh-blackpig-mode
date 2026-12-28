@@ -11,7 +11,8 @@
  *     拿不到 usage 的模型调用不会伪造数字，记入 `usageMissing` 标记（展示上明确标注）。
  *   · **worker checkpoint 与 100% 软停复查**：worker 在 20/40/60/80/100% 各刷新同一可撤回
  *     runtime-context 快照；100% 软停（`enforceStop`，每停一次只计一次）累计到单 worker 3 次
- *     或进程全局 10 次时，向协调者（`callerSessionId`）followup 发一条复查提醒并清零对应计数。
+ *     或该会话树（同一协调者会话下的 worker 合计）10 次时，向协调者（`callerSessionId`）
+ *     followup 发一条复查提醒并清零对应计数；每棵会话树独立计数（新会话从 0 开始）。
  *     绝不自动停止 / 截断 / 中断 / 降级任何调用（100% 仅拦下一次工具并提示纯文本汇报）。
  *   · **追加额度**：`blackpig_send_to_subagent` 的 `budget_add` 显式追加 `token_limit`
  *     （加到现有额度），**不清零已用计数**；写入成功才生效，成功后撤下旧提醒并重置
@@ -43,7 +44,7 @@ export const CACHE_READ_RATIO = 0.02
 /** 同一 worker 累计达到该次数 100% 软停时，向协调者发一次复查提醒并清零计数。 */
 export const OVER_LIMIT_WARN_COUNT = 3
 
-/** 本进程内所有 worker 累计达到该次数 100% 软停时，发一次全局复查提醒并清零全局计数。 */
+/** 同一会话树内所有 worker 累计达到该次数 100% 软停时，发一次会话级复查提醒并清零该会话树计数。 */
 export const OVER_LIMIT_TOTAL_WARN = 10
 
 /** 100% 严格软停后，等待 DONE/NEED 汇报的兜底超时（ms）；超时无回报向协调者发一次 ALERT。 */
@@ -70,11 +71,40 @@ function budgetState() {
   const bag = globalThis
   let state = bag[BUDGET_STATE_KEY]
   if (state === null || typeof state !== 'object' || !(state.workers instanceof Map)) {
-    state = { workers: new Map(), overLimitTotal: 0 }
+    state = { workers: new Map(), overLimitBySession: new Map() }
     bag[BUDGET_STATE_KEY] = state
   }
-  if (!Number.isInteger(state.overLimitTotal)) state.overLimitTotal = 0
+  if (!(state.overLimitBySession instanceof Map)) state.overLimitBySession = new Map()
+  // 1.2.26 迁移：删除 1.2.25 及之前的进程级 overLimitTotal（跨会话/跨 worker 串号），
+  // 改按会话树分桶；旧全局值直接丢弃，新会话从 0 开始，旧字段不残留以避免崩溃。
+  if ('overLimitTotal' in state) {
+    try { delete state.overLimitTotal } catch { /* ignore */ }
+  }
   return state
+}
+
+/** 1.2.26：会话树键 —— 该 worker 所属根/协调者会话 id（缺失时退回空串桶）。 */
+function sessionTreeKeyOf(record) {
+  return typeof record?.callerSessionId === 'string' && record.callerSessionId !== ''
+    ? record.callerSessionId
+    : ''
+}
+
+/** 1.2.26：该 worker 所属会话树的超限计数（新会话/无记录为 0）。 */
+export function overLimitTotalOf(record) {
+  if (record === undefined || record === null) return 0
+  const value = budgetState().overLimitBySession.get(sessionTreeKeyOf(record))
+  return Number.isInteger(value) && value > 0 ? value : 0
+}
+
+/** 内部：写入某会话树的超限计数（<=0 时删桶，避免空桶堆积）。 */
+function setOverLimitTotalOf(record, value) {
+  const bucket = budgetState().overLimitBySession
+  const key = sessionTreeKeyOf(record)
+  const count = Number.isInteger(value) && value > 0 ? value : 0
+  if (count === 0) bucket.delete(key)
+  else bucket.set(key, count)
+  return count
 }
 
 /** 取一个 worker 的预算记录（不存在返回 undefined；调用方只读）。 */
@@ -621,10 +651,10 @@ export function budgetReminderText(record, milestone) {
 
 /**
  * Followup text sent to the coordinator when one worker reaches 3 100% soft
- * stops or the process reaches 10 (1.2.23); this is a review reminder tied to
- * the 100% soft-stop path.
+ * stops or its session tree reaches 10 (1.2.23; per-session bucket since 1.2.26);
+ * this is a review reminder tied to the 100% soft-stop path.
  */
-export function coordinatorWakeText(record, overCount = (Number.isInteger(record?.overLimitCount) ? record.overLimitCount : 0), totalCount = budgetState().overLimitTotal) {
+export function coordinatorWakeText(record, overCount = (Number.isInteger(record?.overLimitCount) ? record.overLimitCount : 0), totalCount = overLimitTotalOf(record)) {
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
   const id8 = String(record.childId ?? '').slice(0, 8)
@@ -804,16 +834,16 @@ export function apply(ctx, config) {
   }
 
   /**
-   * 1.2.23: at 3 stops for one worker or 10 process-wide, send the coordinator
-   * one review reminder (reusing coordinatorWakeText) and clear the reached
-   * count(s) only after the followup was actually delivered. A missing or
-   * offline coordinator is retried from retryForAgent and agent/status.
+   * 1.2.23: at 3 stops for one worker or 10 in its session tree (per-session
+   * bucket since 1.2.26), send the coordinator one review reminder (reusing
+   * coordinatorWakeText) and clear the reached count(s) only after the
+   * followup was actually delivered. A missing or offline coordinator is
+   * retried from retryForAgent and agent/status.
    */
   const deliverOverLimitReview = (record) => {
     if (record === undefined || record === null) return false
-    const state = budgetState()
     const overCount = Number.isInteger(record.overLimitCount) ? record.overLimitCount : 0
-    const totalCount = Number.isInteger(state.overLimitTotal) ? state.overLimitTotal : 0
+    const totalCount = overLimitTotalOf(record)
     if (overCount < OVER_LIMIT_WARN_COUNT && totalCount < OVER_LIMIT_TOTAL_WARN) return false
     const rootId = typeof record.callerSessionId === 'string' ? record.callerSessionId : ''
     if (rootId === '') return false
@@ -826,7 +856,7 @@ export function apply(ctx, config) {
       agent.followup(noticeMessage(coordinatorWakeText(record, overCount, totalCount)))
       // 达到阈值发出复查提醒后清零对应计数；未达阈值的另一项保留继续累计。
       record.overLimitCount = overCount >= OVER_LIMIT_WARN_COUNT ? 0 : overCount
-      state.overLimitTotal = totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount
+      setOverLimitTotalOf(record, totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount)
       record.updatedAt = Date.now()
       return true
     } catch (error) {
@@ -841,17 +871,16 @@ export function apply(ctx, config) {
    * itself is one-shot per stop (`record.stopped === true` guard), so repeated
    * hooks / events for the same stop do not count twice. `budget_add` resets
    * `stopped`, so a later 100% stop counts as a new one. `overLimitCount` is
-   * never reset by addWorkerBudget; the process-wide total accumulates across
-   * workers until 10 or a delivered reminder.
+   * never reset by addWorkerBudget; the session-tree bucket accumulates across
+   * the coordinator's workers until 10 or a delivered reminder (1.2.26).
    */
   const noteOverLimitStop = (record) => {
     if (record === undefined || record === null) return false
     try {
-      const state = budgetState()
       const overCount = (Number.isInteger(record.overLimitCount) ? record.overLimitCount : 0) + 1
-      const totalCount = (Number.isInteger(state.overLimitTotal) ? state.overLimitTotal : 0) + 1
+      const totalCount = overLimitTotalOf(record) + 1
       record.overLimitCount = overCount
-      state.overLimitTotal = totalCount
+      setOverLimitTotalOf(record, totalCount)
       record.updatedAt = Date.now()
       if (overCount < OVER_LIMIT_WARN_COUNT && totalCount < OVER_LIMIT_TOTAL_WARN) return false
       return deliverOverLimitReview(record)

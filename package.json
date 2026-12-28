@@ -1,6 +1,6 @@
 {
   "name": "dsh-blackpig-mode",
-  "version": "1.2.25",
+  "version": "1.2.26",
   "private": false,
   "description": "黑猪模式（Black Pig Mode）— DSH agent preset bundle：协调者只判断/派活/核验/汇总，动手能力下放子代理；编号需求 R 与任务 q<n>、按工具索引直接派活（无 match 门禁）、reuse_worker 复用、进度面板按 R 分组、按会话模型池、有效 token 预算、100% 软停复查提醒与发言闸门。",
   "type": "module",

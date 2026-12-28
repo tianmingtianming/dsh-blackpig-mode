@@ -2,6 +2,10 @@
 
 本卡最近全文复核：2026-12-30
 
+## 2026-12-29（1.2.26：超限计数按会话树隔离）
+
+- **`overLimitTotal` 按会话树隔离**：`blackpig-budget.mjs` 删除进程级全局 `overLimitTotal`，改为按协调者会话 id 分桶的 `overLimitBySession`（`overLimitTotalOf` / `setOverLimitTotalOf`，键取 worker 的 `callerSessionId`）；新会话从 0 开始，送达 `[BUDGET-WAKE]` 只清对应会话树桶，单 worker 3 次与会话树 10 次阈值不变；旧进程内状态里的 `overLimitTotal` 字段在读取时迁移删除（不崩溃）；`Session over-limit stops: N` 文案不变。
+
 ## 2026-12-29（1.2.25：单一 `q<n>` 任务身份 / 一次报全错误 / requirement 两模式 / 超时通知 / 旧词清理）
 
 - **单一任务身份**：任务号只由系统分配 `q<n>`。`blackpig_start_task` 的 `items` 必须恰好一条 `{ text }`（自动 `q<n>`，拒绝 0 条/多条、拒绝手填 `items[].id`/`items[].task`）；删除模型可见的 `question` / `task` / `description` / `detail` 参数、`report_mode` 与 `TASK:` 行 task slug 解析；`blackpig-task-occupancy.mjs` 删 `taskSlugFromText` / `explicitTaskSlug` / `briefTaskSlug`，任务绑定只按 `q<n>`。

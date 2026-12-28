@@ -139,7 +139,7 @@ $expected = [ordered]@{
     'blackpig-ctx-reminder.mjs' =  30842  # 2026-12-30 实测（q103 / 1.2.22：CONTEXT-STATE 文案压缩；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 3079  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
     'blackpig-task-list.mjs' = 190067  # 2026-12-30 实测（q111 / 1.2.22 修：requirement 输出 schema 补 lastActivityAt）
-    'blackpig-budget.mjs' = 46935  # 2026-12-30 实测（budgetContractText 补开工估算/不越 brief 范围；BUDGET-WAKE 文案改先复盘根因口径；100% 软停 3/10 计数复查）
+    'blackpig-budget.mjs' = 48366  # 2026-12-29 实测（1.2.26：overLimitTotal 进程全局 → overLimitBySession 按会话树隔离；会话级 10 次/单 worker 3 次不变；旧 global 字段迁移删除）
     'blackpig-coverage-gate.mjs' = 14547  # 2026-12-30 实测（q103 / 1.2.22：GATE_MESSAGE 压缩）
     'blackpig-msg-ack.mjs' =  32973  # 2026-12-27 实测（1.2.16 slice 4：不再注入 MSG-ACK-WAKE，仅内部记录）
     'blackpig-crash-reconcile.mjs' = 60037  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
@@ -150,9 +150,9 @@ $expected = [ordered]@{
     'file-info.mjs'       = 40201  # 2026-12-27 实测（1.2.10：工具文案压缩）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'package.json'        = 1902  # 2026-12-29 实测（1.2.25：version=1.2.25）；files[] 29 项；无 BOM
-    'README.md'           = 49456  # 2026-12-29 实测（1.2.25：现行口径与版本号；skipSizeCheck）
-    'CHANGELOG.md'        = 205828  # 2026-12-29 实测（1.2.25 变更说明；skipSizeCheck）
+    'package.json'        = 1902  # 2026-12-29 实测（1.2.26：version=1.2.26）；files[] 29 项；无 BOM
+    'README.md'           = 49678  # 2026-12-29 实测（1.2.26：现行口径与版本号；skipSizeCheck）
+    'CHANGELOG.md'        = 206403  # 2026-12-29 实测（1.2.26 变更说明；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -2937,9 +2937,14 @@ process.exit(failures === 0 ? 0 : 1)
             'Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big?',
             'Session over-limit stops: ${totalCount} — this is a pattern, not a one-off. Before dispatching more, review your recent dispatches: budgets too low, briefs too broad or unclear, or too many workers at once?',
             'const overCount = (Number.isInteger(record.overLimitCount) ? record.overLimitCount : 0) + 1',
-            'const totalCount = (Number.isInteger(state.overLimitTotal) ? state.overLimitTotal : 0) + 1',
+            'function sessionTreeKeyOf(record)',
+            'export function overLimitTotalOf(record)',
+            'setOverLimitTotalOf(record, totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount)',
+            'const totalCount = overLimitTotalOf(record) + 1',
+            'const totalCount = overLimitTotalOf(record)',
+            'if (!(state.overLimitBySession instanceof Map)) state.overLimitBySession = new Map()',
+            "if ('overLimitTotal' in state) {",
             'record.overLimitCount = overCount >= OVER_LIMIT_WARN_COUNT ? 0 : overCount',
-            'state.overLimitTotal = totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount',
             '[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit} — worker stopped at 100% soft stop (${overCount} stops). Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big? Read its last report for what remains. Do not top up in small amounts and do not wait for a NEED.',
             'const deliverOverLimitReview = (record) => {',
             'const noteOverLimitStop = (record) => {',
@@ -2955,7 +2960,7 @@ process.exit(failures === 0 ? 0 : 1)
             'if (!/\bDONE\b|NEED\s*[+-]?\d|CAN-FINISH/.test(text)) return false',
             'noteStopReport(record, { data: { text: String(info?.report ?? info?.text ?? '''') } })',
             'record.overLimitCount = overCount',
-            'state.overLimitTotal = totalCount',
+            'setOverLimitTotalOf(record, totalCount)',
             'BUDGET GRANTED: +${add} (limit ${limit}, ${rem} left). Finish only the agreed remaining items; ',
             'no new scope; report before the limit.',
             'tokensUsed: used',
@@ -2988,7 +2993,7 @@ process.exit(failures === 0 ? 0 : 1)
         )) {
             if (-not $budgetText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-budget.mjs 缺 $needle") }
         }
-        foreach ($banned in @('subagents.interrupt(', 'agent.stop(', 'agent.cancel(', 'fs.writeFileSync(', 'ctx.tools', 'DEFAULT_BUDGET_MODEL_CALLS', 'DEFAULT_BUDGET_TOOL_CALLS', 'coordOverWoken', 'coordinatorOverWakeText', 'exceeded its token limit by', 'coordinatorReminderText', 'coordinatorOverLimitText', 'coordinatorReminderOf', 'BUDGET_COORDINATOR_CONTEXT_NAME', 'BUDGET_COORDINATOR_CONTEXT_ORDER', 'coordWarnText', 'coordOverText', 'coordWarned', 'coordOverWarned', 'tryWarnCoordinator', 'installCoordinatorSnapshot', 'if (record.coordWoken === true || !budgetThresholdReached(record)) return false', 'wakeCoordinatorIfIdle', 'ensureAutoBudgetCheck', 'scheduleCheckAndWake', 'noteBudgetCheckReply', 'autoBudgetCheckText', 'budgetAlertText', 'budgetAlert(', 'budgetCheckTimers', 'pendingCheck', 'coordWoken', 'reminderSent', 'reminderError', 'reminderAttempts', 'budgetCheckPending', 'budgetAlerted', 'BUDGET_CHECK', 'BUDGET CHECK', 'coordinatorWakeText(record, overCount, totalCount, check)')) {
+        foreach ($banned in @('subagents.interrupt(', 'agent.stop(', 'agent.cancel(', 'fs.writeFileSync(', 'ctx.tools', 'DEFAULT_BUDGET_MODEL_CALLS', 'DEFAULT_BUDGET_TOOL_CALLS', 'coordOverWoken', 'coordinatorOverWakeText', 'exceeded its token limit by', 'coordinatorReminderText', 'coordinatorOverLimitText', 'coordinatorReminderOf', 'BUDGET_COORDINATOR_CONTEXT_NAME', 'BUDGET_COORDINATOR_CONTEXT_ORDER', 'coordWarnText', 'coordOverText', 'coordWarned', 'coordOverWarned', 'tryWarnCoordinator', 'installCoordinatorSnapshot', 'if (record.coordWoken === true || !budgetThresholdReached(record)) return false', 'wakeCoordinatorIfIdle', 'ensureAutoBudgetCheck', 'scheduleCheckAndWake', 'noteBudgetCheckReply', 'autoBudgetCheckText', 'budgetAlertText', 'budgetAlert(', 'budgetCheckTimers', 'pendingCheck', 'coordWoken', 'reminderSent', 'reminderError', 'reminderAttempts', 'budgetCheckPending', 'budgetAlerted', 'BUDGET_CHECK', 'BUDGET CHECK', 'coordinatorWakeText(record, overCount, totalCount, check)', 'state.overLimitTotal =')) {
             if ($budgetText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-budget.mjs 不许硬停/发消息/注册工具/落盘: $banned") }
         }
         $addFnStart = $budgetText.IndexOf('export function addWorkerBudget(')
@@ -3014,6 +3019,107 @@ process.exit(failures === 0 ? 0 : 1)
         if ($budgetText.Contains('C:\Users\')) { [void]$worklogProblems.Add('blackpig-budget.mjs 硬编码了 C:\Users\ 路径') }
         if ($budgetText.Contains('record.modelUsed * 5 >= record.modelLimit * 4')) {
             [void]$worklogProblems.Add('blackpig-budget.mjs 仍把阈值硬编码为 modelUsed * 5 >= modelLimit * 4（应使用 BUDGET_WARN_RATIO）')
+        }
+        # 1.2.26：超限计数按会话树隔离的行为探针（不落盘、不改 profile；纯模块 + 假 ctx）。
+        # 会话 A 累计 9 次不影响会话 B 首次超限（B 不唤醒）；A 第 10 次触发会话级唤醒并只清 A 桶；
+        # 旧全局 overLimitTotal 迁移删除不崩溃。
+        $budgetProbe = @'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const [budgetPath] = process.argv.slice(2)
+const budget = await import(pathToFileURL(budgetPath).href)
+const { apply, beginWorkerBudget, addWorkerBudget, noteBudgetModelCall, budgetOf, overLimitTotalOf, coordinatorWakeText, BUDGET_STATE_KEY } = budget
+let checks = 0
+const ok = (cond, label) => { assert.ok(cond, label); checks += 1 }
+// legacy global state migrates without crashing and does not leak into buckets
+globalThis[BUDGET_STATE_KEY] = { workers: new Map(), overLimitTotal: 9 }
+ok(overLimitTotalOf({ childId: 'legacy', callerSessionId: 'root-legacy' }) === 0, 'legacy overLimitTotal does not become bucket count')
+const migrated = globalThis[BUDGET_STATE_KEY]
+ok(!('overLimitTotal' in migrated), 'legacy overLimitTotal removed')
+ok(migrated.overLimitBySession instanceof Map, 'overLimitBySession map installed')
+delete globalThis[BUDGET_STATE_KEY]
+const agents = new Map()
+const followups = []
+const makeAgent = (id) => ({
+  id, session: { id }, ctx: { inject: () => ({ dispose() {} }) },
+  followup: (m) => { followups.push({ to: id, text: m?.content?.[0]?.text ?? '' }) }, steer: () => {},
+})
+for (const root of ['rootA', 'rootB']) agents.set(root, makeAgent(root))
+const handlers = new Map()
+const ctx = {
+  on: (n, f) => { handlers.set(n, f); return () => {} },
+  get: (n) => (n === 'agents' ? { get: (id) => agents.get(id) } : undefined),
+  logger: { warn: () => {} },
+}
+apply(ctx, {})
+const preExecute = handlers.get('tools/pre-execute')
+ok(typeof preExecute === 'function', 'tools/pre-execute handler registered')
+const mkWorker = (childId, rootId) => {
+  agents.set(childId, makeAgent(childId))
+  beginWorkerBudget({ childId, callerSessionId: rootId, task: 't', roundId: 'r', tokenLimit: 100 })
+  noteBudgetModelCall(childId, { inputTokens: 200 })
+}
+const stopOnce = async (childId) => {
+  addWorkerBudget({ childId, tokenAdd: 1 })
+  const r = await preExecute({ agent: { session: { id: childId } } }, () => undefined)
+  ok(r !== undefined && r.kind === 'deny', 'stop denied for ' + childId)
+}
+const wakesTo = (id) => followups.filter((f) => f.to === id)
+mkWorker('wA1', 'rootA')
+mkWorker('wB1', 'rootB')
+for (let i = 0; i < 9; i += 1) await stopOnce('wA1')
+ok(overLimitTotalOf(budgetOf('wA1')) === 9, 'session A bucket = 9')
+ok(wakesTo('rootA').length === 3, 'session A worker wakes at 3/6/9')
+ok(wakesTo('rootA').every((f) => !f.text.includes('Session over-limit stops:')), 'no session text at 9')
+await stopOnce('wB1')
+ok(wakesTo('rootB').length === 0, 'session B first stop triggers no wake')
+ok(overLimitTotalOf(budgetOf('wB1')) === 1, 'session B bucket = 1')
+ok(overLimitTotalOf(budgetOf('wA1')) === 9, 'session A bucket untouched by B')
+await stopOnce('wA1')
+ok(wakesTo('rootA').length === 4, 'session A 10th stop wakes coordinator')
+ok(wakesTo('rootA')[3].text.includes('Session over-limit stops: 10'), 'session wake text reports 10')
+ok(overLimitTotalOf(budgetOf('wA1')) === 0, 'session A bucket cleared after delivery')
+ok(budgetOf('wA1').overLimitCount === 1, 'worker overLimitCount kept below 3')
+ok(overLimitTotalOf(budgetOf('wB1')) === 1, 'session B bucket unaffected by A clear')
+for (let i = 0; i < 9; i += 1) await stopOnce('wB1')
+ok(wakesTo('rootB').length === 4, 'session B wakes at its own 3/6/9/10')
+ok(wakesTo('rootB')[3].text.includes('Session over-limit stops: 10'), 'session B wake reports its own 10')
+ok(overLimitTotalOf(budgetOf('wB1')) === 0, 'session B bucket cleared after delivery')
+const probeRecord = budgetOf('wA1')
+globalThis[BUDGET_STATE_KEY].overLimitBySession.set('rootA', 10)
+ok(coordinatorWakeText(probeRecord, 1).includes('Session over-limit stops: 10'), 'wake text default uses bucket')
+globalThis[BUDGET_STATE_KEY].overLimitBySession.delete('rootA')
+ok(!coordinatorWakeText(probeRecord, 1).includes('Session over-limit stops:'), 'empty bucket omits session text')
+console.log('RESULT: PASS (' + checks + ' assertions)')
+'@
+        $budgetNode = Get-Command node -ErrorAction SilentlyContinue
+        if (-not $budgetNode) {
+            [void]$worklogProblems.Add('blackpig-budget.mjs 会话树超限计数探针无法执行：找不到 node')
+        } else {
+            $bpOut = New-Object System.Collections.ArrayList
+            $bpExit = -1
+            $oldBpEap = $ErrorActionPreference
+            $oldBpEnc = $OutputEncoding
+            try {
+                $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+                $ErrorActionPreference = 'Continue'
+                $budgetProbe | & $budgetNode.Source --input-type=module - $budgetPath 2>&1 | ForEach-Object {
+                    if ($null -eq $_) { return }
+                    if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$bpOut.Add([string]$_.Exception.Message) }
+                    else { [void]$bpOut.Add([string]$_) }
+                }
+                $bpExit = $LASTEXITCODE
+            } catch {
+                [void]$bpOut.Add('调用异常: ' + $_.Exception.Message)
+            } finally {
+                $ErrorActionPreference = $oldBpEap
+                $OutputEncoding = $oldBpEnc
+            }
+            $bpPass = @($bpOut | Where-Object { $_ -match '^RESULT: PASS' }).Count
+            if ($bpExit -ne 0 -or $bpPass -eq 0) {
+                $bpTail = (@($bpOut | Select-Object -Last 3) -join ' | ')
+                [void]$worklogProblems.Add("blackpig-budget.mjs 会话树超限计数探针失败（node exit $bpExit）: $bpTail")
+            }
         }
     }
     if (Test-Path -LiteralPath $cordisIdlePath -PathType Leaf) {
