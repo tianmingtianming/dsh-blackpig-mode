@@ -1179,22 +1179,14 @@ function state() {
       scopeTurn: new Map(),
       scopeActive: new Map(),
       scopeTimers: new Map(),
-      // q130：单人豁免期间写过的文件账本 Map<rootId, Map<targetKey, {sid,kind,at,label}>>；
-      // 第二个 worker 出现时转正为 bag.scope claim，并继续参与冲突检查。
-      exemptWrites: new Map(),
-      // q130：豁免写无法枚举（intent 缺失 / 键失败）的 worker 集合 Map<rootId, Set<sid>>。
-      exemptMisses: new Map(),
-      // q130：豁免不可信、必须照常加闸的 root 集合。
-      exemptDirty: new Set(),
     }
     bag[STATE_KEY] = current
   }
   // 旧副本 / HMR 留下的对象可能没有这几张表（或形状不对）：一律补成 Map，
   // 半损坏的状态比空状态更危险（可能让某个目录永远被判成「有主」）。
-  for (const table of ['scope', 'scopePending', 'scopeActive', 'scopeTimers', 'scopeTurn', 'exemptWrites', 'exemptMisses']) {
+  for (const table of ['scope', 'scopePending', 'scopeActive', 'scopeTimers', 'scopeTurn']) {
     if (!(current[table] instanceof Map)) current[table] = new Map()
   }
-  if (!(current.exemptDirty instanceof Set)) current.exemptDirty = new Set()
   // 声明闸的诊断计数（只读、不参与判定）。
   if (current.scopeStats === undefined || current.scopeStats === null || typeof current.scopeStats !== 'object') {
     current.scopeStats = {
@@ -1214,15 +1206,10 @@ function state() {
       readCommandShadowed: 0,
       readCommandShadowLogs: 0,
       readCommandShadowReasons: [],
-      // q130：单人豁免计数（只诊断，不参与判定）。
-      soloExemptCalls: 0,
-      soloExemptWrites: 0,
-      exemptPromotions: 0,
-      exemptMisses: 0,
     }
   }
   // 旧副本 / HMR 可能已持有缺新字段的 scopeStats：补零，不重置既有计数。
-  for (const field of ['readCommandExempt', 'readCommandShadowed', 'readCommandShadowLogs', 'soloExemptCalls', 'soloExemptWrites', 'exemptPromotions', 'exemptMisses']) {
+  for (const field of ['readCommandExempt', 'readCommandShadowed', 'readCommandShadowLogs']) {
     if (typeof current.scopeStats[field] !== 'number') current.scopeStats[field] = 0
   }
   if (!Array.isArray(current.scopeStats.readCommandShadowReasons)) current.scopeStats.readCommandShadowReasons = []
@@ -1591,42 +1578,14 @@ function runningSiblingWorkers(ctx, agent, selfSessionId) {
   return count
 }
 
-/** q130：把一棵树根标成「豁免不可信」，以后一律照常加闸。 */
-function markExemptDirty(bag, rootId) {
-  try {
-    if (typeof rootId !== 'string' || rootId === '') return
-    if (!(bag.exemptDirty instanceof Set)) bag.exemptDirty = new Set()
-    bag.exemptDirty.add(rootId)
-  } catch {
-    // 记不上不影响加闸（调用方本身就会退回普通闸）。
-  }
-}
-
-/** q130：记下某个仍在跑的 worker 存在无法枚举的豁免写（保守加闸用）。 */
-function markExemptMiss(bag, rootId, sid) {
-  try {
-    if (typeof rootId !== 'string' || rootId === '' || typeof sid !== 'string' || sid === '') return
-    if (!(bag.exemptMisses instanceof Map)) bag.exemptMisses = new Map()
-    let set = bag.exemptMisses.get(rootId)
-    if (!(set instanceof Set)) {
-      set = new Set()
-      bag.exemptMisses.set(rootId, set)
-    }
-    set.add(sid)
-    if (bag.scopeStats !== undefined) bag.scopeStats.exemptMisses += 1
-  } catch {
-    // ignore
-  }
-}
-
 /**
- * q130：本次调用的单人判定。
+ * q141：本次调用的单人判定（每次 tools/pre-execute 现算，不缓存、不记账）。
  *
  * 只有「同树内除了自己与根以外没有任何 running worker」才返回 `'solo'`；
- * 有其他 running worker、root 已被标 dirty、或存在仍在跑且无法枚举的豁免写 ⇒ 返回
- * `'multi'`；agents 服务/形状读不到 ⇒ `'unknown'`（调用方 fail-closed）。
+ * 有其他 running worker ⇒ `'multi'`；agents 服务/形状读不到、树根取不到 ⇒
+ * `'unknown'`（调用方 fail-closed，照常加闸）。
  */
-function soloWriteVerdict(ctx, bag, actor, selfSessionId) {
+function soloWriteVerdict(ctx, actor, selfSessionId) {
   let rootId
   try {
     rootId = shellRootOf(actor)
@@ -1634,18 +1593,9 @@ function soloWriteVerdict(ctx, bag, actor, selfSessionId) {
     rootId = undefined
   }
   if (typeof rootId !== 'string' || rootId === '') return 'unknown'
-  if (bag.exemptDirty instanceof Set && bag.exemptDirty.has(rootId)) return 'multi'
   const count = runningSiblingWorkers(ctx, actor?.agent, selfSessionId)
   if (count === 'unknown') return 'unknown'
   if (count > 0) return 'multi'
-  const misses = bag.exemptMisses instanceof Map ? bag.exemptMisses.get(rootId) : undefined
-  if (misses instanceof Set && misses.size > 0) {
-    for (const sid of [...misses]) {
-      const state = agentTurnStateOf(ctx, sid)
-      if (state === 'ended' || state === 'dead') misses.delete(sid)
-    }
-    if (misses.size > 0) return 'multi'
-  }
   return 'solo'
 }
 
@@ -2767,6 +2717,38 @@ function autoScopeTargetsFromArgs(tool, args, cwdKey) {
   return targets
 }
 
+/**
+ * 没有手动票且工具在 {@link AUTO_SCOPE_TOOLS} 名单里时的自动声明：
+ * 取参数里的路径 → 归一成**文件目标本身**（kind: 'file'）→ 同一 {@link acquireScopeDirs} 登记。
+ * 锁文件而不是父目录：同目录下不同文件的 worker 互不阻塞，同一文件仍然冲突；
+ * 文件落在别人占着的目录里仍然冲突（见 scopeClaimsOverlap）。
+ * 文件目标不适用于 scope-too-wide（文件不是任何目录的祖先）。
+ * 返回 undefined = 不在名单 / 参数里没有可推导路径（调用方按原逻辑抛 scope-required）。
+ */
+function autoScopeDeclaration(exec, tool, self, warn = () => {}) {
+  const cwdKey = sessionCwdKey(exec)
+  const targets = autoScopeTargetsFromArgs(tool, exec?.arguments, cwdKey)
+  if (targets.length === 0) return undefined
+  if (targets.length > SCOPE_DIRS_MAX) throw new FsError(scopeTooManyMessage(targets.length), SCOPE_TOO_MANY)
+  const pathKeys = targets.map((target) => target.key)
+  return {
+    ticketId: nextScopeTicketId(self, pathKeys, false),
+    sessionId: self,
+    at: Date.now(),
+    dirs: [],
+    paths: [],
+    dirKeys: [],
+    pathKeys,
+    targets,
+    readOnly: false,
+    note: undefined,
+    auto: true,
+    uses: null,
+    remaining: null,
+    ttlMs: SCOPE_DECL_TTL_MS,
+  }
+}
+
 /** 一条新声明票的 id（8 位十六进制，回执里的 `[SCOPE <id8>]` 锚点）。 */
 function nextScopeTicketId(sessionId, dirKeys, readOnly) {
   scopeSeq += 1
@@ -2981,9 +2963,11 @@ const SCOPE_OUTPUT_SCHEMA = {
 const SCOPE_TOOL_DESCRIPTION = [
   'Cooperative lock: your declaration binds other workers in this tree; overlapping work waits or is refused.',
   '',
-  'When 2+ workers are active, writes need a declaration first or are refused `scope-required`. One declaration covers this turn; `uses` (1-50) caps it; voided at turn end, the 1h TTL, or uses run out.',
+  'With 1 worker writes need no declaration (including pwsh). When 2+ workers are active, pwsh writes need a declaration first or are refused `scope-required`; write/edit/apply_patch declare automatically. One declaration covers this turn; `uses` (1-50) caps it; voided at turn end, the 1h TTL, or uses run out.',
   '',
   '`paths`: 1-64 absolute files/dirs (fs.stat): a file locks that file, a dir its subtree. `dirs`: dir-only legacy. Cwd legal; parent is `scope-too-wide`.',
+  '',
+  'Several files? Declare their directory: one target covers its subtree and is usually cheaper.',
   '',
   'Unrelated targets run in parallel; same file/dir or nested serialize. `readOnly: true` only when nothing is modified.',
   '',
@@ -3062,7 +3046,7 @@ function registerScopeTool(ctx, warn, ttlMs) {
             maxItems: SCOPE_DIRS_MAX,
             items: { type: 'string' },
             description:
-              'Absolute directories these calls write (1-64); dir targets only, use `paths` for files. ' +
+              'Absolute directories these calls write (1-64), to cover several files at once; dir targets only, use `paths` for files. ' +
               'cwd is legal; its parent is `scope-too-wide`; relative/drive-root refused. Mutually exclusive with `readOnly`.',
           },
           paths: {
@@ -3072,6 +3056,7 @@ function registerScopeTool(ctx, warn, ttlMs) {
             items: { type: 'string' },
             description:
               'Absolute paths these calls write (1-64), files or dirs (fs.stat): a file locks just that file, a dir its subtree. ' +
+              'If several files are touched, declaring their directory is usually cheaper. ' +
               'Mutually exclusive with `readOnly`.',
           },
           readOnly: {
@@ -3311,161 +3296,6 @@ function scopeClaimsOverlap(claim, incoming) {
 }
 
 /**
- * q130：列出某棵树当前仍存活（owner 未 idle/dead）的豁免写账本条目。
- *
- * 已结束的 owner 的条目视为历史并顺手删掉：旧 child 结束后不应再阻塞新 child。
- * 取不到 turn 状态（`'unknown'`）时保留条目（fail-closed，不假装它没写过）。
- */
-function activeExemptWalks(ctx, bag, rootId) {
-  const ledger = bag?.exemptWrites instanceof Map ? bag.exemptWrites.get(rootId) : undefined
-  if (!(ledger instanceof Map)) return []
-  const live = []
-  for (const [key, entry] of [...ledger]) {
-    if (entry === null || typeof entry !== 'object' || typeof entry.sid !== 'string' || entry.sid === '') {
-      ledger.delete(key)
-      continue
-    }
-    const state = agentTurnStateOf(ctx, entry.sid)
-    if (state === 'ended' || state === 'dead') {
-      ledger.delete(key)
-      continue
-    }
-    live.push([key, entry])
-  }
-  return live
-}
-
-/** 把一条豁免账本条目渲染成 scopeConflictMessage 能读的 claim 形状。 */
-function exemptLedgerClaimOf(key, entry) {
-  return {
-    ownerSessionId: entry.sid,
-    ownerLabel: entry.label,
-    dirKey: key,
-    kind: entry.kind === 'file' ? 'file' : 'dir',
-    at: entry.at,
-  }
-}
-
-/**
- * q130：第二个 worker 出现时，把先前单人豁免写过的文件**转正**为 bag.scope claim
- * （owner = 原 worker，ticket = `exempt:<sid>`），让常规冲突检查/判活/TTL 都能看见它。
- */
-function promoteExemptLedger(ctx, bag, exec, ttlMs) {
-  const rootId = shellRootOf(exec)
-  if (typeof rootId !== 'string' || rootId === '') return
-  const live = activeExemptWalks(ctx, bag, rootId)
-  if (live.length === 0) return
-  const now = Date.now()
-  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_SHELL_CLAIM_TTL_MS
-  let promoted = 0
-  for (const [key, entry] of live) {
-    const ticketId = `exempt:${entry.sid}`
-    const claimKey = scopeClaimKey(rootId, key, ticketId)
-    if (bag.scope.has(claimKey)) continue
-    bag.scope.set(claimKey, {
-      rootId,
-      dirKey: key,
-      kind: entry.kind === 'file' ? 'file' : 'dir',
-      ownerSessionId: entry.sid,
-      ownerLabel: entry.label,
-      at: Number.isFinite(entry.at) ? entry.at : now,
-      ttlMs: ttl,
-      ticketId,
-      heartbeating: false,
-      note: 'exempt-write',
-    })
-    promoted += 1
-  }
-  if (promoted > 0 && bag.scopeStats !== undefined) bag.scopeStats.exemptPromotions += promoted
-}
-
-/**
- * q130：单目标冲突检查（常规 claim + 豁免账本都扫），不改状态（可回收的 claim 会被移除）。
- * @returns `{ claim, target }` 或 undefined。
- */
-function findScopeConflict(ctx, bag, rootId, self, target, now, ttlMs) {
-  const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_SHELL_CLAIM_TTL_MS
-  for (const [claimKey, claim] of bag.scope) {
-    if (claim.rootId !== rootId) continue
-    if (claim.ownerSessionId === self) continue
-    if (!scopeClaimsOverlap(claim, target)) continue
-    if (reapableScopeClaim(ctx, claim, now, ttl)) {
-      bag.scope.delete(claimKey)
-      continue
-    }
-    return { claim, target }
-  }
-  for (const [key, entry] of activeExemptWalks(ctx, bag, rootId)) {
-    if (entry.sid === self) continue
-    const held = exemptLedgerClaimOf(key, entry)
-    if (!scopeClaimsOverlap(held, target)) continue
-    return { claim: held, target }
-  }
-  return undefined
-}
-
-/**
- * q130：一条仍在飞的**豁免**调用在 fs intent 阶段记账。
- *
- * · 正常情况下把实际写入目标记进 `bag.exemptWrites<root, key>`；
- * · 若此刻已经检测到多个 worker（或判不出来），按单目标现场试占 claim：冲突则抛
- *   `scope-conflict`，成功则由 post-execute 释放；
- * · 键取不到 / 记账失败 ⇒ root 标 dirty + 该 owner 记 miss，之后一律照常加闸。
- */
-async function recordExemptWriteIntent(ctx, bag, entry, target, actor) {
-  const rootId = entry.exemptRoot
-  const self = entry.sessionId
-  let key
-  try {
-    const raw = typeof target?.targetKey === 'string' && target.targetKey !== ''
-      ? target.targetKey
-      : target?.displayPath
-    key = dirKeyOf(raw)
-  } catch {
-    key = undefined
-  }
-  if (typeof rootId !== 'string' || rootId === '' || typeof key !== 'string' || key === '') {
-    markExemptDirty(bag, rootId)
-    markExemptMiss(bag, rootId, self)
-    return
-  }
-  const now = Date.now()
-  const label = labelOf(actor?.agent)
-  const verdict = soloWriteVerdict(ctx, bag, actor, self)
-  if (verdict !== 'solo') {
-    // 第二个 worker 在本豁免调用执行期间出现：此刻起它就不是豁免写了，先占住这个目标。
-    const incoming = { key, kind: 'file' }
-    const conflict = findScopeConflict(ctx, bag, rootId, self, incoming, now)
-    if (conflict !== undefined) {
-      if (bag.scopeStats !== undefined) bag.scopeStats.conflicts += 1
-      throw new FsError(scopeConflictMessage(actor?.name, conflict.target, conflict.claim, now), SCOPE_CONFLICT)
-    }
-    const ticketId = `exempt:${self}:${callKeyOf(actor) ?? now}`
-    bag.scope.set(scopeClaimKey(rootId, key, ticketId), {
-      rootId,
-      dirKey: key,
-      kind: 'file',
-      ownerSessionId: self,
-      ownerLabel: label,
-      at: now,
-      ttlMs: DEFAULT_SHELL_CLAIM_TTL_MS,
-      ticketId,
-      heartbeating: false,
-      note: 'exempt-in-flight',
-    })
-    entry.exemptTicket = ticketId
-  }
-  let ledger = bag.exemptWrites.get(rootId)
-  if (!(ledger instanceof Map)) {
-    ledger = new Map()
-    bag.exemptWrites.set(rootId, ledger)
-  }
-  ledger.set(key, { sid: self, kind: 'file', at: now, label })
-  entry.exemptRecorded = true
-  if (bag.scopeStats !== undefined) bag.scopeStats.soloExemptWrites += 1
-}
-
-/**
  * 为一次调用登记文件 / 目录锁。
  *
  * **先全查、再全占**（两段式）：任一条目标冲突 ⇒ 抛 `scope-conflict`，一条都不登记。
@@ -3503,16 +3333,6 @@ function acquireScopeDirs(ctx, bag, exec, self, decl, ttlMs, warn = () => {}) {
       }
       conflict = { claim, target }
       break
-    }
-    // q130：豁免账本里已写过的文件同样挡后来者（带 holder 的 scope-conflict）。
-    if (conflict === undefined) {
-      for (const [exemptKey, exemptEntry] of activeExemptWalks(ctx, bag, rootId)) {
-        if (exemptEntry.sid === self) continue
-        const held = exemptLedgerClaimOf(exemptKey, exemptEntry)
-        if (!scopeClaimsOverlap(held, target)) continue
-        conflict = { claim: held, target }
-        break
-      }
     }
     if (conflict !== undefined) break
   }
@@ -3564,12 +3384,6 @@ function rememberActiveCall(bag, exec, sessionId, decl) {
     sessionId,
     ticketId: decl.ticketId,
     readOnly: decl.readOnly === true,
-    // q130：单人豁免调用（免票）的在飞标记 + 账本归属。
-    exempt: decl.exempt === true,
-    exemptRoot: decl.exemptRoot,
-    exemptTargets: decl.exemptTargets,
-    exemptRecorded: false,
-    exemptTicket: undefined,
     // 这次调用期间响过写类 intent 的路径（readOnly 违规证据）。
     paths: new Set(),
     at: Date.now(),
@@ -3670,10 +3484,10 @@ function noteReadCommandShadow(stats, verdict, tool, warn) {
 // ── q20（2026-12-18）：受控工人的 shell/scope 提示（只改描述与提示，不改任何放行判定）──
 
 /** pwsh 工具描述前缀（仅对受控且可用 blackpig_scope 的工人）。 */
-const SHELL_DESC_PREFIX = 'When 2+ workers are active: blackpig_scope first for non-exempt shell: readOnly:true for reads, paths/dirs for writes; omitted uses = unlimited; re-declare next turn or when uses run out. '
+const SHELL_DESC_PREFIX = 'With 1 worker pwsh needs no declaration. When 2+ workers are active: blackpig_scope first for non-exempt shell: readOnly:true for reads, paths/dirs for writes; omitted uses = unlimited; re-declare next turn or when uses run out. '
 
 /** 工人开场提示（runtime-context snapshot；只提示，不改宿主安装文件、不改工具面与守卫）。 */
-const SHELL_OPENING_HINT = 'When 2+ workers are active: call blackpig_scope before a non-exempt pwsh call (omitted uses = unlimited; re-declare next turn or when uses run out).'
+const SHELL_OPENING_HINT = 'With 1 worker pwsh needs no declaration. When 2+ workers are active: call blackpig_scope before a non-exempt pwsh call (omitted uses = unlimited; re-declare next turn or when uses run out).'
 
 /** 工人开场快照名 / 顺序（独立快照位，避免重复）。 */
 const SHELL_OPENING_CONTEXT_NAME = 'blackpig-scope-shell-hint'
@@ -3857,10 +3671,14 @@ function installScopeGate(ctx, warn, ttlMs) {
   //      这一步先挡掉它们，别的会话付的代价就是一次哈希查找。
   //   3. **非黑猪树 ⇒ 最前面短路 `return next()`**：判据见 {@link treeVerdictOf}，
   //      判不出来（'unknown'）同样放行 —— 绝不把别人的会话拦下来。
-  //   4. 有票 ⇒ 取用（票必须在这之后才取，否则一次豁免调用会偷走票）。
-  //   5. 无票 ⇒ 抛 `scope-required`。
-  //   6. `readOnly` ⇒ 只登记「这次调用在飞」，不占目录。
-  //   7. `dirs` ⇒ 一次全占（冲突抛 `scope-conflict`）。
+  //   4. **单 worker（solo）⇒ 直接放行**：每次现算同树 running worker 数，只有 1 个
+  //      （除自己与根外没有 running worker）时所有写操作（write/edit/apply_patch/
+  //      delete/pwsh）不取票、不占锁、不记账。判不出来（unknown）继续走下面。
+  //   5. 只读 shell 命令 ⇒ 免票（2+ worker 亦然，判定在取票之前）。
+  //   6. 有票 ⇒ 取用（票必须在这之后才取，否则一次免票调用会偷走票）。
+  //   7. 无票 ⇒ 路径可推导的 write/edit/apply_patch 自动声明，`pwsh` 等 ⇒ `scope-required`。
+  //   8. `readOnly` ⇒ 只登记「这次调用在飞」，不占目录。
+  //   9. `paths`/`dirs` ⇒ 一次全占（冲突抛 `scope-conflict`）。
   try {
     ctx.on('tools/pre-execute', async (exec, next) => {
       if (typeof next !== 'function') return undefined
@@ -3887,48 +3705,10 @@ function installScopeGate(ctx, warn, ttlMs) {
         const self = sessionIdOf(exec)
         if (self === undefined) return next() // 没有身份就没有票可用：放行且不登记
         const stats = bag.scopeStats
-        // 3.6 q130：只有 1 个 worker（同树内除自己与根外没有 running worker）时，路径可
-        // 自动推导的写工具豁免（不加闸、不占锁）；写入由 fs intent 记进 exemptWrites 账本。
-        // pwsh / 无法推导目标的写工具不在此列，仍走下方原闸（单 child 也 scope-required）。
-        const soloTargetsNow = autoScopeTargetsFromArgs(tool, exec?.arguments, sessionCwdKey(exec))
-        if (soloTargetsNow.length > 0 && soloWriteVerdict(ctx, bag, exec, self) === 'solo') {
-          let armed = false
-          let exemptRoot = self
-          try {
-            exemptRoot = shellRootOf(exec) ?? self
-            let ledger = bag.exemptWrites.get(exemptRoot)
-            if (!(ledger instanceof Map)) {
-              ledger = new Map()
-              bag.exemptWrites.set(exemptRoot, ledger)
-            }
-            rememberActiveCall(bag, exec, self, {
-              ticketId: undefined,
-              readOnly: false,
-              exempt: true,
-              exemptRoot,
-              exemptTargets: soloTargetsNow,
-            })
-            stats.soloExemptCalls += 1
-            armed = true
-          } catch (error) {
-            // 记账不可用 ⇒ root 标 dirty 并退回普通闸（fail-closed）。
-            markExemptDirty(bag, exemptRoot)
-            markExemptMiss(bag, exemptRoot, self)
-            try {
-              warn(
-                'could not arm the single-worker exemption; falling back to the declaration gate: ' +
-                  (error instanceof Error ? error.message : String(error)),
-              )
-            } catch { /* ignore */ }
-          }
-          if (armed) return await next()
-        }
-        // 3.7 q130：闸门生效路径（2+ worker / 判定失败）先把豁免账本转正为 claim，再做取票与冲突检查。
-        try {
-          promoteExemptLedger(ctx, bag, exec, ttlMs)
-        } catch {
-          // 转正失败不能放宽下面的闸门。
-        }
+        // 3.6 q141：单子代理时所有写操作放行（不取票、不占锁、不调 scope、不记账）。
+        // 每次现算：同树内除自己与根外没有 running worker 才算 solo；agents/status 形状
+        // 读不到 ⇒ 'unknown'，照常走下方闸门（fail-closed）。
+        if (soloWriteVerdict(ctx, exec, self) === 'solo') return await next()
         // 2026-12-18 q20：只读 shell 命令（pwsh/cmd）逐命令判定，安全者免手动票；
         // 判定不了/未实测/有风险者只记影子（kind === 'shadow'）并继续走原票闸。
         // 必须在 takeScopeDeclaration 之前：豁免调用不消耗票、不占目录锁。
@@ -3956,10 +3736,18 @@ function installScopeGate(ctx, warn, ttlMs) {
         const canDeriveTargets = autoScopeTargetsFromArgs(tool, exec?.arguments, cwdKey).length > 0
         let decl = takeScopeDeclaration(ctx, bag, self, declTtlMs, canDeriveTargets)
         if (decl === undefined) {
-          // q130：多 worker（或判定失败）时，路径可推导的写工具也不再自动声明 —— 必须显式
-          // blackpig_scope 声明；单人时已由上面的豁免分支放行。
-          stats.refusedRequired += 1
-          throw new FsError(scopeRequiredMessage(tool), SCOPE_REQUIRED)
+          // 2026-12-15：没有手动票 ⇒ 若工具在 AUTO_SCOPE_TOOLS 名单里，从它的路径参数自动推出文件目标。
+          // 名单外（含 pwsh）或取不到路径 ⇒ 仍按原逻辑拒绝 scope-required（所以 pwsh 仍要手动声明）。
+          try {
+            decl = autoScopeDeclaration(exec, tool, self, warn)
+          } catch (error) {
+            if (error instanceof FsError && error.code === SCOPE_TOO_WIDE) stats.refusedTooWide += 1
+            throw error
+          }
+          if (decl === undefined) {
+            stats.refusedRequired += 1
+            throw new FsError(scopeRequiredMessage(tool), SCOPE_REQUIRED)
+          }
         }
         if (decl.readOnly === true) {
           rememberActiveCall(bag, exec, self, decl)
@@ -3979,9 +3767,6 @@ function installScopeGate(ctx, warn, ttlMs) {
         if (active !== undefined) {
           try {
             bag.scopeActive.delete(active.key)
-            if (active.exempt === true && typeof active.exemptTicket === 'string' && active.exemptTicket !== '') {
-              releaseScopeTicket(bag, active.exemptTicket)
-            }
             releaseScopeTicket(bag, active.ticketId)
           } catch (releaseError) {
             try { warn('releasing the scope claim after a downstream pre-execute failure threw: ' + (releaseError?.message ?? String(releaseError))) } catch { /* ignore */ }
@@ -4027,9 +3812,6 @@ function installScopeGate(ctx, warn, ttlMs) {
           const entry = findActiveCall(bag, exec)
           if (entry !== undefined) {
             bag.scopeActive.delete(entry.key)
-            if (entry.exempt === true && typeof entry.exemptTicket === 'string' && entry.exemptTicket !== '') {
-              releaseScopeTicket(bag, entry.exemptTicket)
-            }
             releaseScopeTicket(bag, entry.ticketId)
           }
         } catch {
@@ -4041,15 +3823,6 @@ function installScopeGate(ctx, warn, ttlMs) {
         const entry = findActiveCall(bag, exec)
         if (entry === undefined) return decision
         bag.scopeActive.delete(entry.key)
-        if (entry.exempt === true) {
-          if (typeof entry.exemptTicket === 'string' && entry.exemptTicket !== '') {
-            releaseScopeTicket(bag, entry.exemptTicket)
-          }
-          // 豁免调用结束却一条 intent 都没记到 ⇒ 无法枚举它写了什么：该 worker 以后保守加闸。
-          if (entry.exemptRecorded !== true) {
-            markExemptMiss(bag, entry.exemptRoot, entry.sessionId)
-          }
-        }
         releaseScopeTicket(bag, entry.ticketId)
         // ── readOnly 违规：只报警，不惩罚、不拒绝后续调用 ──
         if (entry.readOnly === true && entry.paths.size > 0) {
@@ -4101,20 +3874,8 @@ function installScopeGate(ctx, warn, ttlMs) {
             const changed = target?.displayPath ?? target?.targetKey
             if (typeof changed === 'string' && changed !== '') entry.paths.add(changed)
           }
-          if (entry !== undefined && entry.exempt === true) {
-            // q130：豁免调用写盘时记账；若此刻已出现第二个 worker ⇒ 现场单目标试占，冲突抛 scope-conflict。
-            await recordExemptWriteIntent(ctx, bag, entry, target, actor)
-          }
-        } catch (error) {
-          if (error instanceof FsError && error.code === SCOPE_CONFLICT) throw error
-          try {
-            const failedEntry = findActiveCall(bag, actor)
-            if (failedEntry !== undefined && failedEntry.exempt === true) {
-              markExemptDirty(bag, failedEntry.exemptRoot)
-              markExemptMiss(bag, failedEntry.exemptRoot, failedEntry.sessionId)
-            }
-          } catch { /* ignore */ }
-          // 记账失败只丢一条证据，绝不影响这次写入；该 root 已标 dirty 强制加闸。
+        } catch {
+          // 记录证据失败绝不影响这次写入。
         }
         return next()
       })
@@ -4205,28 +3966,6 @@ function installScopeGate(ctx, warn, ttlMs) {
         for (const [key, entry] of [...bag.scopeActive]) {
           if (entry?.sessionId === id) bag.scopeActive.delete(key)
         }
-        // q130：清掉这个 agent 的豁免账本条目；若它本身是树根，则整棵树的账本/脏标记一起清。
-        try {
-          if (bag.exemptWrites instanceof Map) {
-            if (bag.exemptWrites.has(id)) bag.exemptWrites.delete(id)
-            for (const [rootKey, ledger] of [...bag.exemptWrites]) {
-              if (!(ledger instanceof Map)) {
-                bag.exemptWrites.delete(rootKey)
-                continue
-              }
-              for (const [key, entry] of [...ledger]) {
-                if (entry?.sid === id) ledger.delete(key)
-              }
-            }
-          }
-          if (bag.exemptMisses instanceof Map) {
-            bag.exemptMisses.delete(id)
-            for (const set of bag.exemptMisses.values()) {
-              if (set instanceof Set) set.delete(id)
-            }
-          }
-          if (bag.exemptDirty instanceof Set) bag.exemptDirty.delete(id)
-        } catch { /* 清理失败由 TTL / 判活兜底 */ }
       } catch {
         // 清理失败由 TTL / 判活兜底。
       }
@@ -4249,9 +3988,6 @@ function installScopeGate(ctx, warn, ttlMs) {
           bag.scopePending.clear()
           bag.scopeTurn.clear()
           bag.scopeActive.clear()
-          bag.exemptWrites?.clear?.()
-          bag.exemptMisses?.clear?.()
-          bag.exemptDirty?.clear?.()
           clearTreeVerdictCache()
           for (const agent of [...hides.keys()]) {
             try {

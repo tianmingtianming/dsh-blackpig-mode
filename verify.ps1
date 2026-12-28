@@ -130,8 +130,8 @@ $expected = [ordered]@{
     'blackpig-subagent-model.mjs' = 56838  # 2026-12-30 实测（1.2.16 slice 6：poolSelection 每会话模型池选择 + set-selection RPC）
     'client.js'           = 122837  # 2026-12-30 实测（q68 / 1.2.19：R 卡芯片显示实际在跑子任务数）
     'guard-v10.mjs'       = 216738  # q48 实测（DEFAULT_KEEP 移除 5 个 timeline_*）
-    'blackpig-roster.mjs' = 279895  # 2026-12-30 实测（q113 / 1.2.22 修：预算契约随首次派活 brief 一次性注入）
-    'tool-first-match.mjs' =   12099  # 2026-12-30 实测（q60 / 1.2.17：无完整覆盖时选最接近模式；0 覆盖仍 no-mode-covers）
+    'blackpig-roster.mjs' = 279933  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径；派活拒绝指路）
+    'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
     'blackpig-effort-ceiling.mjs' = 11469  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
@@ -143,16 +143,16 @@ $expected = [ordered]@{
     'blackpig-coverage-gate.mjs' = 14547  # 2026-12-30 实测（q103 / 1.2.22：GATE_MESSAGE 压缩）
     'blackpig-msg-ack.mjs' =  32973  # 2026-12-27 实测（1.2.16 slice 4：不再注入 MSG-ACK-WAKE，仅内部记录）
     'blackpig-crash-reconcile.mjs' = 60037  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
-    'blackpig-file-guard.mjs' = 223450  # 2026-12-30 实测（q130 / 1.2.23：单子代理豁免 + 2+ worker 上闸；scope 文案再压缩）
+    'blackpig-file-guard.mjs' = 213104  # 2026-12-30 实测（q143 / 1.2.24：补回多文件→声明目录提示；单 worker 全免含 pwsh）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   = 148305  # 2026-12-27 实测（1.2.10：ctx-high context required）
-    'subtalk.mjs'         = 87225  # 2026-12-30 实测（q103 / 1.2.22：send/stop 描述压缩）
+    'subtalk.mjs'         = 87333  # 2026-12-30 实测（q143 / 1.2.24：budget_add 文案对齐 100% 软停/3·10 计数）
     'file-info.mjs'       = 40201  # 2026-12-27 实测（1.2.10：工具文案压缩）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'package.json'        = 1902  # 2026-12-30 实测（q126：description 更新为 1.2.23 预算复查）；files[] 29 项；无 BOM
-    'README.md'           = 45573  # 2026-12-30 实测（q126：预算现行口径/笔误修复；skipSizeCheck）
-    'CHANGELOG.md'        = 200036  # 2026-12-30 实测（q126：1.2.23 清理说明改写；skipSizeCheck）
+    'package.json'        = 1902  # 2026-12-30 实测（q141 / 1.2.24：version=1.2.24）；files[] 29 项；无 BOM
+    'README.md'           = 47859  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径、版本号与预算口径；skipSizeCheck）
+    'CHANGELOG.md'        = 203323  # 2026-12-30 实测（q141 / 1.2.24 变更说明；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 28868  # 记录值（2026-12-27 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -743,6 +743,9 @@ $personaNeedles = @(
     'For EVERY dispatch, call `blackpig_start_task` directly'
     'there is no `match` step, no `matchFingerprint`, and no `preset` parameter'
     'Only on `reuse_worker`, omit `tools`/`skills`: the reused worker keeps its frozen mode'
+    # 2026-12-30 q143：编号名册开局自动注入，blackpig_query() 只在缺失/需刷新或查询时调用。
+    'The numbered tool/skill index is already in context (injected at session start)'
+    'Call `blackpig_query()` only if that index is missing or stale'
     # 2026-12-30 q45：预算句最短同义（数字已折算、正常按它估预算）。
     'Budget = effective tokens (cache hits already discounted ~1/50). Size normally.'
     'Money and confusion go to the user.'
@@ -1297,7 +1300,7 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         }
         # 2026-12-18 q19: dedupe question/prompt/query, canonical nextAction; old short array examples gone.
         foreach ($needle in @(
-            'call blackpig_query() for the numbered index, then resend with tools.indices and the brief (or reuse_worker)',
+            'use the numbered index already in context (call blackpig_query() if it is missing), then resend with tools.indices and the brief (or reuse_worker)',
             'pass the full childSessionId as reuse_worker, or start a new worker with tools.indices'
         )) {
             if (-not $rosterText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 q19 断言 $needle") }
@@ -1350,7 +1353,7 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
                 'missingTools: best.missingTools, missingSkills: best.missingSkills,',
                 # 2026-12-26 1.2.7: no-tool-or-skill-selected gets an explicit nextAction.
                 'no-tool-or-skill-selected',
-                'call blackpig_query() for the current tool/skill index, then resend with the tools/skills you need'
+                'use the numbered tool/skill index in context (call blackpig_query() if it is missing), then resend with the tools/skills you need'
             )) {
                 if (-not $tfmText.Contains($needle)) { [void]$worklogProblems.Add("tool-first-match.mjs 缺 1.2.3 断言 $needle") }
             }
@@ -1917,7 +1920,7 @@ process.exit(failures === 0 ? 0 : 1)
             'Optional ADDITIONAL token limit (',
             'adds to the current limit, never resets used tokens',
 'Use only after the worker asked for more budget (NEED +n: reason); amount ≤ its NEED; the message must state the remaining items and what to cut.',
-'a grant withdraws old reminders and resets the once-per-cycle over-limit wake',
+            'A grant clears the stop and checkpoint state but never resets used tokens or the 3/10 soft-stop review counts.',
             'judgeEffortCeiling({',
             'readCallerEffortCeiling(ctx',
             'const ceilingVerdict = judgeEffortCeiling({',
@@ -2111,8 +2114,8 @@ process.exit(failures === 0 ? 0 : 1)
             "readCommandShadowReasons: []",
             # 2026-12-18 q20 追加（用户批准）：受控工人提示只在黑猪树且工具面含 blackpig_scope 时生效；
             # 缩短后的 scope-required 报错必须保留命令占位、参数事实、只读/写入例与“不要原样重试”。
-            'const SHELL_DESC_PREFIX = ''When 2+ workers are active: blackpig_scope first for non-exempt shell: readOnly:true for reads, paths/dirs for writes; omitted uses = unlimited; re-declare next turn or when uses run out. ''',
-            'const SHELL_OPENING_HINT = ''When 2+ workers are active: call blackpig_scope before a non-exempt pwsh call (omitted uses = unlimited; re-declare next turn or when uses run out).''',
+            'const SHELL_DESC_PREFIX = ''With 1 worker pwsh needs no declaration. When 2+ workers are active: blackpig_scope first for non-exempt shell: readOnly:true for reads, paths/dirs for writes; omitted uses = unlimited; re-declare next turn or when uses run out. ''',
+            'const SHELL_OPENING_HINT = ''With 1 worker pwsh needs no declaration. When 2+ workers are active: call blackpig_scope before a non-exempt pwsh call (omitted uses = unlimited; re-declare next turn or when uses run out).''',
             'if (isBlackpigTree(ctx, { agent }) !== true) return false',
             'const shadow = { ...original, description: SHELL_DESC_PREFIX + original.description }',
             'agentTools.register(shadow)',
@@ -2138,53 +2141,49 @@ process.exit(failures === 0 ? 0 : 1)
         if ($readExemptAt -lt 0 -or $takeTicketAt -lt 0 -or $readExemptAt -ge $takeTicketAt) {
             [void]$worklogProblems.Add('blackpig-file-guard.mjs 的只读命令免票判定不在 takeScopeDeclaration 之前（会消耗声明票/占锁）')
         }
-        # ── 2026-12-30 q130：单 worker 豁免 / 2+ worker 自动上闸 ──
-        # 只有 1 个 running 子代理（同树、非根、除自己）时，路径可自动推导的写工具免票不锁；
-        # 一旦同树出现第 2 个 running worker，立即恢复声明闸并把豁免账本转正成 claim。
-        # 任一判定输入取不到 ⇒ fail-closed 照常加闸；旧自动声明 autoScopeDeclaration 已移除。
+        # ── 2026-12-30 q141：单 worker 全免（含 pwsh）/ 2+ worker 恢复旧自动声明 ──
+        # 单 worker（同树除自己与根外无 running worker）时所有写操作直接放行：不取票、不占锁、
+        # 不调 scope、不记账；取不到 agents 判定（unknown）⇒ fail-closed 照常加闸。
+        # 2+ worker：write/edit/apply_patch 无票自动声明（旧版行为）；pwsh 写仍要显式 scope。
+        # 账本（exemptWrites/exemptMisses/exemptDirty 等）已彻底删除，solo 写不留痕迹。
         foreach ($needle in @(
             'function runningSiblingWorkers(',
             'function soloWriteVerdict(',
-            'function promoteExemptLedger(',
-            'function activeExemptWalks(',
-            'function recordExemptWriteIntent(',
-            'function findScopeConflict(',
-            'exemptWrites: new Map()',
-            'exemptMisses: new Map()',
-            'exemptDirty: new Set()',
-            "soloTargetsNow.length > 0 && soloWriteVerdict(ctx, bag, exec, self) === 'solo'",
-            'promoteExemptLedger(ctx, bag, exec, ttlMs)',
-            'ticketId = `exempt:${entry.sid}`',
-            'entry.exempt === true',
-            'entry.exemptRecorded !== true',
-            'stats.soloExemptCalls += 1',
+            "if (soloWriteVerdict(ctx, exec, self) === 'solo') return await next()",
+            'function autoScopeDeclaration(',
+            'decl = autoScopeDeclaration(exec, tool, self, warn)',
+            'function takeScopeDeclaration(',
+            'stats.refusedRequired += 1',
             'When 2+ workers are active',
-            'recordExemptWriteIntent(ctx, bag, entry, target, actor)',
-            'function markExemptDirty(',
-            'function markExemptMiss('
+            'With 1 worker writes need no declaration',
+            'With 1 worker pwsh needs no declaration',
+            # 2026-12-30 q143：补回多文件→声明目录提示（最简同义句）。
+            'Several files? Declare their directory',
+            'cover several files at once',
+            'declaring their directory is usually cheaper'
         )) {
-            if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 q130 单 worker 豁免断言 $needle") }
+            if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 q141 断言 $needle") }
         }
-        if ($guardCode.Contains('autoScopeDeclaration(')) {
-            [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍含自动声明 autoScopeDeclaration（q130：单人豁免取代自动声明，多 worker 必须显式声明）')
-        }
-        $soloAt = $guardText.IndexOf("soloTargetsNow.length > 0 && soloWriteVerdict(ctx, bag, exec, self) === 'solo'")
-        $promoteAt = $guardText.IndexOf('promoteExemptLedger(ctx, bag, exec, ttlMs)')
+        # 单 worker 放行判定必须在 takeScopeDeclaration 之前（不取票/不占锁）。
+        $soloAt = $guardText.IndexOf("if (soloWriteVerdict(ctx, exec, self) === 'solo') return await next()")
         $takeAt = $guardText.IndexOf('let decl = takeScopeDeclaration(ctx, bag, self')
         if ($soloAt -lt 0 -or $takeAt -lt 0 -or $soloAt -ge $takeAt) {
-            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的单 worker 豁免判定不在 takeScopeDeclaration 之前（会消耗声明票/占锁）')
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的单 worker 放行判定不在 takeScopeDeclaration 之前（会消耗声明票/占锁）')
         }
-        if ($promoteAt -lt 0 -or $takeAt -lt 0 -or $promoteAt -ge $takeAt) {
-            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的豁免账本 promote 不在 takeScopeDeclaration 之前（多 worker 冲突检查会漏账本）')
+        # 多 worker 自动声明必须在 scope-required 之前。
+        $autoAt = $guardText.IndexOf('decl = autoScopeDeclaration(exec, tool, self, warn)')
+        $reqAt = $guardText.IndexOf('throw new FsError(scopeRequiredMessage(tool), SCOPE_REQUIRED)')
+        if ($autoAt -lt 0 -or $reqAt -lt 0 -or $autoAt -ge $reqAt) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的多 worker 自动声明不在 scope-required 之前')
         }
-        if ($guardText.IndexOf('recordExemptWriteIntent(ctx, bag, entry, target, actor)') -lt 0) {
-            [void]$worklogProblems.Add('blackpig-file-guard.mjs 的 fs/*-intent 未记豁免写账本（q130 切换兜底缺失）')
-        }
-        foreach ($needle in @("bag.exemptWrites?.clear?.()", "bag.exemptMisses?.clear?.()", "bag.exemptDirty?.clear?.()", "if (bag.exemptWrites instanceof Map) {")) {
-            if (-not $guardText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 q130 清理断言 $needle") }
-        }
-        if ($guardText.Contains("autoScopeDeclaration(")) {
-            [void]$worklogProblems.Add('blackpig-file-guard.mjs 仍含 autoScopeDeclaration 引用（q130 已移除自动声明）')
+        # q141 负断言：q130 账本相关符号彻底删除（零残留）。
+        foreach ($banned in @(
+            'exemptWrites', 'exemptMisses', 'exemptDirty', 'exemptLedgerClaimOf', 'promoteExemptLedger',
+            'activeExemptWalks', 'markExemptMiss', 'markExemptDirty', 'recordExemptWriteIntent',
+            'findScopeConflict', 'soloExemptCalls', 'soloExemptWrites', 'exemptPromotions',
+            'exemptRecorded', 'exemptTicket', 'exemptRoot', 'exemptTargets', 'exempt:'
+        )) {
+            if ($guardText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 仍含已删除的 q130 账本符号 $banned") }
         }
         $readCmdPath = Join-Path $pkgDir 'blackpig-read-command.mjs'
         if (-not (Test-Path -LiteralPath $readCmdPath -PathType Leaf)) {

@@ -2,6 +2,14 @@
 
 本卡最近全文复核：2026-12-30
 
+## 2026-12-30（1.2.24：单 worker 写操作全免（含 pwsh）/ 2+ worker 恢复自动声明、删除豁免账本）
+
+- **单 worker 全免（q141）**：`blackpig-file-guard.mjs` 的 `soloWriteVerdict` 每次 `tools/pre-execute` 现算同树 running worker 数（除自己与根）；solo 时 `write`/`edit`/`apply_patch`/`delete`/`pwsh` 等所有写操作直接 `return next()` —— 不取票、不占锁、不调 scope、不记账。agents/status 读不到 ⇒ `'unknown'` 继续走闸（fail-closed）；root 仍不入闸。
+- **删除 q130 账本**：彻底移除 `exemptWrites` / `exemptMisses` / `exemptDirty`、`exemptLedgerClaimOf` / `promoteExemptLedger` / `activeExemptWalks` / `markExemptMiss` / `markExemptDirty` / `recordExemptWriteIntent` / `findScopeConflict`、exempt ticket/claim 分支与 `soloExemptCalls` 等计数；solo 写入不留任何记录。
+- **2+ worker 恢复旧自动声明**：`autoScopeDeclaration` 与调用照回 1.2.20；`write`/`edit`/`apply_patch` 无票时从路径参数自动声明文件目标 + 加锁 + 冲突检查（冲突仍 `scope-conflict` 带 holder；自动声明失败才 `scope-required`）；`pwsh` 多 worker 仍只读免票、写需显式 scope。
+- **文案**：`SCOPE_TOOL_DESCRIPTION` 与 `SHELL_DESC_PREFIX` / `SHELL_OPENING_HINT` 补「单 worker 全免（含 pwsh）；2+ worker pwsh 需声明、write/edit/apply_patch 自动声明」；锚点/错误码/参数名/`Examples (not the full list)` 不变。
+- **verify**：q130 的「多 worker 无票 scope-required / 单 child pwsh scope-required / 账本 promote」断言改为 q141 新行为（solo 放行、自动声明、账本符号反断言）；字节表同步。未 commit、未发布、未安装、未重启。
+
 ## 2026-12-30（1.2.23 待发：100% 软停计数 / 3·10 复查提醒 / 旧自动 BUDGET CHECK 清理）
 
 - **单 worker 豁免 / 2+ worker 上闸（q130）**：`blackpig-file-guard.mjs` 新增 `runningSiblingWorkers` / `soloWriteVerdict`，仅当同树内除自己与根外无 running worker（且未被标 dirty、无不可枚举豁免写）时，对 `write`/`edit`/`apply_patch`（`autoScopeTargetsFromArgs` 可推导）免声明、不占锁；每次 `tools/pre-execute` 现算不缓存；agents/status 形状读不到 ⇒ fail-closed 加闸。豁免写入经 `fs/*-intent` 记入 `bag.exemptWrites<root,key,{sid,kind,at,label}>`；第 2 个 worker 出现时 `promoteExemptLedger` 转正为 `bag.scope` claim（owner=原 worker，ticket=`exempt:<sid>`），`acquireScopeDirs` 冲突检查同时扫账本（对已写文件报 `scope-conflict` 带 holder），同 owner 转正不判冲突；在飞豁免写在 intent 阶段若已多写者则单目标试占（冲突抛 `scope-conflict`、成功 post-execute 释放）；旧 child idle/dead 账本降历史不阻塞新 child；disposed/teardown 清账本；intent 缺失/键失败标 root dirty 强制加闸。旧自动声明 `autoScopeDeclaration` 移除：多 worker 写工具必须显式 `blackpig_scope` 声明（单 child `pwsh` 仍 `scope-required`）；`blackpig_scope` 工具仍注册可用可 `drop`。文案压缩：`SCOPE_TOOL_DESCRIPTION` 1959→883、参数 schema 6 项 2713→623、`SHELL_DESC_PREFIX` 252→188、`SHELL_OPENING_HINT` 200→148，前缀/提示加 “when 2+ workers are active”；锚点/错误码/参数名/JSON 字段不变。`verify.ps1` 同步字节与 q130 断言。

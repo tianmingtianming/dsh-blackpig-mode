@@ -688,7 +688,8 @@ export function apply(ctx, config) {
             description:
               `Optional ADDITIONAL token limit (\`{ token_limit: 1..${BUDGET_TOKEN_LIMIT_MAX} }\`): ` +
               'adds to the current limit, never resets used tokens; the new balance is appended to the message and receipt. ' +
-              'Soft only: never stops, truncates or interrupts; a grant withdraws old reminders and resets the once-per-cycle over-limit wake. ' +
+              'Soft limit: a 100% stop blocks the next tool call and alerts after 60s; it never interrupts or truncates. ' +
+              'A grant clears the stop and checkpoint state but never resets used tokens or the 3/10 soft-stop review counts. ' +
               'Use only after the worker asked for more budget (NEED +n: reason); amount ≤ its NEED; the message must state the remaining items and what to cut. ' +
               'Invalid values are refused with `budget-invalid` before any side effect.',
             properties: {

@@ -5312,7 +5312,7 @@ export function apply(ctx, config) {
           reason: 'tool-selection-required',
           stop: false,
           message: 'Pass non-empty `tools.indices` from the numbered roster plus a structured `brief`; nothing was dispatched.',
-          nextAction: 'call blackpig_query() for the numbered index, then resend with tools.indices and the brief (or reuse_worker)',
+          nextAction: 'use the numbered index already in context (call blackpig_query() if it is missing), then resend with tools.indices and the brief (or reuse_worker)',
         }
       }
       const need = { tools: toolsSel, ...(skillsSel === undefined ? {} : { skills: skillsSel }), task }

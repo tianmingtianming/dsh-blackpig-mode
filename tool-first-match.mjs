@@ -4,8 +4,8 @@
  *
  * PROPOSED NEW FILE. Not installed, not deployed. No ctx / fs / host services.
  *
- * The brain first asks blackpig_query({match}) for the numbered tools a job
- * needs. This module resolves those against one structured roster snapshot and
+ * The brain reads the numbered tools a job needs from the injected index.
+ * This module resolves those against one structured roster snapshot and
  * returns EVERY minimal fully-covering mode. When NO single selectable mode
  * covers the whole request it falls back to the closest mode: the one covering
  * the most requested tools (ties: fewer total tools, then stable short code),
@@ -159,7 +159,7 @@ export function matchModes(snapshot, need) {
       tools.unknownNames.length === 0 && skills.unknownNames.length === 0) {
     return {
       ok: false, reason: 'no-tool-or-skill-selected', fingerprint: fp,
-      nextAction: 'call blackpig_query() for the current tool/skill index, then resend with the tools/skills you need',
+      nextAction: 'use the numbered tool/skill index in context (call blackpig_query() if it is missing), then resend with the tools/skills you need',
     }
   }
   if (tools.unknown.length > 0 || skills.unknown.length > 0 ||
@@ -168,7 +168,7 @@ export function matchModes(snapshot, need) {
       ok: false, reason: 'unknown-index', fingerprint: fp,
       unknownToolIndices: tools.unknown, unknownSkillIndices: skills.unknown,
       unknownToolNames: tools.unknownNames, unknownSkillNames: skills.unknownNames,
-      nextAction: 'call blackpig_query() for the current numbered index, then resend valid indices or exact names',
+      nextAction: 'use the numbered index in context (call blackpig_query() if it is missing), then resend valid indices or exact names',
     }
   }
 
