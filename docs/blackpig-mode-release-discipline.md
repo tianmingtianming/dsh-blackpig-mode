@@ -1,0 +1,36 @@
+关键词:dsh-blackpig-mode, 默认 patch, 版本不可覆盖, annotated tag, 干净源码 tgz, npm publish, 重装重启, verify.ps1, 常见坑
+
+# 黑猪模式插件发布纪律(dsh-blackpig-mode)
+
+本卡最近全文复核:2026-12-29 〔2026-12-29 改·事实〕
+
+现值按 `package.json`,`verify.ps1`,`tools\build-blackpig-tgz.mjs`,`CHANGELOG.md`,npm/gh 现查.改完按十二步发到 npm+GitHub,重装,重启验证;判据是逐文件 sha256,非 exit 0.
+
+## 铁律
+1. 版本号唯一:先 bump `package.json` version;npm 同版本不可重发/覆盖.默认仅升末位 patch(未说明即默认),用户明确要求才升 minor/major;禁原地覆盖,同 URL 换资产,复用旧 tag;出问题修源码后默认再发 patch,不靠 `npm unpublish`.
+2. 两面分工:GitHub=源码+Release(每版新 annotated tag+自建 tgz+正文);npm=包仓库+索引源.`repository` 回指仓库,缺/错探针不收录;两面齐才算发布.
+3. checklist 每步"已做+证据"或"红线跳过+理由",禁静默跳过.
+
+## 十二步(不可省/调换)
+1. 改源码,同步 README/CHANGELOG,人格/工具面;禁改生产 `node_modules`.
+2. bump version;确认 repository/engines.dsh/files[]/private:false;verify.ps1 字节表同批同步.
+3. `_bp-vhome` 三 HOME(DSH_HOME/USERPROFILE/HOME)跑 `verify.ps1 -Profile livetest -StrictSizes`,FAIL0/WARN0/exit0;按改动跑回归与真宿主 E2E;未过停.
+4. commit+push main:git status 干净,远端 main==本地 HEAD,只含本版.
+5. 新 annotated tag `v<版本>` 推送;`git cat-file -t`=tag,指向发布 commit;每版新 tag,不移/不强推;禁 `gh release create --target`.
+6. 从干净源码(或 `package.json+files[]` staging,无 `.git`)用 `tools\build-blackpig-tgz.mjs` 打包;两打同 sha256;`tar -tzf` 无多文件;解包==源码逐文件 sha256.
+7. `gh release create v<版本> <tgz> --verify-tag --notes-file ...`;回读非 draft/prerelease,digest==本地 sha256;禁网页上传/旧 tag `--clobber`;直连优先,否则 HTTP(S)_PROXY=`http://127.0.0.1:7897`;gh auth 状态只查.
+8. 干净 repo 一次 `npm publish --access public`(npm-cli 现查);token 不打/不落库;凭据/2FA 失败不换旧版重发.
+9. 等传播(首次 `0.0.0-stage`);回读 latest,time[版本],repository.url,engines.dsh;实下 tarball:sha512 SRI==integrity,sha1==shasum,解包==repo `package.json+files[]`.
+10. 重装:`dsh.cmd plugin --profile desktop add dsh-blackpig-mode@<版本>`(npm 主源;GitHub 仅新 tag 新 URL;禁 `file:`);24h 内显式 `@版本`(CLI 自动加 minimumReleaseAgeExclude);装前 dsh-verify;核落盘 version,sha 对源 tgz,deps/bundles/spec/lock 对齐.
+11. 重启 `dsh-restart.ps1 -Force`(不 Stop-Process;按授权);验证运行版本,`verify.ps1 -Profile desktop -StrictSizes`,`dsh-verify` 现行基线 PASS,功能实测;未重启只能说已装入.
+12. 同轮更新本卡,补丁索引,更新日志,AGENTS.md,新坑.
+
+## 全部更新不留尾巴
+A 仓库源码+README+CHANGELOG+verify.ps1 字节表+cordis.patch.yml;已 push,新 annotated tag.B docs\:本卡,补丁索引,更新日志,AGENTS.md,新坑.C 包内 README/CHANGELOG(字节变了同批同步表).D 逐文件 sha256:D1 仓库发布 commit==生产包;D2 生产包==所装源 tgz;D3 Release asset==本地自建 tgz;D4 npm integrity==实下 tarball sha512,解包==干净 repo.GitHub/npm tgz 字节可不同;文件数按 files[] 现算.三层(发布/装入/运行)不可互代.
+
+## 常见坑
+- tag 形态:重建/`--target` 丢 annotated;`gh api .../git/ref/tags/<tag> --jq .object.sha` 再查 git/tags/<sha>:200=annotated,404=lightweight;digest 对不证明形态.恢复 `git tag -a`+push --force+`gh release create --verify-tag`.
+- 打包:摊平指纹按 files[] 过滤(根层 client.js 曾误报);带 `.git` 多打;离线副本 CRLF 顶出仓库口径(eol=lf),发版前归一.
+- verify.ps1:`edit` 剥 BOM,改后查 `EF BB BF` 且 Parser 0 errors;node 写 BOM 防双 BOM;否定断言先剥注释,按锚点/花括号配平,反例须 FAIL,注释不误报;字节表漏同步静默漏检(非包损坏),模块增删与表同批;package.json 在表内,部分文件 $skipSizeCheck(现查 verify.ps1).
+- 安装:卡片只认 dependencies(optionalDependencies 无卡片);禁 file:(tgz 被挪使整个 pnpm install ENOENT);minimumReleaseAge 拦时把报错点名版本加入 pnpm-workspace.yaml 的 minimumReleaseAgeExclude,别关政策,别 `pnpm clean --lockfile`;装后 exit1 若 ERR_PNPM_IGNORED_BUILDS 看落盘字节;exit0/downloaded1 也不算;版本看包内 version+payload sha,不看目录名/semver/README 顺序.
+- gh/其他:`gh auth status` 绿≠push 可用,需 `gh auth setup-git`;LICENSE 行尾差异比内容不比字节.历史:同 URL 换资产 exit0 仍旧字节(旧 lockfile integrity 未变,pnpm 复用 store),现已禁覆盖,只认落盘 sha;回收站对硬链接不可靠,删包前备份须 Copy-Item 真目录.生产 client.js 端点可能 401/404,以逐文件 sha+`node --check` 为准;useSession 须传 selector,否则 UI 被 SlotErrorBoundary 吞;UI 只认真实浏览器 e2e;只读 shell 分类器原因码顺序被回归钉死,改优先级跑 regression.
