@@ -2,15 +2,12 @@
  * Shared backend policy for durable task identity and context occupancy.
  *
  * Policy (2026-12-19): a worker at or above 65% context is not proposed for new
- * work and cannot be bound to a new task by reuseId or direct send. Work already
+ * work and cannot be bound to a new task by reuse_worker or direct send. Work already
  * bound to a task may finish, including supplements/corrections/close on that
  * same task. Occupancy is advisory when unreadable, never treated as 0.
  *
- * CLOSE is structured only (2026-12-20): the sole trigger is the boolean tool
- * argument `close: true` (see `parseCloseDirective(args)` in
- * blackpig-missions.mjs). Nothing in this module reads prose to decide that a
- * call is a close: a `task: <slug> CLOSE` line inside a brief or message is
- * prose like any other, and no longer parses as a durable task id either.
+ * Task identity is the single system-assigned `q<n>` id (2026-12-30 redesign).
+ * A brief's `TASK:` line is free prose only; it never defines or matches a task id.
  */
 import { readMissions } from './blackpig-missions.mjs'
 import { questionItemOf } from './blackpig-task-list.mjs'
@@ -28,40 +25,13 @@ export function normalizeTaskSlug(raw) {
     .slice(0, 64)
 }
 
-export function taskSlugFromText(text) {
-  if (typeof text !== 'string' || text.trim() === '') return ''
-  // No `<slug> CLOSE` alternative here: CLOSE is never read out of prose, and a
-  // line that carries it is not a durable task id either.
-  const direct = text.match(/(?:^|\n)[ \t]*task[ \t]*:[ \t]*([a-z][a-z0-9._-]{0,63})[ \t]*(?:\r?\n|$)/)
-  if (direct) return normalizeTaskSlug(direct[1])
-  const taskLine = text.match(/(?:^|\n)[ \t]*TASK[ \t]*:[ \t]*([^\n]+)/)
-  if (!taskLine) return ''
-  return normalizeTaskSlug(taskLine[1])
-}
-
-/** Stable explicit task is the `task` argument / lowercase `task:` line, not a natural-language TASK brief. */
-export function explicitTaskSlug(rawTask, message) {
-  if (typeof rawTask === 'string' && rawTask.trim() !== '') return normalizeTaskSlug(rawTask)
-  if (typeof message === 'string') {
-    const direct = message.match(/(?:^|\n)[ \t]*task[ \t]*:[ \t]*([a-z0-9._-]{1,64})[ \t]*(?:\r?\n|$)/)
-    if (direct) return normalizeTaskSlug(direct[1])
-  }
-  return ''
-}
-
-/** Natural-language TASK: brief identity. Used only for same-task followups; never to create a new binding. */
-export function briefTaskSlug(message) {
-  if (typeof message !== 'string') return ''
-  const line = message.match(/(?:^|\n)[ \t]*TASK[ \t]*:[ \t]*([a-z0-9._-]{1,64})/)
-  return line ? normalizeTaskSlug(line[1]) : ''
-}
-
-/** A question can be explicitly bound to a task only by its registered `task` field. */
+/** A task can be bound to a question only by the single `q<n>` id they share. */
 export function questionTaskMatches(sessionId, questionId, task) {
-  const slug = normalizeTaskSlug(task)
-  if (!sessionId || !questionId || !slug) return false
-  const item = questionItemOf(sessionId, questionId)
-  return String(item?.task ?? '') === slug
+  if (!sessionId || !questionId || !task) return false
+  const q = String(questionId).trim().toLowerCase()
+  const t = String(task).trim().toLowerCase()
+  if (q === '' || q !== t) return false
+  return questionItemOf(sessionId, q) !== undefined
 }
 
 export function occupancyDecision(occupancy) {
@@ -79,20 +49,20 @@ export function occupancyDecision(occupancy) {
 }
 
 export function isTaskBoundToChild(callerSessionId, task, childId) {
-  const slug = normalizeTaskSlug(task)
-  if (callerSessionId === '' || slug === '' || childId === '') return false
+  const q = String(task ?? '').trim().toLowerCase()
+  if (callerSessionId === '' || q === '' || childId === '') return false
   const ledger = readMissions(callerSessionId)
   if (ledger.readable !== true) return false
-  return ledger.items.some((item) => item.task === slug && item.childId === childId)
+  return ledger.items.some((item) => String(item.task ?? '').toLowerCase() === q && item.childId === childId)
 }
 
 /** True when a durable missions row exists but belongs to a different task. */
 export function childHasDifferentTask(callerSessionId, task, childId) {
-  const slug = normalizeTaskSlug(task)
-  if (callerSessionId === '' || slug === '' || childId === '') return false
+  const q = String(task ?? '').trim().toLowerCase()
+  if (callerSessionId === '' || q === '' || childId === '') return false
   const ledger = readMissions(callerSessionId)
   if (ledger.readable !== true) return false
-  return ledger.items.some((item) => item.childId === childId && item.task !== slug)
+  return ledger.items.some((item) => item.childId === childId && String(item.task ?? '').toLowerCase() !== q)
 }
 
 export function rejectionMessage({ code, action, worker, pct }) {

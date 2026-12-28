@@ -29,7 +29,14 @@ import { MISSIONS_ITEMS_MAX, REQUIREMENT_STATUSES, REQUIREMENT_TEXT_MAX, closeMi
 import { clearIdleCheckReminder, setIdleCheckReminder, setPendingReminder } from './blackpig-ctx-reminder.mjs'
 import { BUDGET_TOKEN_LIMIT_MAX, budgetDisplayLineFor, budgetSummaryOf } from './blackpig-budget.mjs'
 // 首次派活的安全 helper（内部按 tools.indices 选最小模式 / delegate）；模型不可见。
-import { startTaskThroughRoster } from './blackpig-roster.mjs'
+// 另复用 roster 的 brief 三段 / INPUT 路径判据（两处工具共用同一份判据）。
+import {
+  briefGaps,
+  briefRefusal,
+  hasInputSectionWithContent,
+  inputPathsOf,
+  startTaskThroughRoster,
+} from './blackpig-roster.mjs'
 
 /**
  * 事后报告格式标注（2026-12-25）：captureLastReport 结算时算一次，静态展示，不拦截、不改写报告。
@@ -501,12 +508,12 @@ const OUTPUT_SCHEMA = {
         properties: {
           id: { type: 'string' },
           text: { type: 'string' },
-          task: { type: 'string', description: 'Optional durable task slug bound to this question; used to validate reuse/direct-send associations.' },
+          task: { type: 'string', description: 'System-assigned task id q<n>; the single task identity shared by the ledger, reuse and follow-up checks.' },
           status: { type: 'string' },
           note: { type: 'string' },
           workers: {
             type: 'array',
-            description: 'Every worker dispatched for this question, in dispatch order (one childSessionId per entry).',
+            description: 'Every worker dispatched for this task, in dispatch order (one childSessionId per entry).',
             items: {
               type: 'object',
               additionalProperties: false,
@@ -580,6 +587,7 @@ const OUTPUT_SCHEMA = {
       },
     },
     childSessionId: { type: 'string', description: 'Durable child session id, present only on a successful dispatch.' },
+    template: { type: 'string', description: 'Present on blackpig_start_task validation failures: a minimal call JSON to copy and fill in.' },
     stop: { type: 'boolean', description: 'True when the caller must not retry this call.' },
     nextAction: { type: 'string', description: 'What to do instead, when a refusal is recoverable.' },
     degraded: {
@@ -1124,7 +1132,7 @@ export function isQuestionWorkerTimeoutDisabled(worker) {
  */
 export function registerQuestionWorker(sessionId, questionId, childSessionId, options = {}) {
   if (typeof sessionId !== 'string' || sessionId === '') {
-    return { ok: false, reason: 'no-session', message: 'the calling session id is unknown, so the worker cannot be registered against a question.' }
+    return { ok: false, reason: 'no-session', message: 'the calling session id is unknown, so the worker cannot be registered against a task.' }
   }
   const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
   if (childId === '') {
@@ -1135,7 +1143,7 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
     return {
       ok: false,
       reason: 'question-unknown',
-      message: `Unknown question id ${JSON.stringify(questionId)}: it is not in this session's task list.`,
+      message: `Unknown task id ${JSON.stringify(questionId)}: it is not in this session's task list.`,
     }
   }
   const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
@@ -1204,12 +1212,13 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
 
 /**
  * 一次真正 accepted 的 `blackpig_send_to_subagent` 投递会把同一个 child 续跑：
- * 把它在所有**未丢弃**问题下挂着的 worker 重新登记为 `running`。
+ * 把它在**未结（`open` / `checking`）任务**下挂着的 worker 重新登记为 `running`。
  *
- * 这是**新一轮开工**，不是用迟到片段改写上一轮结算：同一 childSessionId 可以
- * 同时挂在多个问题下，所以必须遍历全部问题。`dropped` 的问题永不重开；
- * `answered` 的条目**回退成 `checking`**（续派 = 这件事又有活人在做了，面板不能
- * 继续显示「已完成」）。
+ * 这是**新一轮开工**，不是用迟到片段改写上一轮结算。`answered` / `dropped` 是终态，
+ * 绝不因一次 send 被复活（send 只跟进 `openTasksOfWorker` 解析出的那一条未结任务；
+ * 没有未结任务时发送在进入这里之前就被拒 `task-not-active`）。`options.taskId`
+ * 给出时只重开这一条（调用方传自己解析出的唯一未结任务），未给出时遍历全部
+ * `open` / `checking` 条目。
  * 与 `registerQuestionWorker` 同口径，刷新 `startedAt`、清 settledAt / settledReason；
  * running 的 worker 也重新计时（新的 accepted 消息是新的工作）。`deadlineMs` 只有显式
  * 传入时才刷新 `deadlineAt = now + deadlineMs`；未传时保留已存 `deadlineAt`（不补默认），
@@ -1218,7 +1227,7 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
  *
  * @param sessionId - 协调者会话 id（清单所有者）。
  * @param childSessionId - 刚被 accepted 投递给的 child 会话 id。
- * @param options - `{ now?, deadlineMs? }`。
+ * @param options - `{ now?, deadlineMs?, taskId? }`。
  * @returns `{ ok, matched, questionIds, text, reason? }`；找不到清单 / 未挂任何问题不算错。
  */
 export function reactivateQuestionWorkersForChild(sessionId, childSessionId, options = {}) {
@@ -1231,6 +1240,7 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
   if (bucket === undefined) return { ok: true, matched: 0, questionIds: [], text: '' }
   const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
   const deadlineMs = resolveQuestionDeadlineMs(options.deadlineMs)
+  const taskId = typeof options.taskId === 'string' ? options.taskId.trim() : ''
   const roundId = typeof options.roundId === 'string' && options.roundId !== ''
     ? options.roundId
     : (roundIdOfChild(childId) ?? '')
@@ -1238,8 +1248,9 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
   const questionIds = []
   for (const item of bucket.items) {
     if (item === null || typeof item !== 'object') continue
-    // 只有 `dropped` 永不重开；`answered` 的条目在下面真挂到这个 child 时回退成 `checking`。
-    if (item.status === 'dropped') continue
+    // 只有未结条目可以续派；answered/dropped 是终态，send 绝不复活它们。
+    if (item.status !== 'open' && item.status !== 'checking') continue
+    if (taskId !== '' && String(item.id) !== taskId) continue
     const workers = ensureWorkersOf(item, now)
     let touched = false
     for (const worker of workers) {
@@ -1259,9 +1270,6 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
       delete worker.settledReason
     }
     if (touched) {
-      if (item.status === 'answered') {
-        item.status = 'checking'
-      }
       item.updatedAt = now
       const id = String(item.id)
       if (!questionIds.includes(id)) questionIds.push(id)
@@ -1748,6 +1756,29 @@ export function sweepQuestionTimeouts(now) {
   return hits
 }
 
+/** 超时通知正文（一行；`[TIMEOUT]` 开头，含 q 号、worker id8、未停止提示）。 */
+export function timeoutNoticeText(hit) {
+  const q = String(hit?.questionId ?? '').trim()
+  const child = String(hit?.childSessionId ?? '')
+  const id8 = child.slice(0, 8)
+  return `[TIMEOUT] ${q} worker ${id8} deadline passed; worker NOT stopped — its status is timeout. Check its work with blackpig_query({near:"*"}) and follow up or mark progress with blackpig_progress_update.`
+}
+
+/** 超时通知已送达去重表（key = session + q + child，同一 q/worker 只通知一次）。 */
+function timeoutNotifiedState() {
+  const key = 'dsh-blackpig-mode:timeout-notified:v1'
+  const bag = globalThis
+  let set = bag[key]
+  if (!(set instanceof Set)) { set = new Set(); bag[key] = set }
+  return set
+}
+
+/** 安装超时通知发送器（apply 里注入；发送器成功送达返回 true）。 */
+export function setTimeoutNotifier(fn) {
+  const slot = questionSweepState()
+  slot.followupOf = typeof fn === 'function' ? fn : undefined
+}
+
 // ── 问题 worker 超时扫描的定时器：**唯一所有者是 task-list** ─────────────────
 //
 // 以前这个 timer 只建在 `blackpig-watchdog.mjs` 的 `apply()` 里，三条失效路径都会让
@@ -1842,7 +1873,7 @@ export function refreshPendingReminder(sessionId, at, warn = defaultQuestionSwee
  * 文案刻意写明「worker 没有被停」：`timeout` 只是清单侧的降级标记，宿主上的 worker
  * 可能还在跑；把它说成「已停下 / 已结束」会让协调者拿超时当「确认失败」去作答。
  */
-function runQuestionTimeoutSweep() {
+export function runQuestionTimeoutSweep() {
   const slot = questionSweepState()
   const warn = typeof slot.warn === 'function' ? slot.warn : defaultQuestionSweepWarn
   try {
@@ -1851,6 +1882,22 @@ function runQuestionTimeoutSweep() {
     if (hits.length === 0) return hits
     const sessions = new Set(hits.map((hit) => hit.sessionId))
     for (const sessionId of sessions) refreshPendingReminder(sessionId, at, warn)
+    const notified = timeoutNotifiedState()
+    for (const hit of hits) {
+      // 同一 q / worker 只通知协调者一次；失败不记账，下一轮扫描再试。
+      const key = `${hit.sessionId}\n${hit.questionId}\n${hit.childSessionId}`
+      if (notified.has(key)) continue
+      let sent = false
+      try {
+        if (typeof slot.followupOf === 'function') sent = slot.followupOf(hit.sessionId, timeoutNoticeText(hit)) === true
+      } catch {
+        sent = false
+      }
+      if (sent) {
+        notified.add(key)
+        warn(`question worker timeout notice delivered: ${hit.questionId} worker ${String(hit.childSessionId).slice(0, 8)}`)
+      }
+    }
     for (const hit of hits) {
       warn(
         `question worker timeout: ${hit.questionId} child=${String(hit.childSessionId).slice(0, 8)} `
@@ -2416,49 +2463,46 @@ export function openTasksOfWorker(sessionId, childSessionId) {
 }
 
 /**
- * 形状校验：`items` 必须是 1..N 项 `{ id, text }` 字符串对象，id 在这一批里不重复。
+ * 形状校验：`items` 必须恰好 1 项 `{ text }`；`id`/`task` 由系统分配为 `q<n>`，不接受手填。
  *
  * @param raw - 模型给的 `items`。
  * @returns `{ ok: true, items }` 或 `{ ok: false, reason, message }`。
  */
 export function validateNewItems(raw) {
   if (!Array.isArray(raw)) {
-    return { ok: false, reason: 'items-required', message: `items must be a non-empty array of { id, text }: got ${typeof raw}.` }
+    return { ok: false, reason: 'items-required', message: '`items` is required: exactly one entry `{ "text": "<one-line task>" }`. The system assigns its id `q<n>`. Nothing was created or dispatched.' }
   }
   if (raw.length === 0) {
-    return { ok: false, reason: 'items-required', message: 'items must hold at least one { id, text } entry.' }
+    return { ok: false, reason: 'items-required', message: '`items` must hold exactly one `{ "text": "<one-line task>" }` entry. The system assigns its id `q<n>`. Nothing was created or dispatched.' }
   }
-  if (raw.length > TASK_LIST_MAX_ITEMS) {
+  if (raw.length !== 1) {
     return {
-      ok: false, reason: 'items-too-many',
-      message: `items holds ${raw.length} entries; the cap is ${TASK_LIST_MAX_ITEMS}. Merge the rest into one entry per open question.`,
+      ok: false, reason: 'items-invalid',
+      message: `items must hold exactly one { text } entry (got ${raw.length}); one start_task call dispatches one task. Use one call per task. Nothing was created or dispatched.`,
     }
   }
-  const seen = new Set()
-  const items = []
-  for (let i = 0; i < raw.length; i += 1) {
-    const entry = raw[i]
-    if (entry === null || typeof entry !== 'object') {
-      return { ok: false, reason: 'items-invalid', message: `items[${i}] is ${typeof entry}; every entry must be { id, text }.` }
-    }
-    const id = typeof entry.id === 'string' ? entry.id.trim() : ''
-    const text = typeof entry.text === 'string' ? entry.text.trim() : ''
-    if (id === '') return { ok: false, reason: 'items-invalid', message: `items[${i}].id must be a non-empty string.` }
-    if (text === '') return { ok: false, reason: 'items-invalid', message: `items[${i}].text must be a non-empty string.` }
-    if (id.length > 64) return { ok: false, reason: 'items-invalid', message: `items[${i}].id is ${id.length} chars; the cap is 64.` }
-    if (text.length > TASK_TEXT_MAX) {
-      return { ok: false, reason: 'items-invalid', message: `items[${i}].text is ${text.length} chars; the cap is ${TASK_TEXT_MAX}. Shorten it to the question itself.` }
-    }
-    if (seen.has(id)) return { ok: false, reason: 'items-invalid', message: `items[${i}].id repeats "${id}" inside this call.` }
-    seen.add(id)
-    const task = typeof entry.task === 'string' ? entry.task.trim() : ''
-    if (task !== '' && !/^[a-z0-9._-]{1,64}$/i.test(task)) {
-      return { ok: false, reason: 'items-invalid', message: `items[${i}].task must be a stable slug [a-z0-9._-] <=64, or be omitted.` }
-    }
-    // 2026-12-27 1.2.16：任务 id 就是条目 id —— task 省略时自动取 id，保证同一条目同值。
-    items.push({ task: task === '' ? id : task.toLowerCase(), id, text })
+  const entry = raw[0]
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+    return { ok: false, reason: 'items-invalid', message: `items[0] is ${typeof entry}; every entry must be { text } and nothing else. Nothing was created or dispatched.` }
   }
-  return { ok: true, items }
+  const extra = Object.keys(entry).filter((key) => key !== 'text')
+  if (extra.length > 0) {
+    return {
+      ok: false, reason: 'items-invalid',
+      message: `items[0] carries unsupported field(s) ${extra.join(', ')}: pass only { text }; the id q<n> is assigned by the system. Nothing was created or dispatched.`,
+    }
+  }
+  const text = typeof entry.text === 'string' ? entry.text.trim() : ''
+  if (text === '') {
+    return { ok: false, reason: 'items-invalid', message: 'items[0].text must be a non-empty one-line task. Nothing was created or dispatched.' }
+  }
+  if (text.length > TASK_TEXT_MAX) {
+    return {
+      ok: false, reason: 'items-invalid',
+      message: `items[0].text is ${text.length} chars; the cap is ${TASK_TEXT_MAX}. Shorten it to the task itself. Nothing was created or dispatched.`,
+    }
+  }
+  return { ok: true, items: [{ text }] }
 }
 
 /**
@@ -2683,22 +2727,134 @@ function listWarn(ctx) {
 }
 
 const UPDATE_TOOL_DESCRIPTION =
-  'Move task-list entries to a new status: `answered` (answer ready), `checking` (worker verifying), ' +
+  'Move a task-list entry to a new status with `updates: [{ id: "q<n>", status, note? }]`. ' +
+  'Statuses: `answered` (answer ready), `checking` (worker verifying; set automatically on dispatch — do not set by hand), ' +
   '`needs_user` (blocked on user), `deferred` (paused on a named external dependency; `note` required), ' +
-  '`open` (release a deferred/needs_user item back to pending), `dropped` (no longer asked). ' +
-  'Call before answering when this turn CONTINUES listed work. `id` is the task id `q<n>`; ' +
-  'unknown ids are refused. `note` is required for `deferred`, optional for other statuses. ' +
-  '`checking` is automatic on dispatch. `answered` is refused (`question-workers-pending`) while a registered worker is running; ' +
+  '`open` (reset a deferred/needs_user/answered entry to pending), `dropped` (no longer asked). ' +
+  'Call before answering when this turn CONTINUES listed work. `id` is the system-assigned task id `q<n>`; ' +
+  'unknown ids are refused. `note` is optional except for `deferred`. ' +
+  '`answered` is refused (`question-workers-pending`) while a registered worker is running on that task; ' +
   'settled failed/empty-report/timeout workers do not block. A never-dispatched `open` entry cannot become `answered` ' +
   '(`answered-without-dispatch`): dispatch a worker or drop it.'
 
 /** 首次任务派活工具（`blackpig_start_task`）的模型可见说明。 */
 const START_TOOL_DESCRIPTION =
-  'Start ONE new worker (one per call); optionally create/update the task list via `items` first. ' +
-  'Pass `tools.indices` (numbered tools from the roster; the plugin picks the minimal mode automatically — never a preset or mode code). With `reuse_worker`, omit `tools`/`skills`: the reused worker keeps its frozen mode. ' +
-  'Dispatch requires explicit `budget.token_limit`, `deadlineMs`, `model_index`, and `reasoning_effort` when exposed (see schema); ' +
-  '`reasoning_effort` must stay within the user\'s per-model ceiling (`ceiling=`). ' +
-  'A receipt without `childSessionId` means nothing was dispatched; follow up with `blackpig_send_to_subagent`.'
+  'Start ONE new worker for ONE new task (one call per task); for follow-ups on an existing open task use `blackpig_send_to_subagent`. ' +
+  'Required every call: `items` (exactly one `{ text }`; the system assigns and returns `q<n>`), `brief` (three sections: `TASK:` what to do, `INPUT:` absolute path(s) one per line or `none`, `OUT:` deliverable + evidence), `requirement` (open/working `r<n>`), `report_limit`, `budget.token_limit`, `deadlineMs`, `model_index`. ' +
+  'Plus exactly one of: `tools` (non-empty indices/names; new worker — the plugin picks the minimal mode; never pass a preset/mode code) or `reuse_worker` (existing idle/finished childSessionId or unique id8; omit `tools`/`skills` — the worker keeps its frozen mode). ' +
+  '`skills` is optional for a new worker. `reasoning_effort` is required when the chosen model exposes several efforts and must stay within its `ceiling=`; there are no defaults for model, budget, deadline, report_limit, or effort. ' +
+  'Validation collects every missing/invalid field at once, returns a copyable `template`, and creates nothing. ' +
+  'A receipt without `childSessionId` means nothing was dispatched.'
+
+/** 最小可复制的 start_task 调用（按当前调用情况选新派 / 复用形态）。 */
+export const START_TASK_TEMPLATE_NEW =
+  '{"items":[{"text":"<one-line task>"}],"brief":"TASK: <what to do>\\nINPUT: <absolute path per line, or none>\\nOUT: <deliverable + evidence>","requirement":"r1","tools":{"indices":[1]},"report_limit":{"max_lines":20,"max_chars":2000},"budget":{"token_limit":50000},"deadlineMs":600000,"model_index":1,"reasoning_effort":"<effort id>"}'
+export const START_TASK_TEMPLATE_REUSE =
+  '{"items":[{"text":"<one-line task>"}],"brief":"TASK: <what to do>\\nINPUT: <absolute path per line, or none>\\nOUT: <deliverable + evidence>","requirement":"r1","reuse_worker":"<childSessionId>","report_limit":{"max_lines":20,"max_chars":2000},"budget":{"token_limit":50000},"deadlineMs":600000,"model_index":1}'
+
+/** 一个 tools/skills 选择对象是否有非空条目。 */
+function hasSelection(part) {
+  if (!part || typeof part !== 'object') return false
+  return ['indices', 'names'].some((key) => Array.isArray(part[key]) && part[key].some((raw) => (
+    typeof raw === 'string' ? raw.trim() !== '' : raw !== undefined && raw !== null
+  )))
+}
+
+/**
+ * 一次收集 `blackpig_start_task` 的全部缺失 / 非法项（纯校验，零副作用）。
+ *
+ * @param args - 工具入参。
+ * @param sessionId - 调用方会话 id。
+ * @param [warn] - 需求台账读取日志器。
+ * @returns `{ ok, issues: [{ code, message }], template, values? }`。
+ */
+export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
+  const issues = []
+  const add = (code, message) => issues.push({ code, message })
+  const reuse = typeof args?.reuse_worker === 'string' ? args.reuse_worker.trim() : ''
+  const template = reuse !== '' ? START_TASK_TEMPLATE_REUSE : START_TASK_TEMPLATE_NEW
+  if (typeof sessionId !== 'string' || sessionId === '') {
+    add('no-session', 'This tool needs a calling Agent (exec.agent was undefined), so nothing can be stored or dispatched.')
+  }
+  const itemsCheck = validateNewItems(args?.items)
+  if (itemsCheck.ok !== true) add(itemsCheck.reason, itemsCheck.message)
+  const brief = typeof args?.brief === 'string' ? args.brief : ''
+  if (brief.trim() === '') {
+    add('brief-not-structured',
+      '`brief` is required: three sections — `TASK:` what to do; `INPUT:` one absolute path per line, or `none`; `OUT:` deliverable + verifiable evidence. Nothing was created or dispatched.')
+  } else {
+    const missing = briefGaps(brief)
+    if (missing.length > 0) {
+      const refusal = briefRefusal(missing)
+      add(refusal.code, '' + refusal.message + ' Nothing was created or dispatched.')
+    } else if (hasInputSectionWithContent(brief) && inputPathsOf(brief).length === 0) {
+      add('input-paths-unparseable',
+        'INPUT has no parsable absolute path: put one absolute path per line (Windows `C:\\dir\\file.md`; POSIX `/dir/file.md`), or write `none`. The worker cannot see this conversation. Nothing was created or dispatched.')
+    }
+  }
+  const requirementArg = typeof args?.requirement === 'string' ? args.requirement.trim() : ''
+  const requirementRows = (typeof sessionId === 'string' && sessionId !== '') ? requirementsOf(sessionId, warn) : []
+  let requirementRow
+  if (requirementArg === '') {
+    const openIds = requirementRows.filter((row) => row.status === 'open' || row.status === 'working').map((row) => row.id)
+    add('requirement-required',
+      `\`requirement\` (r<n>) is required: pass the open requirement this task belongs to${openIds.length > 0 ? ` (open: ${openIds.join(', ')})` : ' — none is open yet, create one with blackpig_requirement({ text }) first'}. Nothing was created or dispatched.`)
+  } else {
+    requirementRow = requirementRows.find((row) => String(row?.id ?? '').toLowerCase() === requirementArg.toLowerCase())
+    if (requirementRow === undefined) {
+      const known = requirementRows.map((row) => row.id).join(', ')
+      add('requirement-unknown',
+        `Unknown requirement ${JSON.stringify(requirementArg)}. Existing: ${known === '' ? 'none' : known}. Create one with blackpig_requirement({ text }) first. Nothing was created or dispatched.`)
+    } else if (requirementRow.status === 'done' || requirementRow.status === 'blocked') {
+      add('requirement-closed',
+        `Requirement ${requirementRow.id} is ${requirementRow.status}: pass an open/working r<n>, or create a new one with blackpig_requirement({ text }). Nothing was created or dispatched.`)
+    }
+  }
+  const reportLimitCheck = parseReportLimit(args?.report_limit)
+  if (reportLimitCheck.ok !== true) add('report-limit-invalid', reportLimitCheck.message)
+  const budget = args?.budget
+  const tokenLimit = budget !== null && typeof budget === 'object' ? budget.token_limit : undefined
+  if (budget === undefined || budget === null || typeof budget !== 'object' ||
+      !Number.isInteger(tokenLimit) || tokenLimit < 1 || tokenLimit > BUDGET_TOKEN_LIMIT_MAX) {
+    add('budget-invalid',
+      `\`budget\` is required: { token_limit } positive integer 1..${BUDGET_TOKEN_LIMIT_MAX} (no default). Nothing was created or dispatched.`)
+  }
+  const deadlineMs = args?.deadlineMs
+  if (typeof deadlineMs !== 'number' || !Number.isFinite(deadlineMs) || deadlineMs < 1) {
+    add('deadline-required', '`deadlineMs` is required: a positive number of milliseconds (no default; below 60000 becomes 60000). Nothing was created or dispatched.')
+  }
+  const modelIndex = args?.model_index
+  if (!Number.isInteger(modelIndex) || modelIndex < 1) {
+    add('model-index-required', '`model_index` is required: a 1-based integer from the Model pool in the roster (no default). Nothing was created or dispatched.')
+  }
+  if (args?.reasoning_effort !== undefined && (typeof args.reasoning_effort !== 'string' || args.reasoning_effort.trim() === '')) {
+    add('reasoning-effort-invalid', '`reasoning_effort` must be a non-empty effort id from the model\'s `efforts=` list, or omitted for a single/no-effort model. Nothing was created or dispatched.')
+  }
+  const hasToolsSel = hasSelection(args?.tools)
+  const hasSkillsSel = hasSelection(args?.skills)
+  if (reuse !== '') {
+    if (hasToolsSel || hasSkillsSel) {
+      add('dispatch-choice-conflict',
+        'Pass either `reuse_worker` or `tools`/`skills`, not both: with `reuse_worker` omit `tools`/`skills` (the reused worker keeps its frozen mode). Nothing was created or dispatched.')
+    }
+  } else if (!hasToolsSel) {
+    add('tool-selection-required',
+      '`tools` is required for a new worker: pass non-empty `tools.indices` from the numbered roster (or pass `reuse_worker` to reuse an idle/finished worker). `skills` is optional. Nothing was created or dispatched.')
+  }
+  if (issues.length > 0) return { ok: false, issues, template }
+  return {
+    ok: true,
+    issues: [],
+    template,
+    values: {
+      item: itemsCheck.items[0],
+      brief,
+      requirementRow,
+      reportLimit: reportLimitCheck.value,
+      reuse,
+    },
+  }
+}
 
 /**
  * 注册两个清单工具。
@@ -2718,27 +2874,21 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           items: {
             type: 'array',
             minItems: 1,
-            maxItems: TASK_LIST_MAX_ITEMS,
-            description: 'Optional: omit on a dispatch to auto-create one item `{ id: "q<n>", text: brief first line }` (id = task id). Pass `{ id, text }` entries to state them yourself; each item id (e.g. `q30`) is its task id.',
+            maxItems: 1,
+            description: 'REQUIRED: exactly one `{ text }` entry (one-line task). The system assigns its id `q<n>` and shows it on the panel; the receipt returns that id. Do not pass id/task.',
             items: {
               type: 'object',
               additionalProperties: false,
               properties: {
-                id: { type: 'string', description: 'Stable short id, e.g. `q30`; reuse it as the task id and reuse the same id for follow-ups on that task; reusing it overwrites.' },
-                text: { type: 'string', description: 'The question in one line.' },
-                task: { type: 'string', description: 'Optional durable slug `[a-z0-9._-]` <=64; pass the item id (e.g. `q30`) as the task id, bound at creation for reuse/direct-send validation.' },
+                text: { type: 'string', description: 'The task in one line.' },
               },
-              required: ['id', 'text'],
+              required: ['text'],
             },
-          },
-          detail: {
-            type: 'boolean',
-            description: 'true: full list (all items plus kept ids); default: changes, unfinished items, anomalies.',
           },
           tools: {
             type: 'object',
             additionalProperties: false,
-            description: 'Numbered tools needed for this job (indices from the roster); required to dispatch a new worker. With `reuse_worker`: omit `tools`/`skills` — the reused worker keeps its frozen mode.',
+            description: 'For a new worker: non-empty numbered tools needed (indices from the roster). Required unless `reuse_worker` is passed. With `reuse_worker`: omit `tools`/`skills`.',
             properties: {
               indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } },
               names: { type: 'array', items: { type: 'string' } },
@@ -2747,7 +2897,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           skills: {
             type: 'object',
             additionalProperties: false,
-            description: 'Optional numbered skills needed for a new worker; empty indices/names do not count as a selection. With `reuse_worker`: omit — the reused worker keeps its frozen mode (any value is ignored).',
+            description: 'Optional numbered skills for a new worker; empty indices/names do not count. With `reuse_worker`: omit.',
             properties: {
               indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } },
               names: { type: 'array', items: { type: 'string' } },
@@ -2755,46 +2905,35 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           brief: {
             type: 'string',
-            description: 'Self-contained brief (`TASK:`/`INPUT:`/`OUT:`); the worker cannot see this conversation.',
+            description: 'REQUIRED self-contained brief with three sections: `TASK:` what to do; `INPUT:` one absolute path per line, or the word `none`; `OUT:` deliverable + verifiable evidence (path:line, byte counts, exact counts). The worker cannot see this conversation. Missing sections → `brief-not-structured`; unparsable INPUT → `input-paths-unparseable`; both errors include a copyable template.',
           },
           report_limit: {
             type: 'object',
             additionalProperties: false,
             required: ['max_lines', 'max_chars'],
-            description: 'REQUIRED: `{ max_lines, max_chars }` positive integers; the worker gets a REPORT LIMIT line in its task text.',
+            description: 'REQUIRED: `{ max_lines, max_chars }` positive integers (no default); the worker gets a REPORT LIMIT line in its task text.',
             properties: {
               max_lines: { type: 'integer', minimum: 1 },
               max_chars: { type: 'integer', minimum: 1 },
             },
           },
-          task: {
-            type: 'string',
-            description: 'Optional: the task id is the task-list item id (auto-generated `q<n>` when omitted). If you pass it, it must equal the item id, otherwise the call is refused with `task-id-mismatch`; reuse the same id for follow-ups on that task.',
-          },
-          question: {
-            type: 'string',
-            description: 'REQUIRED for the root coordinator: task-list entry id this worker answers (`q<n>`); missing → `question-required`, unknown → `question-unknown`. Non-root workers may omit it: the dispatch inherits the parent question when one exists.',
-          },
-          description: {
-            type: 'string',
-            description: 'Short (3-5 word) display label.',
-          },
           budget: {
             type: 'object',
             additionalProperties: false,
             required: ['token_limit'],
-            description: 'REQUIRED to dispatch: `{ token_limit }` positive integer, no default; soft limit, never auto-stops.',
+            description: 'REQUIRED: `{ token_limit }` positive integer (no default); soft limit, never auto-stops.',
             properties: {
               token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },
             },
           },
           deadlineMs: {
             type: 'number',
-            description: 'REQUIRED to dispatch: positive ms deadline, no default; below 60000 becomes 60000. Timeout only marks `timeout`; never stops.',
+            minimum: 1,
+            description: 'REQUIRED: positive ms deadline (no default); values below 60000 become 60000. Timeout marks `timeout`, notifies once, and never stops the worker.',
           },
           reasoning_effort: {
             type: 'string',
-            description: 'Reasoning effort id: required when the selected model exposes several; omit for single/no-effort. Must not exceed the user\'s per-model `ceiling=`; never auto-raised.',
+            description: 'Conditional: REQUIRED when the selected model exposes several efforts; omit only for single/no-effort models. Must not exceed the user\'s per-model `ceiling=`; never auto-raised.',
           },
           requirement: {
             type: 'string',
@@ -2803,14 +2942,14 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           model_index: {
             type: 'integer',
             minimum: 1,
-            description: 'REQUIRED to dispatch: 1-based index in the Model pool shown in the roster; invalid/missing is refused before side effects.',
+            description: 'REQUIRED: 1-based index in the Model pool shown in the roster (no default); invalid/missing is refused before side effects.',
           },
           reuse_worker: {
             type: 'string',
-            description: 'Optional: reuse an idle/finished worker (childSessionId or unique id8 prefix) instead of starting a new one. A live running worker is refused with `worker-busy` (zero side effects). With `reuse_worker`: omit `tools`/`skills` — the reused worker keeps its frozen mode; any tools/skills passed are ignored.',
+            description: 'Alternative to `tools`: reuse an idle/finished worker (childSessionId or unique id8 prefix) for this new task. A live running worker is refused with `worker-busy`, a worker with an unfinished task with `worker-has-open-task`; both have zero side effects. Omit `tools`/`skills`; passing both `tools` and `reuse_worker` is refused. The reused worker keeps its frozen mode.',
           },
         },
-        required: [],
+        required: ['items', 'brief', 'requirement', 'report_limit', 'budget', 'deadlineMs', 'model_index'],
       },
       output: {
         schema: OUTPUT_SCHEMA,
@@ -2819,129 +2958,45 @@ export function registerTaskListTools(ctx, warn = () => {}) {
       isConcurrencySafe: () => true,
       async execute(args, exec) {
         try {
-          const reportLimitCheck = parseReportLimit(args?.report_limit)
-          if (reportLimitCheck.ok !== true) return refuse('report-limit-invalid', reportLimitCheck.message)
-          const reportLimit = reportLimitCheck.value
-          const hasItems = args?.items !== undefined && args?.items !== null
-          const hasBrief = typeof args?.brief === 'string' && args.brief.trim() !== ''
-          if (!hasItems && !hasBrief) {
-            const missing = []
-            if (!hasItems) missing.push('items')
-            if (!hasBrief) missing.push('brief')
-            const reuseRequested = typeof args?.reuse_worker === 'string' && args.reuse_worker.trim() !== ''
-            if (!reuseRequested && (args?.tools === undefined || args?.tools === null)) missing.push('tools')
-            if (args?.budget === undefined || args?.budget === null) missing.push('budget')
-            if (args?.deadlineMs === undefined || args?.deadlineMs === null) missing.push('deadlineMs')
-            if (args?.model_index === undefined || args?.model_index === null) missing.push('model_index')
-            return refuse('start-task-empty', `missing ${missing.join(', ')}: provide \`items\` (task list) and/or \`tools\`/\`brief\`/\`budget\`/\`deadlineMs\`/\`model_index\` to start a worker.`)
-          }
           const sessionId = sessionIdOfAgent(exec?.agent)
-          const providedTask = typeof args?.task === 'string' ? args.task.trim() : ''
-          let providedQuestion = typeof args?.question === 'string' ? args.question.trim() : ''
-          const descriptionText = typeof args?.description === 'string' ? args.description.trim() : ''
-          const briefText = hasBrief ? String(args.brief) : ''
-          const briefFirstLine = briefText.split(/\r?\n/).map((line) => line.trim()).find((line) => line !== '') ?? ''
-          const autoText = (descriptionText !== '' ? descriptionText : briefFirstLine).slice(0, TASK_TEXT_MAX)
-          let validated = null
-          if (hasItems) {
-            validated = validateNewItems(args?.items)
-            if (!validated.ok) return refuse(validated.reason, validated.message)
-          }
-          // ── task id 就是条目 id：定位本次派活绑定的条目；任何错配在副作用之前拒 `task-id-mismatch` ──
-          const bucketBefore = taskListOf(sessionId)
-          const existingIds = new Set(
-            Array.isArray(bucketBefore?.items) ? bucketBefore.items.map((item) => String(item?.id ?? '')) : [],
-          )
-          const itemIds = validated === null ? [] : validated.items.map((entry) => entry.id)
-          let taskId = providedTask
-          if (taskId !== '' && providedQuestion !== '' && taskId !== providedQuestion) {
-            return refuse('task-id-mismatch', `task ${JSON.stringify(taskId)} and question ${JSON.stringify(providedQuestion)} must be the same id: a task id is its task-list item id (e.g. \`q30\`). Nothing was created or dispatched.`)
-          }
-          if (taskId !== '' && itemIds.length > 0 && !itemIds.includes(taskId)) {
-            return refuse('task-id-mismatch', `task id ${JSON.stringify(taskId)} differs from the item id ${JSON.stringify(itemIds.length === 1 ? itemIds[0] : itemIds.join(', '))}: pass the same value as items[].id and task (e.g. \`q30\`). Nothing was created or dispatched.`)
-          }
-          const itemsToApply = validated === null ? [] : [...validated.items]
-          if (itemIds.length === 0) {
-            // 省略 items/task：自动生成一个条目 { id: q<n>, text: description 或 brief 首行 }，task = q<n>。
-            if (taskId === '') taskId = nextQuestionId(sessionId)
-            if (!existingIds.has(taskId)) {
-              itemsToApply.push({ id: taskId, task: taskId, text: autoText !== '' ? autoText : taskId })
-            }
-            if (providedQuestion === '') providedQuestion = taskId
-          } else if (taskId === '') {
-            taskId = providedQuestion !== '' ? providedQuestion : (itemIds.length === 1 ? itemIds[0] : '')
-          } else if (providedQuestion === '' && itemIds.includes(taskId)) {
-            providedQuestion = taskId
-          }
-          // ── 需求归属（必填、显式）：在任何副作用之前校验，拒则零副作用 ──
-          const requirementArg = typeof args?.requirement === 'string' ? args.requirement.trim() : ''
-          const requirementRows = requirementsOf(sessionId, warn)
-          if (requirementArg === '') {
-            const openIds = requirementRows.filter((row) => row.status === 'open' || row.status === 'working').map((row) => row.id)
+          // 一次收集全部缺失 / 非法项；任何校验失败都在任何副作用（建条目 / 台账 / 派发）之前返回。
+          const check = validateStartTaskArgs(args, sessionId, warn)
+          if (check.ok !== true) {
+            const detail = check.issues.map((issue) => `- [${issue.code}] ${issue.message}`).join('\n')
             return refuse(
-              'requirement-required',
-              `requirement (r<n>) is required: pass the open requirement this task belongs to${openIds.length > 0 ? ` (open: ${openIds.join(', ')})` : ' — none is open yet, create one with blackpig_requirement({ text }) first'}. Nothing was created or dispatched.`,
+              check.issues[0].code,
+              `Nothing was created or dispatched. Fix every item below and resend:\n${detail}\n` +
+                `Template (copy, fill every field): ${check.template}`,
+              { template: check.template },
             )
           }
-          const requirementRow = requirementRows.find((row) => String(row?.id ?? '').toLowerCase() === requirementArg.toLowerCase())
-          if (requirementRow === undefined) {
-            const known = requirementRows.map((row) => row.id).join(', ')
-            return refuse(
-              'requirement-unknown',
-              `Unknown requirement ${JSON.stringify(requirementArg)}. Existing: ${known === '' ? 'none' : known}. Create one with blackpig_requirement({ text }) first. Nothing was created or dispatched.`,
-            )
-          }
-          if (requirementRow.status === 'done' || requirementRow.status === 'blocked') {
-            return refuse(
-              'requirement-closed',
-              `Requirement ${requirementRow.id} is ${requirementRow.status}: pass an open/working r<n>, or create a new one with blackpig_requirement({ text }). Nothing was created or dispatched.`,
-            )
-          }
-          const hadTaskBefore = taskId !== '' && existingIds.has(taskId)
-          let listReceipt
-          if (itemsToApply.length > 0) {
-            const originRequest = latestHumanRequestOf(exec)
-            listReceipt = applyNewItems(sessionId, itemsToApply, currentTurnOf(exec), { detail: args?.detail === true, request: originRequest, warn })
-          }
+          const { item, brief, requirementRow, reportLimit, reuse } = check.values
+          // 系统分配唯一任务编号 q<n>（会话内自增）；它是条目 id、台账 task 键、后续 send 绑定的唯一身份。
+          const taskId = nextQuestionId(sessionId)
+          const itemsToApply = [{ id: taskId, task: taskId, text: item.text }]
+          const originRequest = latestHumanRequestOf(exec)
+          const listReceipt = applyNewItems(sessionId, itemsToApply, currentTurnOf(exec), { request: originRequest, warn })
           // 归属：R.children + 任务项 parent 字段（面板现算子任务列表用 parent）。
-          if (taskId !== '') {
-            try {
-              const bucketAfter = taskListOf(sessionId)
-              const taskItem = Array.isArray(bucketAfter?.items)
-                ? bucketAfter.items.find((item) => String(item?.id ?? '') === taskId)
-                : undefined
-              if (taskItem !== undefined && taskItem !== null) taskItem.parent = requirementRow.id
-              attachRequirementChild(sessionId, requirementRow.id, taskId, { warn })
-            } catch { /* 归属写失败不影响派活 */ }
-          }
-          if (!hasBrief) {
-            const missingFields = ['brief']
-            const sel = args?.tools
-            const hasTools = sel && typeof sel === 'object'
-              && ((Array.isArray(sel.indices) && sel.indices.length > 0) || (Array.isArray(sel.names) && sel.names.length > 0))
-            const reuseRequested = typeof args?.reuse_worker === 'string' && args.reuse_worker.trim() !== ''
-            if (!hasTools && !reuseRequested) missingFields.push('tools')
-            const baseMessage = listReceipt?.message === undefined ? '' : String(listReceipt.message)
-            return {
-              ...(listReceipt ?? {}),
-              ok: false,
-              message: `no worker dispatched: missing ${missingFields.join(', ')}${baseMessage === '' ? '' : '\n' + baseMessage}`,
-            }
-          }
-          const question = providedQuestion
-          if (taskId !== '') setTaskReportLimit(sessionId, taskId, reportLimit)
+          try {
+            const bucketAfter = taskListOf(sessionId)
+            const taskItem = Array.isArray(bucketAfter?.items)
+              ? bucketAfter.items.find((candidate) => String(candidate?.id ?? '') === taskId)
+              : undefined
+            if (taskItem !== undefined && taskItem !== null) taskItem.parent = requirementRow.id
+            attachRequirementChild(sessionId, requirementRow.id, taskId, { warn })
+          } catch { /* 归属写失败不影响派活 */ }
+          setTaskReportLimit(sessionId, taskId, reportLimit)
           const dispatch = await startTaskThroughRoster({
             tools: args?.tools,
             skills: args?.skills,
-            brief: hasBrief ? `${String(args.brief)}\n\n${reportLimitLine(reportLimit)}` : args?.brief,
+            brief: `${brief}\n\n${reportLimitLine(reportLimit)}`,
             task: taskId,
-            question,
-            description: args?.description,
+            question: taskId,
             deadlineMs: args?.deadlineMs,
             budget: args?.budget,
             reasoning_effort: args?.reasoning_effort,
             model_index: args?.model_index,
-            reuse_worker: args?.reuse_worker,
+            reuse_worker: reuse,
             // q55：需求归属随派活台账持久化（重启后恢复 parent，不丢归属）。
             requirement: requirementRow.id,
           }, exec)
@@ -2953,9 +3008,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           delete dispatchOut.control
           const lines = []
           if (listReceipt?.message !== undefined) lines.push(String(listReceipt.message))
-          if (taskId !== '' && !hadTaskBefore && itemsToApply.some((entry) => entry.id === taskId)) {
-            lines.push(`Task ${taskId} created.`)
-          }
+          lines.push(`Task ${taskId} created.`)
           if (dispatchOut.message !== undefined) lines.push(String(dispatchOut.message))
           return {
             ...(listReceipt ?? {}),
@@ -3029,12 +3082,21 @@ export function registerTaskListTools(ctx, warn = () => {}) {
     ctx.tools.register({
       name: REQUIREMENT_TOOL,
       description:
-        'Restate a user requirement as the root of the work. `{ text }` creates `r<n>` with status `open` (e.g. `Requirement r5 created.`). ' +
-        '`{ id: "r<n>", status, note? }` moves it to `working`, `done`, or `blocked`. ' +
+        'Restate a user requirement as the root of the work. Two mutually exclusive forms — do not mix them. ' +
+        'CREATE: `{ "text": "<one line>" }` (text only; do not pass id/status) creates `r<n>` with status `open`, e.g. ' +
+        '`blackpig_requirement({"text":"Refactor the parser"})` → `Requirement r5 created.` ' +
+        'UPDATE: `{ "id": "r<n>", "status": "open|working|done|blocked", "note": "<optional>" }` (`status` required, `note` optional), e.g. ' +
+        '`blackpig_requirement({"id":"r5","status":"working"})` → `Requirement r5 is now working.` ' +
+        'Mixing `text` with `id`/`status` is refused (`requirement-mode-conflict`): create with `{ text }`, update with `{ id, status }`. ' +
+        'Errors list all problems at once with a template and change nothing. ' +
         'Every `blackpig_start_task` needs an open/working `requirement` r<n>.',
       parameters: {
         type: 'object',
         additionalProperties: false,
+        oneOf: [
+          { required: ['text'] },
+          { required: ['id', 'status'] },
+        ],
         properties: {
           text: { type: 'string', description: 'New requirement in one line; creates `r<n>` with status `open`.' },
           id: { type: 'string', description: 'Existing requirement id `r<n>` to update (e.g. `r3`).' },
@@ -3052,17 +3114,43 @@ export function registerTaskListTools(ctx, warn = () => {}) {
         try {
           const sessionId = sessionIdOfAgent(exec?.agent)
           const id = typeof args?.id === 'string' ? args.id.trim() : ''
-          if (id !== '') {
-            return updateRequirementStatus(sessionId, {
-              id,
-              status: typeof args?.status === 'string' ? args.status : '',
-              note: typeof args?.note === 'string' ? args.note : '',
-            }, { warn })
+          const text = typeof args?.text === 'string' ? args.text.trim() : ''
+          const status = typeof args?.status === 'string' ? args.status.trim() : ''
+          const note = typeof args?.note === 'string' ? args.note : ''
+          const templateCreate = '{"text":"<one-line requirement>"}'
+          const templateUpdate = '{"id":"r1","status":"working","note":"<optional>"}'
+          if (text !== '' && (id !== '' || status !== '' || note.trim() !== '')) {
+            return refuse(
+              'requirement-mode-conflict',
+              `Do not mix create and update: CREATE uses { "text": "<one line>" } only (no id/status/note); ` +
+                `UPDATE uses { "id": "r<n>", "status": "open|working|done|blocked", "note"? }. Nothing was created or changed. ` +
+                `Template — create: ${templateCreate} ; update: ${templateUpdate}`,
+              { template: templateCreate },
+            )
           }
-          if (typeof args?.status === 'string' && args.status.trim() !== '') {
-            return refuse('requirement-id-required', '`id` (r<n>) is required when changing status. Nothing was changed.')
+          if (id !== '' || status !== '' || note.trim() !== '') {
+            const missing = []
+            if (id === '') missing.push('id (r<n>)')
+            if (status === '') missing.push('status (open|working|done|blocked)')
+            if (missing.length > 0) {
+              return refuse(
+                'requirement-id-required',
+                `Update form requires ${missing.join(' and ')}. Nothing was changed. ` +
+                  `Update: ${templateUpdate} ; create: ${templateCreate}`,
+                { template: templateUpdate },
+              )
+            }
+            return updateRequirementStatus(sessionId, { id, status, note }, { warn })
           }
-          return createRequirement(sessionId, args?.text, { warn })
+          if (text === '') {
+            return refuse(
+              'requirement-text-required',
+              `Pass { "text": "<one line>" } to create a requirement r<n>, or { "id": "r<n>", "status": "..." } to update one. ` +
+                `Nothing was created. Template — create: ${templateCreate}`,
+              { template: templateCreate },
+            )
+          }
+          return createRequirement(sessionId, text, { warn })
         } catch (error) {
           return refuse('tool-failed', `${REQUIREMENT_TOOL} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -3460,6 +3548,26 @@ export function apply(ctx) {
   const warn = warnOnceFactory(ctx)
   registerTaskListTools(ctx, warn)
   installStaleOpenScan(ctx, warn)
+  // 超时通知：首次命中时用宿主 followup 唤醒协调者（去重在扫描侧；状态仍是 timeout、worker 不停止）。
+  setTimeoutNotifier((sessionId, text) => {
+    let agent
+    try { agent = ctx?.reflect?.get?.('agents', false)?.get?.(sessionId) } catch { agent = undefined }
+    if (agent === undefined || agent === null) {
+      try { agent = ctx?.get?.('agents')?.get?.(sessionId) } catch { agent = undefined }
+    }
+    if (agent === undefined || agent === null || typeof agent.followup !== 'function') return false
+    try {
+      agent.followup({
+        id: `bp-timeout-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
+        role: 'user',
+        content: [{ type: 'text', text }],
+        source: { kind: 'user' },
+      })
+      return true
+    } catch {
+      return false
+    }
+  })
   // ── 问题 worker 超时扫描定时器：task-list 是唯一所有者 ──
   // 放在这里是为了「进程一起来就有周期扫描」，而**不**依赖看门狗那一行是否装上 /
   // 是否 apply 成功 / `ctx.effect` 是否注册成功。`ensure` 幂等（全局单槽），所以
@@ -3516,7 +3624,7 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
   if (existing === undefined || existing.items.length === 0) {
     return refuse(
       'no-list',
-      'This session has no task list yet. Call blackpig_start_task first with one { id, text } per question, then update it.',
+      'This session has no task list yet. Call blackpig_start_task first: it creates one task with `{ text }` and assigns its `q<n>` id, then update it with blackpig_progress_update.',
     )
   }
   if (typeof turn === 'number' && Number.isFinite(turn)) noteSessionTurn(sessionId, turn)
@@ -3567,7 +3675,7 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
     }
     if (blocked.length > 0) {
       const detail = blocked
-        .map((entry) => `question ${entry.id} still has ${entry.running.length} running worker(s): ${entry.running.join(', ')}`)
+        .map((entry) => `task ${entry.id} still has ${entry.running.length} running worker(s): ${entry.running.join(', ')}`)
         .join('; ')
       return refuse(
         QUESTION_WORKERS_PENDING,

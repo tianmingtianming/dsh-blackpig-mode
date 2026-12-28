@@ -123,12 +123,8 @@ import { reactivateMissionRounds, readMissions } from './blackpig-missions.mjs'
 import { judgeEffortCeiling } from './blackpig-effort-ceiling.mjs'
 import { readCallerEffortCeiling } from './blackpig-subagent-model.mjs'
 import {
-  briefTaskSlug,
-  childHasDifferentTask,
-  explicitTaskSlug,
   isTaskBoundToChild,
   occupancyDecision,
-  questionTaskMatches,
   rejectionMessage,
 } from './blackpig-task-occupancy.mjs'
 // 冷目标的已知占用：worklog 在 agent/disposed 时存下的 ctxPct（与 blackpig_query 同一份）。
@@ -627,9 +623,11 @@ export function apply(ctx, config) {
     ctx.tools.register({
       name: TOOL_NAME,
       description:
-        'Follow-up / supplement for an already-dispatched unfinished task (resolves the worker\'s open task automatically); ' +
-        'to start a new task use `blackpig_start_task` (optionally with `reuse_worker`). ' +
+        'Supplementary message or correction to a worker\'s ONE unfinished task (resolves that `q<n>` task automatically; not a new task). ' +
+        'To start a new task use `blackpig_start_task` (with `reuse_worker` to reuse an idle/finished worker). ' +
         'Pass the worker\'s `childSessionId` as `agent_id`; only a DIRECT child is addressable (for a grandchild, message its parent to forward). ' +
+        'Refused with `task-not-active` when the worker has no open/checking task, and `task-ambiguous` when it has several ' +
+        '(settle extras with `blackpig_progress_update` first); nothing is sent on refusal. ' +
         'Receipt `messageId` proves host inbox admission only, not that the child read or stopped. ' +
         'Delivery does not interrupt unless `interrupt: true` (cancel requested at its NEXT TURN; `interruptVerified=false`). ' +
         'OUT must name verifiable evidence (path:line, byte counts, or exact counts); prefer earlier notes over re-reading source.',
@@ -648,18 +646,18 @@ export function apply(ctx, config) {
           },
           message: {
             type: 'string',
+            minLength: 1,
             description:
-              'Message body to deliver, not a file path. For a supplement/correction to a worker already bound to this task, plain prose is enough. ' +
-              'For NEW work, send a self-contained brief: `TASK:` / `INPUT:` (absolute paths) / `OUT:` (required result and evidence); ' +
-              'incomplete briefs are refused as `brief-not-structured`. Start `TASK:` with the normalized stable slug, ' +
-              'e.g. `TASK: occ-a supplement for panel`; only the first `[a-z0-9._-]+` token after `TASK:` is the task id; ' +
-              'the rest is ignored (a malformed/non-slug token never matches a task).',
+              'Non-empty message text (not a file path, minLength 1) delivered to the worker already on this task. ' +
+              'For a supplement/correction plain prose is enough; for a redo, a self-contained brief with `TASK:` / `INPUT:` ' +
+              '(one absolute path per line or `none`) / `OUT:` (result + verifiable evidence) is safest; incomplete briefs are refused as `brief-not-structured`. ' +
+              'New work is not started by this tool.',
           },
           report_limit: {
             type: 'object',
             additionalProperties: false,
             required: ['max_lines', 'max_chars'],
-            description: 'Required for NEW work; omit on a same-task supplement to reuse the stored limit (pass to override). `{ max_lines, max_chars }` positive integers.',
+            description: 'Optional override of the report limit for THIS continuation only. Omit to reuse the limit stored for the task. `{ max_lines, max_chars }` positive integers.',
             properties: {
               max_lines: { type: 'integer', minimum: 1 },
               max_chars: { type: 'integer', minimum: 1 },
@@ -669,10 +667,6 @@ export function apply(ctx, config) {
             type: 'boolean',
             description:
               'Default false: deliver at the next natural step. true: request cancellation first (no host receipt; the child stops only at its next signal observation).',
-          },
-          question: {
-            type: 'string',
-            description: 'For NEW work: registered question id to bind; its task must equal the durable slug. Omit for same-task follow-ups.',
           },
           reasoning_effort: {
             type: 'string',
@@ -856,7 +850,7 @@ export function apply(ctx, config) {
             reason:
               `task-not-active: worker ${targetId} has no unfinished task (none open/checking; an answered/dropped item is not follow-up-able). ` +
               'Nothing was sent and no interrupt was issued. Next: ' +
-              `Use blackpig_start_task({ reuse_worker: "${targetId}" }) to start a new task.`,
+              `start a new task with blackpig_start_task({ reuse_worker: "${targetId}" , ... }) (or without reuse_worker and with tools for a new worker).`,
             interruptRequested: false,
             interruptVerified: false,
             targetState: target.state,
@@ -868,14 +862,13 @@ export function apply(ctx, config) {
             refused: true,
             reason:
               `task-ambiguous: worker ${targetId} is attached to multiple unfinished tasks (${openTaskIds.join(', ')}); ` +
-              'close the extras with blackpig_progress_update first. Nothing was sent and no interrupt was issued',
+              'settle the extras with blackpig_progress_update (answered/dropped) first. Nothing was sent and no interrupt was issued.',
             interruptRequested: false,
             interruptVerified: false,
             targetState: target.state,
           }
         }
         const taskSlug = openTaskIds[0]
-        const bound = true
         const explicitReportLimit = args?.report_limit === undefined ? undefined : parseReportLimit(args.report_limit)
         if (explicitReportLimit !== undefined && explicitReportLimit.ok !== true) {
           return {
@@ -890,29 +883,8 @@ export function apply(ctx, config) {
         const reportLimitValue = explicitReportLimit?.ok === true
           ? explicitReportLimit.value
           : taskReportLimitOf(callerSessionId, taskSlug)
-        if (!bound && reportLimitValue === undefined) {
-          return {
-            ok: false,
-            refused: true,
-            reason: 'report-limit-required: `report_limit` is required for new work — pass `{ max_lines, max_chars }` positive integers; nothing was sent',
-            interruptRequested: false,
-            interruptVerified: false,
-            targetState: target.state,
-          }
-        }
         if (reportLimitValue !== undefined) setTaskReportLimit(callerSessionId, taskSlug, reportLimitValue)
         if (reportLimitValue !== undefined && typeof targetId === 'string' && targetId !== '') setChildReportLimit(targetId, reportLimitValue)
-        const explicitQuestion = typeof args?.question === 'string' ? args.question.trim() : ''
-        if (explicitQuestion !== '' && !questionTaskMatches(callerSessionId, explicitQuestion, taskSlug)) {
-          return {
-            ok: false,
-            refused: true,
-            reason: `question-task-mismatch: question ${explicitQuestion} is not registered for task ${taskSlug}; nothing was sent`,
-            interruptRequested: false,
-            interruptVerified: false,
-            targetState: target.state,
-          }
-        }
 
         // ── 冷恢复（非活目标）前的 provider 闸①：与 `blackpig_start_task` 复用路径同判据 ──
         // worker 冻在子会话日志 descriptor 里的 provider 若已从当前宿主卸载，冷恢复会在
@@ -991,7 +963,7 @@ export function apply(ctx, config) {
             }
           }
           const busy = targetModelState.running || targetModelState.pending
-          const supplementBusy = bound && busy
+          const supplementBusy = busy
           const effortRaw = args?.reasoning_effort
           const effortAbsent = effortRaw === undefined || effortRaw === null || effortRaw === ''
           if (targetModelState.selection === null) {
@@ -1266,17 +1238,17 @@ export function apply(ctx, config) {
         const sentBudgetLine = budgetDisplayLine(sentBudgetRecord ?? budgetPreview)
 
         // ── 问题维度：accepted 投递以后，把这个 child 的 worker 重新登记为 running ───────
-        // 只用 messageId 已确认接纳之后的发送事实，被拒的调用绝不重开；同一 child 可能挂在
-        // 多个问题上，helper 遍历所有未 dropped 的问题（answered 的条目回退成 checking）。
+        // 只用 messageId 已确认接纳之后的发送事实，被拒的调用绝不重开；只重开本次解析出的
+        // 那一条未结任务（taskSlug），其它 answered/dropped 条目绝不复活。
         // 它只改进程内清单、失败只 warn —— 重登记出错绝不能把一次已经 accepted 的发送说成失败。
         try {
           const questionOwnerSessionId = sessionIdOfAgent(sender)
           if (questionOwnerSessionId !== undefined) {
-            // No automatic rebinding of a new task: every accepted send already
-            // targets the worker's single unfinished task (resolved above), so
-            // only that existing binding is re-armed (deduped by the helper);
-            // unrelated old rows are never reactivated.
-            const rearmed = reactivateQuestionWorkersForChild(questionOwnerSessionId, targetId)
+            // Only the single unfinished task resolved above (`taskSlug`) is
+            // re-armed. answered/dropped rows are terminal and never revived by
+            // a later send; a send with no open/checking task was already
+            // refused `task-not-active` before any side effect.
+            const rearmed = reactivateQuestionWorkersForChild(questionOwnerSessionId, targetId, { taskId: taskSlug })
             if (rearmed?.ok === true && rearmed.matched > 0) {
               logInfo(ctx, `blackpig-subtalk: re-armed ${rearmed.matched} question worker entr${rearmed.matched === 1 ? 'y' : 'ies'} for ${String(targetId).slice(0, 8)} after accepted send (${rearmed.questionIds.join(', ')})`)
             }

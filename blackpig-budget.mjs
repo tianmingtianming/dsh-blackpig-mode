@@ -548,6 +548,8 @@ export function budgetContractText(record) {
   if (limit === 0) return ''
   return (
     `[BUDGET] ${limit} effective tokens (cached input ~1/50). ` +
+    'Estimate the work before starting; if it will exceed this budget, do not wait for a 100% stop — report `NEED +n: reason` at the next checkpoint. ' +
+    'Stay within the brief\'s scope; do not broaden the task or add unrequested work — if more scope is needed, say so first. ' +
     'Stop anytime if it is not enough; report `NEED +n: reason` (the brain will budget_add and continue the same q). ' +
     'Checkpoints at 20/40/60/80/100%; 80% warns on the last 20%; at 100% tools are blocked — stop with DONE or NEED +n: reason.'
   )
@@ -626,14 +628,11 @@ export function coordinatorWakeText(record, overCount = (Number.isInteger(record
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
   const id8 = String(record.childId ?? '').slice(0, 8)
-  const base = `[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit}: 100% soft stops — review; add budget only if justified.`
-  const repeated = overCount >= OVER_LIMIT_WARN_COUNT
-    ? ` Over-limit ×${overCount} — reconsider estimate or split the brief.`
-    : ''
+  const base = `[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit} — worker stopped at 100% soft stop (${overCount} stops). Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big? Read its last report for what remains. Do not top up in small amounts and do not wait for a NEED.`
   const sessionWide = totalCount >= OVER_LIMIT_TOTAL_WARN
-    ? ` Session over-limit stops: ${totalCount} — reconsider dispatch/budget.`
+    ? ` Session over-limit stops: ${totalCount} — this is a pattern, not a one-off. Before dispatching more, review your recent dispatches: budgets too low, briefs too broad or unclear, or too many workers at once?`
     : ''
-  return base + repeated + sessionWide
+  return base + sessionWide
 }
 
 /** 当前要注入给 worker 的提醒文本（未越过/已撤下时为空串）。 */

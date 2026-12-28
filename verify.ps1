@@ -130,31 +130,31 @@ $expected = [ordered]@{
     'blackpig-subagent-model.mjs' = 56838  # 2026-12-30 实测（1.2.16 slice 6：poolSelection 每会话模型池选择 + set-selection RPC）
     'client.js'           = 122837  # 2026-12-30 实测（q68 / 1.2.19：R 卡芯片显示实际在跑子任务数）
     'guard-v10.mjs'       = 216738  # q48 实测（DEFAULT_KEEP 移除 5 个 timeline_*）
-    'blackpig-roster.mjs' = 279933  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径；派活拒绝指路）
+    'blackpig-roster.mjs' = 279590  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径；派活拒绝指路）
     'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
     'blackpig-effort-ceiling.mjs' = 11469  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  30842  # 2026-12-30 实测（q103 / 1.2.22：CONTEXT-STATE 文案压缩；skipSizeCheck）
-    'blackpig-task-occupancy.mjs' = 4508  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 184664  # 2026-12-30 实测（q111 / 1.2.22 修：requirement 输出 schema 补 lastActivityAt）
-    'blackpig-budget.mjs' = 46451  # 2026-12-30 实测（q125 / 1.2.23：100% 软停 3/10 计数复查，旧 BUDGET CHECK 路径删除）
+    'blackpig-task-occupancy.mjs' = 3079  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
+    'blackpig-task-list.mjs' = 190067  # 2026-12-30 实测（q111 / 1.2.22 修：requirement 输出 schema 补 lastActivityAt）
+    'blackpig-budget.mjs' = 46935  # 2026-12-30 实测（budgetContractText 补开工估算/不越 brief 范围；BUDGET-WAKE 文案改先复盘根因口径；100% 软停 3/10 计数复查）
     'blackpig-coverage-gate.mjs' = 14547  # 2026-12-30 实测（q103 / 1.2.22：GATE_MESSAGE 压缩）
     'blackpig-msg-ack.mjs' =  32973  # 2026-12-27 实测（1.2.16 slice 4：不再注入 MSG-ACK-WAKE，仅内部记录）
     'blackpig-crash-reconcile.mjs' = 60037  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
-    'blackpig-file-guard.mjs' = 213104  # 2026-12-30 实测（q143 / 1.2.24：补回多文件→声明目录提示；单 worker 全免含 pwsh）
+    'blackpig-file-guard.mjs' = 213276  # 2026-12-30 实测（q143 / 1.2.24：补回多文件→声明目录提示；单 worker 全免含 pwsh）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   = 148305  # 2026-12-27 实测（1.2.10：ctx-high context required）
-    'subtalk.mjs'         = 87333  # 2026-12-30 实测（q143 / 1.2.24：budget_add 文案对齐 100% 软停/3·10 计数）
+    'subtalk.mjs'         = 86269  # 2026-12-30 实测（q143 / 1.2.24：budget_add 文案对齐 100% 软停/3·10 计数）
     'file-info.mjs'       = 40201  # 2026-12-27 实测（1.2.10：工具文案压缩）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'package.json'        = 1902  # 2026-12-30 实测（q141 / 1.2.24：version=1.2.24）；files[] 29 项；无 BOM
-    'README.md'           = 47859  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径、版本号与预算口径；skipSizeCheck）
-    'CHANGELOG.md'        = 203323  # 2026-12-30 实测（q141 / 1.2.24 变更说明；skipSizeCheck）
+    'package.json'        = 1902  # 2026-12-29 实测（1.2.25：version=1.2.25）；files[] 29 项；无 BOM
+    'README.md'           = 49456  # 2026-12-29 实测（1.2.25：现行口径与版本号；skipSizeCheck）
+    'CHANGELOG.md'        = 205828  # 2026-12-29 实测（1.2.25 变更说明；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
-    'check.ps1'           = 28868  # 记录值（2026-12-27 实测）；仍在 skipSizeCheck（脚本随检查项增删而变）
+    'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
 }
 
@@ -725,7 +725,7 @@ if (keys.length === 0) {
 # >>> PERSONA_ASSERTIONS（单一真相：tools/assert-persona.mjs 解析本块，勿另抄一份）
 $personaNeedles = @(
     'blackpig_start_task` is the only way to start a new worker.'
-    'Close a task-ledger entry through `blackpig_progress_update`'
+    'Update task status through `blackpig_progress_update({ updates: [{ id: "q<n>", status, note? }] })`'
     'DELEGATED_CALLER'
     'childSessionId'
     'a second send runs the brief twice'
@@ -740,14 +740,17 @@ $personaNeedles = @(
     # 2026-12-18 q14 prompt compression: lock the compressed selection/permission semantics.
     'Pure discussion: no index.'
     'Indices accept the integer or the `sNN` label in both `tools.indices` and `skills.indices`'
-    'For EVERY dispatch, call `blackpig_start_task` directly'
-    'there is no `match` step, no `matchFingerprint`, and no `preset` parameter'
+    '**`blackpig_start_task` is the only way to start a new worker.**'
+    'There is no `match` step, no `matchFingerprint`, no `preset` parameter, no `question`/`task`/`description`/`detail`'
     'Only on `reuse_worker`, omit `tools`/`skills`: the reused worker keeps its frozen mode'
     # 2026-12-30 q143：编号名册开局自动注入，blackpig_query() 只在缺失/需刷新或查询时调用。
     'The numbered tool/skill index is already in context (injected at session start)'
-    'Call `blackpig_query()` only if that index is missing or stale'
+    'Call `blackpig_query()` only for a missing/stale index'
     # 2026-12-30 q45：预算句最短同义（数字已折算、正常按它估预算）。
-    'Budget = effective tokens (cache hits already discounted ~1/50). Size normally.'
+    # 2026-12-30：预算估偏乐观，按读+改+测估、宁可给宽（省一次停摆比多给预算便宜）。
+    'Budget = effective tokens (cache hits already discounted ~1/50). Budget estimates run optimistic: size for reading, editing and testing — not the happy path — and lean generous; a stalled worker costs more than a slightly larger budget.'
+    # 2026-12-30：人格末尾补"brief 要清晰且范围收紧，预算是范围上限不是消费目标"。
+    '**Write a clear, tightly scoped brief** — vague or broad briefs let workers wander and burn the budget. The budget is a scope cap, not a target to spend: keep the brief to the task at hand.'
     'Money and confusion go to the user.'
     'paid retry needs a second confirmation'
     'only if the user explicitly asked for it'
@@ -759,11 +762,11 @@ $personaNeedles = @(
     # 2026-12-27 1.2.11：协调者 BUDGET-WAKE 后先向 worker 要 BUDGET CHECK，再决定追加额度。
     'On [BUDGET-WAKE]: review the worker''s report; add only up to its justified NEED (NEED +n: reason), and when granting state the must-finish items and what to cut.'
     # 2026-12-30 1.2.21 / q94：发言阀门改 soft 提示（不强制禁言；等待/汇报不必要，0 text is fine）。
-    '**Speech gate**: on internal turns (subagent reports, plugin notices such as [BUDGET-WAKE]/[BUDGET-ALERT]/[IDLE-CHECK]), waiting for subagents, relaying progress or writing confirmations is not necessary — 0 text is fine; call tools and end.'
+    '**Speech gate**: on internal turns (subagent reports, plugin notices such as [BUDGET-WAKE]/[BUDGET-ALERT]/[IDLE-CHECK]/[TIMEOUT]), waiting for subagents, relaying progress or writing confirmations is not necessary — 0 text is fine; call tools and end.'
     # 2026-12-30 1.2.17 / q52：仅整体请求完成（单个子任务 answered 不算）/ 需用户决定 / 用户发消息时说话。
     "Speak only when: the user's overall request is complete (final result, not one subtask answered), a decision is needed (ask_user_question / needs_user), or the user sent a message."
-    '**Requirements**: on every new user message call `blackpig_requirement({ text })` to restate it as `r<n>`'
-    '`blackpig_start_task` requires that `requirement`'
+    '**Requirements**: `blackpig_requirement` has two exclusive forms — create with `{ text }` (returns `r<n>`, status `open`; no id/status), update with `{ id: "r<n>", status }` (`status` required, `note` optional); mixing them is refused with a template.'
+    'On every new user message create an `r<n>`, then call `blackpig_start_task` with that `requirement`'
 )
 $personaBanned = @(
     'roster, not a liveness probe'
@@ -1190,7 +1193,7 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
         # 2026-12-27 q33 slice 3：match 门禁/grant/fingerprint 已删；start_task 直接按 tools.indices 选最小模式。
         foreach ($needle in @(
             "import { matchModes } from './tool-first-match.mjs'",
-            'No arguments/`{}` returns a one-line hint when the tool/skill index is already in context',
+            'No arguments/`{}`: returns a one-line hint when the tool/skill index is already in context',
             '`near: <absolute path>`',
             '`near:"*"`',
             '`detail: <id>`',
@@ -1775,7 +1778,7 @@ process.exit(failures === 0 ? 0 : 1)
     #   · blackpig_subagent_preset（prompt）仍静态断言 `INPUT none` 口径（那句只在 prompt 侧保留）；
     #   · blackpig_send_to_subagent（message）的本义是 brief 正文、不是路径，改断言三段契约 + `briefGaps` 拒绝句。
     $inputNeedle = 'If the task is exploratory or its scope is a broad area, write `none`'
-    $messageBriefNeedles = @('self-contained brief', '`TASK:` / `INPUT:` (absolute paths) / `OUT:` (required result and evidence)', 'briefGaps', 'brief-not-structured', 'only the first `[a-z0-9._-]+` token after `TASK:` is the task id', 'report-limit-required')
+    $messageBriefNeedles = @('self-contained brief', 'For a supplement/correction plain prose is enough; for a redo, a self-contained brief with `TASK:` / `INPUT:`', 'briefGaps', 'brief-not-structured', 'Refused with `task-not-active` when the worker has no open/checking task, and `task-ambiguous` when it has several', 'Optional override of the report limit for THIS continuation only')
     # 批次 1（改动 16）：prompt 侧那行 `none` 样板**已故意删除**（去重、约 461 B）。
     # 故这里反过来断言「不许回退」：再出现就是有人把它加回去了。
     if (Test-Path -LiteralPath $rosterPath -PathType Leaf) {
@@ -1807,11 +1810,12 @@ process.exit(failures === 0 ? 0 : 1)
         if ($subtalkText.Contains($inputNeedle)) { [void]$worklogProblems.Add('blackpig_send_to_subagent 的 message 参数仍写着路径口径（应改写为 brief 正文口径）') }
         # 2026-12-27 1.2.16 slice 2：send_to_subagent 去掉 task 入参，按 worker 自动解析未完成任务。
         foreach ($needle in @(
-            'Follow-up / supplement for an already-dispatched unfinished task (resolves the worker\''s open task automatically); ',
-            'to start a new task use `blackpig_start_task` (optionally with `reuse_worker`). ',
+            'To start a new task use `blackpig_start_task` (with `reuse_worker` to reuse an idle/finished worker).',
+            'start a new task with blackpig_start_task({ reuse_worker: "${targetId}" , ... })',
             'const openTaskIds = openTasksOfWorker(callerSessionId, targetId)',
             'task-not-active',
-            'Use blackpig_start_task({ reuse_worker: '
+            'task-not-active: worker ${targetId} has no unfinished task',
+            'reactivateQuestionWorkersForChild(questionOwnerSessionId, targetId, { taskId: taskSlug })'
         )) {
             if (-not $subtalkText.Contains($needle)) { [void]$worklogProblems.Add("subtalk.mjs 缺 q32 断言 $needle") }
         }
@@ -2322,7 +2326,7 @@ process.exit(failures === 0 ? 0 : 1)
             'outsideCode.some(looksLikePathLine)',
             'function splitReportSections(text)',
             "deferred-needs-note",
-            'no worker dispatched: missing ',
+            '`items` is required: exactly one entry `{ "text": "<one-line task>" }`. The system assigns its id `q<n>`.',
             'required for `deferred`, optional for other statuses',
             'worker-live-running:',
             "'agents', false",
@@ -2343,25 +2347,25 @@ process.exit(failures === 0 ? 0 : 1)
             # model_index 全局模型池选择、预算四维展示结构。
             "NEW_TASK_LIST_TOOL = 'blackpig_start_task'",
             "export const PROGRESS_UPDATE_TOOL = 'blackpig_progress_update'",
-            'Start ONE new worker (one per call)',
-            'numbered tools from the roster; the plugin picks the minimal mode automatically',
-            'With `reuse_worker`: omit `tools`/`skills` — the reused worker keeps its frozen mode',
-            "if (!hasTools && !reuseRequested) missingFields.push('tools')",
+            'Start ONE new worker for ONE new task (one call per task)',
+            'tools` (non-empty indices/names; new worker — the plugin picks the minimal mode; never pass a preset/mode code)',
+            'reuse_worker` (existing idle/finished childSessionId or unique id8; omit `tools`/`skills` — the worker keeps its frozen mode)',
+            "add('tool-selection-required',",
             "required: ['token_limit']",
-            'REQUIRED to dispatch: `{ token_limit }` positive integer, no default',
+            'is required: { token_limit } positive integer 1..',
             'deadlineMs: {',
-            'REQUIRED to dispatch: positive ms deadline, no default; below 60000 becomes 60000.',
+            'REQUIRED: positive ms deadline (no default); values below 60000 become 60000. Timeout marks `timeout`, notifies once, and never stops the worker.',
             'model_index: {',
-            'REQUIRED to dispatch: 1-based index in the Model pool shown in the roster',
+            'REQUIRED: 1-based index in the Model pool shown in the roster (no default)',
             'reuse_worker: {',
-            'reuse_worker: args?.reuse_worker,',
-            'Optional: reuse an idle/finished worker (childSessionId or unique id8 prefix)',
-            'Optional: the task id is the task-list item id (auto-generated `q<n>` when omitted)',
-            'refused with `task-id-mismatch`',
-            'Optional: omit on a dispatch to auto-create one item',
+            'reuse_worker: {',
+            'Alternative to `tools`: reuse an idle/finished worker (childSessionId or unique id8 prefix) for this new task.',
+            'Do not pass id/task.',
+            'is refused before side effects.',
+            'The system assigns its id `q<n>` and shows it on the panel; the receipt returns that id.',
             'export function nextQuestionId(sessionId)',
             'export function openTasksOfWorker(sessionId, childSessionId)',
-            'task-id-mismatch',
+            'dispatch-choice-conflict',
             'Task ${taskId} created.',
             'deadlineMs is required (a positive number of milliseconds) and has no default; nothing was registered.',
             'deadline-required',
@@ -2391,9 +2395,10 @@ process.exit(failures === 0 ? 0 : 1)
             'evicted at the ${MISSIONS_ITEMS_MAX}-entry ledger cap, or CLOSEd',
             'checking stays refused fail-closed (checking-needs-worker)',
             'armQuestionTimeoutSweep()',
-            # 2026-12-23 面板续派 bug：accepted 续派命中 answered 条目时回退 checking、worker 回 running；dropped 仍跳过。
-            "if (item.status === 'dropped') continue",
-            "item.status = 'checking'",
+            # 2026-12-30：accepted 续派只重开 open/checking 的那一条未结任务（taskId），
+            # answered/dropped 为终态绝不复活（修 send-after-close 放行）。
+            "if (item.status !== 'open' && item.status !== 'checking') continue",
+            "if (taskId !== '' && String(item.id) !== taskId) continue",
             # 2026-12-30 1.2.16 slice 5：需求实体 R（工具/状态机/持久化/归属/进度）+ [GATE] 发言闸门两套文案。
             "export const REQUIREMENT_TOOL = 'blackpig_requirement'",
             'export function requirementsOf(sessionId, warn)',
@@ -2423,8 +2428,8 @@ process.exit(failures === 0 ? 0 : 1)
             'requirement-text-required',
             'REQUIRED: the open/working requirement `r<n>` this task belongs to',
             # 2026-12-30 q60 / 1.2.17：question 描述与真实校验一致（root 必填；非 root 继承可省）。
-            'REQUIRED for the root coordinator: task-list entry id this worker answers (`q<n>`); missing → `question-required`',
-            'Non-root workers may omit it: the dispatch inherits the parent question when one exists',
+            'REQUIRED: the open/working requirement `r<n>` this task belongs to (pass it explicitly; there is no auto-pick).',
+            'REQUIRED: the open/working requirement `r<n>` this task belongs to',
             'taskItem.parent = requirementRow.id',
             'attachRequirementChild(sessionId, requirementRow.id, taskId, { warn })',
             # 2026-12-30（q55 / 1.2.17）：R/Q 编号只扫本会话（内存 + 本会话台账），parent 随 missions 台账持久化/恢复。
@@ -2846,7 +2851,7 @@ process.exit(failures === 0 ? 0 : 1)
                 [void]$worklogProblems.Add('缺 blackpig-task-occupancy.mjs（共享占用策略 helper）')
             } else {
                 $occText = Get-Content -LiteralPath $occPath -Raw -Encoding UTF8
-                foreach ($needle in @('TASK_OCCUPANCY_MAX_PCT = 65', 'export function normalizeTaskSlug', 'export function explicitTaskSlug', 'export function occupancyDecision', 'export function isTaskBoundToChild', 'export function childHasDifferentTask', 'export function rejectionMessage', 'const line = message.match(/(?:^|\n)[ \t]*TASK[ \t]*:[ \t]*([a-z0-9._-]{1,64})/)')) {
+                foreach ($needle in @('TASK_OCCUPANCY_MAX_PCT = 65', 'export function normalizeTaskSlug', 'export function questionTaskMatches', 'export function occupancyDecision', 'export function isTaskBoundToChild', 'export function childHasDifferentTask', 'export function rejectionMessage', 'It may finish work already bound to its task; use blackpig_start_task for a new worker.')) {
                     if (-not $occText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-occupancy.mjs 缺 $needle") }
                 }
                 if ($occText -match 'percent\s*<\s*65' -or $occText -match 'percent\s*<=\s*65') {
@@ -2929,13 +2934,13 @@ process.exit(failures === 0 ? 0 : 1)
             'export function settleWorkerBudget(childSessionId)',
             'export function coordinatorWakeText(record, overCount',
             'overCount >= OVER_LIMIT_WARN_COUNT',
-            'Over-limit ×${overCount} — reconsider estimate or split the brief.',
-            'Session over-limit stops: ${totalCount} — reconsider dispatch/budget.',
+            'Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big?',
+            'Session over-limit stops: ${totalCount} — this is a pattern, not a one-off. Before dispatching more, review your recent dispatches: budgets too low, briefs too broad or unclear, or too many workers at once?',
             'const overCount = (Number.isInteger(record.overLimitCount) ? record.overLimitCount : 0) + 1',
             'const totalCount = (Number.isInteger(state.overLimitTotal) ? state.overLimitTotal : 0) + 1',
             'record.overLimitCount = overCount >= OVER_LIMIT_WARN_COUNT ? 0 : overCount',
             'state.overLimitTotal = totalCount >= OVER_LIMIT_TOTAL_WARN ? 0 : totalCount',
-            '[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit}: 100% soft stops — review; add budget only if justified.',
+            '[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit} — worker stopped at 100% soft stop (${overCount} stops). Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big? Read its last report for what remains. Do not top up in small amounts and do not wait for a NEED.',
             'const deliverOverLimitReview = (record) => {',
             'const noteOverLimitStop = (record) => {',
             'if (overCount < OVER_LIMIT_WARN_COUNT && totalCount < OVER_LIMIT_TOTAL_WARN) return false',
@@ -2958,6 +2963,8 @@ process.exit(failures === 0 ? 0 : 1)
             'export function budgetHintText(',
             'export function budgetContractText(record)',
             '(cached input ~1/50)',
+            'Estimate the work before starting; if it will exceed this budget, do not wait for a 100% stop — report `NEED +n: reason` at the next checkpoint.',
+            'do not broaden the task or add unrequested work — if more scope is needed, say so first.',
             'Stop anytime if it is not enough; report `NEED +n: reason`',
             'Checkpoints at 20/40/60/80/100%; 80% warns on the last 20%; at 100% tools are blocked — stop with DONE or NEED +n: reason.',
             'export function budgetSegmentMilestones(oldLimit, add)',

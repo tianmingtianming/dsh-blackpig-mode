@@ -2,6 +2,16 @@
 
 本卡最近全文复核：2026-12-30
 
+## 2026-12-29（1.2.25：单一 `q<n>` 任务身份 / 一次报全错误 / requirement 两模式 / 超时通知 / 旧词清理）
+
+- **单一任务身份**：任务号只由系统分配 `q<n>`。`blackpig_start_task` 的 `items` 必须恰好一条 `{ text }`（自动 `q<n>`，拒绝 0 条/多条、拒绝手填 `items[].id`/`items[].task`）；删除模型可见的 `question` / `task` / `description` / `detail` 参数、`report_mode` 与 `TASK:` 行 task slug 解析；`blackpig-task-occupancy.mjs` 删 `taskSlugFromText` / `explicitTaskSlug` / `briefTaskSlug`，任务绑定只按 `q<n>`。
+- **start_task 校验**：新增 `validateStartTaskArgs`（零副作用）一次收集全部缺失/非法项，返回 `issues` + 可复制 `template`（`START_TASK_TEMPLATE_NEW` / `_REUSE`）；`brief` 三段校验复用 roster 的 `briefGaps` / `briefRefusal` / `inputPathsOf`（缺段 `brief-not-structured`、INPUT 不可解析 `input-paths-unparseable`）；`tools` 与 `reuse_worker` 二选一（冲突 `dispatch-choice-conflict`），`report_limit` / `budget.token_limit` / `deadlineMs` / `model_index` 无默认必填，多档模型 `reasoning_effort` 必填。
+- **requirement 两模式**：`blackpig_requirement({ text })` 新建 `r<n>`，`{ id, status, note? }` 更新；混用拒 `requirement-mode-conflict`（附两段 template），缺 `text` 拒 `requirement-text-required`。
+- **send_to_subagent**：删除 `question` 参数；`report_limit` 改为本次可选覆盖（省略沿用任务已存值）；仍只跟进 worker 唯一未结任务（无 `task-not-active`、多条 `task-ambiguous`）；去掉 `report-limit-required` 新工分支与 `question-task-mismatch`。
+- **超时通知**：`runQuestionTimeoutSweep` 首次命中向协调者 `followup` 一次 `[TIMEOUT]`（含 `q<n>`、worker id8、明确 worker 未停止），同一 `q/worker` 去重、发送失败不记账；状态仍只标 `timeout`，不停止 worker；定时器仍归 task-list 单槽。
+- **文案**：persona / GATE / scope / query / roster 拒绝与回执文案按 `q<n>`、`reuse_worker`、`tools`、`deferred` 需 `note` 等新契约改写；`[TIMEOUT]` 进 Speech gate 通知列表；query `near:"*"` 说明改为 running/known workers；`create`/`query` 回执去旧词。
+- **README / verify / check**：README 现行口径与迁移示例同步；`verify.ps1` / `check.ps1` 期望、needle、字节表同步（BOM 保留）。
+
 ## 2026-12-30（1.2.24：单 worker 写操作全免（含 pwsh）/ 2+ worker 恢复自动声明、删除豁免账本）
 
 - **单 worker 全免（q141）**：`blackpig-file-guard.mjs` 的 `soloWriteVerdict` 每次 `tools/pre-execute` 现算同树 running worker 数（除自己与根）；solo 时 `write`/`edit`/`apply_patch`/`delete`/`pwsh` 等所有写操作直接 `return next()` —— 不取票、不占锁、不调 scope、不记账。agents/status 读不到 ⇒ `'unknown'` 继续走闸（fail-closed）；root 仍不入闸。
@@ -14,7 +24,7 @@
 
 - **单 worker 豁免 / 2+ worker 上闸（q130）**：`blackpig-file-guard.mjs` 新增 `runningSiblingWorkers` / `soloWriteVerdict`，仅当同树内除自己与根外无 running worker（且未被标 dirty、无不可枚举豁免写）时，对 `write`/`edit`/`apply_patch`（`autoScopeTargetsFromArgs` 可推导）免声明、不占锁；每次 `tools/pre-execute` 现算不缓存；agents/status 形状读不到 ⇒ fail-closed 加闸。豁免写入经 `fs/*-intent` 记入 `bag.exemptWrites<root,key,{sid,kind,at,label}>`；第 2 个 worker 出现时 `promoteExemptLedger` 转正为 `bag.scope` claim（owner=原 worker，ticket=`exempt:<sid>`），`acquireScopeDirs` 冲突检查同时扫账本（对已写文件报 `scope-conflict` 带 holder），同 owner 转正不判冲突；在飞豁免写在 intent 阶段若已多写者则单目标试占（冲突抛 `scope-conflict`、成功 post-execute 释放）；旧 child idle/dead 账本降历史不阻塞新 child；disposed/teardown 清账本；intent 缺失/键失败标 root dirty 强制加闸。旧自动声明 `autoScopeDeclaration` 移除：多 worker 写工具必须显式 `blackpig_scope` 声明（单 child `pwsh` 仍 `scope-required`）；`blackpig_scope` 工具仍注册可用可 `drop`。文案压缩：`SCOPE_TOOL_DESCRIPTION` 1959→883、参数 schema 6 项 2713→623、`SHELL_DESC_PREFIX` 252→188、`SHELL_OPENING_HINT` 200→148，前缀/提示加 “when 2+ workers are active”；锚点/错误码/参数名/JSON 字段不变。`verify.ps1` 同步字节与 q130 断言。
 - **软停计数（q125）**：`blackpig-budget.mjs` 的 `enforceStop` 首次触发时 `overLimitCount++`/进程全局 `overLimitTotal++`（同一停重复事件不重复计；`addWorkerBudget` 不重置且清 `stopped`，续跑后再停计新一次；`resetWorkerBudget` 清零）；单 worker 3 次或全局 10 次时 `deliverOverLimitReview` 向协调者 followup `[BUDGET-WAKE]` 复查提醒，送达后清零对应计数，协调者离线时计数保留并在 `retryForAgent`/`agent/status` 重试；正常 100% 软停不额外提醒/ALERT。
-- **旧路径清理**：删除旧自动 BUDGET CHECK / 不可达唤醒路径的函数、常量与状态字段（旧协调者唤醒标记、提醒发送状态、待发标记、定时器与旧告警文案）；`coordinatorWakeText` 去旧失败分支，base 改 `…: 100% soft stops — review; add budget only if justified.`，全局句改 `Session over-limit stops: N — reconsider dispatch/budget.`；`verify.ps1` needle 同步/反断言，字节表同步。
+- **旧路径清理**：删除旧自动 BUDGET CHECK / 不可达唤醒路径的函数、常量与状态字段（旧协调者唤醒标记、提醒发送状态、待发标记、定时器与旧告警文案）；`coordinatorWakeText` 去旧失败分支，base/全局句改为「先复盘根因」口径（单 worker 停 `(<n> stops)` + 先复盘预算/方向与 brief、读最后报告、不小额补、不等 NEED；会话级为模式问题，先复盘近期派活预算/brief/并发）；`verify.ps1` needle 同步/反断言，字节表同步。
 - **验证**：单测 `budget-softstop.test.mjs` PASS（3 次/跨 worker 10 次/去重/清零/加预算不重置/离线重试）；未 commit、未发布、未安装、未重启。
 
 ## 2026-12-30（1.2.22 待发：派活预算契约 / 分段阈值 / 严格 100% 软停 / 面板活跃度排序）

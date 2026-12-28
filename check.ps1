@@ -462,12 +462,12 @@ if ($bundlePatchReadError -ne $null) {
     Report 'WARN' '6/7' 'keep' ('无法读取包内 cordis.patch.yml（" + $bundlePatchPath + "），可能被占用: ' + $bundlePatchReadError + ' —— 本项无法判断') -Hard
     [void]$script:hardReasons.Add('包内 cordis.patch.yml 无法读取（可能被占用），keep 无法判断')
 } elseif ($bundlePatchReadError -eq $null -and @($bundlePatchLines).Count -gt 0) {
-    if (@($bundlePatchLines | Where-Object { $_ -match '^\s*-\s*blackpig_query\s*$' }).Count -eq 0) {
-        Report 'FAIL' '6/7' 'keep' '包内 cordis.patch.yml 的 keep 段缺 blackpig_query（工具注册了也会被 keep 白名单拦掉）'
-        Write-Output '            处置: 在包的 cordis.patch.yml 的 keep: 列表里加一行 `- blackpig_query`。'
-        [void]$script:reasons.Add('keep 缺 blackpig_query')
+    $keepMissing = @(); foreach ($keepTool in @('blackpig_query', 'blackpig_requirement')) { if (@($bundlePatchLines | Where-Object { $_ -match ('^\s*-\s*' + [regex]::Escape($keepTool) + '\s*$') }).Count -eq 0) { $keepMissing += $keepTool } }; if ($keepMissing.Count -gt 0) {
+        Report 'FAIL' '6/7' 'keep' ('包内 cordis.patch.yml 的 keep 段缺 ' + ($keepMissing -join '/') + '（工具注册了也会被 keep 白名单拦掉）')
+        Write-Output ('            处置: 在包的 cordis.patch.yml 的 keep: 列表里逐行补上 ' + ($keepMissing -join ', ') + '。')
+        [void]$script:reasons.Add('keep 缺 ' + ($keepMissing -join '/'))
     } else {
-        Report 'OK' '6/7' 'keep' '包内 cordis.patch.yml 的 keep 段含 blackpig_query'
+        Report 'OK' '6/7' 'keep' '包内 cordis.patch.yml 的 keep 段含 blackpig_query / blackpig_requirement'
     }
 }
 

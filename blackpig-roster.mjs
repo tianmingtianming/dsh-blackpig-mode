@@ -89,7 +89,6 @@ import {
   isTaskBoundToChild,
   occupancyDecision,
   rejectionMessage,
-  questionTaskMatches,
 } from './blackpig-task-occupancy.mjs'
 import {
   bindDispatchSelection,
@@ -4139,12 +4138,11 @@ export function apply(ctx, config) {
     // 不合格的 question 只花一个回执，放过去则是「worker 跑完却不知道回答哪条」）。
     //
     // 身份分开：
-    //   · root（协调者，delegationDepth === 0）**必须**传 `question`，缺了拒
-    //     `question-required`、传了不存在拒 `question-unknown`；
+    //   · root（协调者，delegationDepth === 0）必须带任务 id `q<n>`（由 blackpig_start_task 内部传入）；
     //   · 非 root（worker 派孙代理）**允许不传**：沿 parentSessionId 往上找最近的、
     //     带 workers 条目的问题并继承。找不到 ⇒ 不登记、但仍派活（绝不拒活）。
     //     worker 就算显式传了 question，也只能在自己会话的清单里校验（通常没有 ⇒
-    //     `question-unknown`），这是有意的：worker 没有清单工具，正常路径是「不传」。
+    //     `dispatch-task-unknown`），这是有意的：worker 没有清单工具，正常路径是「不传」。
     const callerSessionId = callerSessionIdsOf(parent)[0] ?? ''
     const questionRaw = typeof args?.question === 'string' ? args.question.trim() : ''
     let questionId = questionRaw
@@ -4153,9 +4151,8 @@ export function apply(ctx, config) {
     if (questionId === '') {
       if (callerIsRoot(parent)) {
         return failure(
-          'question-required',
-          '`question` is required: the task-list entry id this worker answers (from `blackpig_start_task`, e.g. `q3`). ' +
-            'Call `blackpig_start_task` first if the list is empty, then resend with `question`.',
+          'task-id-required',
+          'No task id `q<n>` was supplied for this dispatch. Call `blackpig_start_task`: it creates the `q<n>` task and passes it internally.',
           { stop: true },
         )
       }
@@ -4171,14 +4168,14 @@ export function apply(ctx, config) {
       if (questionItem === undefined) {
         const known = questionIdsOf(callerSessionId)
         return failure(
-          'question-unknown',
-          `Unknown question id ${JSON.stringify(questionId)}: it is not in this session's task list` +
+          'dispatch-task-unknown',
+          `Unknown task id ${JSON.stringify(questionId)}: it is not in this session's task list` +
             (known.length > 0 ? ` (existing ids: ${known.join(', ')})` : ' (the list is empty)') +
-            '. Call `blackpig_start_task` with one `{ id, text }` per question, then dispatch with that id.',
+            '. Call `blackpig_start_task` to create the task (it assigns `q<n>`).',
           {
             stop: false,
-            nextAction: 'call blackpig_start_task to add this question, then resend this dispatch with its id in `question`',
-            degraded: ['question-unknown'],
+            nextAction: 'call blackpig_start_task; it creates the task and its q<n> id',
+            degraded: ['dispatch-task-unknown'],
           },
         )
       }
@@ -4267,7 +4264,7 @@ export function apply(ctx, config) {
           return failure(
             'reusable-worker-exists',
             `${reusable.length} reusable worker(s) exist. Check which one, if any, did related work ` +
-              'via blackpig_query({near:"<path>"}); pass reuseId or fresh.',
+              'via blackpig_query({near:"<path>"}); pass `reuse_worker` to reuse one, or omit `reuse_worker` and pass `tools` to start a new worker.',
             { stop: true, degraded: ['reuse-choice-required'] },
           )
         }
@@ -4291,7 +4288,7 @@ export function apply(ctx, config) {
           `${reusable.length} reusable worker(s) exist, ${related.length} touched this brief's INPUT` +
             ` (${strongCount} read/searched, ${weakOnlyCount} only wrote).` +
             '\ncandidates (id8 + hit path + kind):\n' + lines.join('\n') + '\n' +
-            'if none fit, pass `fresh: true`; to check who did this job use `blackpig_query({near:"<path>"})`.',
+            'if none fit, omit `reuse_worker` and pass `tools` for a new worker; to check who did this job use `blackpig_query({near:"<path>"})`.',
           { stop: true, degraded: ['reuse-choice-required'] },
         )
       }
@@ -4300,7 +4297,7 @@ export function apply(ctx, config) {
       if (hasReuse && hasFresh) {
         return failure(
           'reuse-choice-conflict',
-          'Pass either `reuseId` or `fresh: true`, not both.',
+          'Pass either `reuse_worker` or `tools`, not both.',
           { stop: true },
         )
       }
@@ -4340,7 +4337,7 @@ export function apply(ctx, config) {
           }
           const summary = [...counts.entries()].map(([kind, n]) => `${kind} x${n}`).join(', ')
           return `[REUSE-MISSED?] ${id8Of(item.id)} touched this brief's INPUT (${summary})` +
-            ' - if it is still the same job, prefer reuseId cold-resume; directory-only or parent-dir searches do not count.'
+            ' - if it is still the same job, prefer `reuse_worker`; directory-only or parent-dir searches do not count.'
         }).join('\n')
         // 有理由就留痕（不降级）；没给理由照常派活，但标出来让人看见这次绕过了复用。
         freshNeedsReason = freshReasonText === ''
@@ -4366,7 +4363,7 @@ export function apply(ctx, config) {
         } catch (error) {
           return failure(
             'reuse-id-unresolved',
-            `reuseId ${JSON.stringify(reuseId)} could not be resolved to one of your reusable workers: ` +
+            `reuse_worker ${JSON.stringify(reuseId)} could not be resolved to one of your reusable workers: ` +
               (error instanceof Error ? error.message : String(error)),
             { stop: true, degraded: ['reuse-id-unresolved'] },
           )
@@ -4375,7 +4372,7 @@ export function apply(ctx, config) {
         if (!knownIds.has(resolved.id)) {
           return failure(
             'reuse-id-unresolved',
-            `reuseId resolved to ${resolved.id}, which is not a reusable worker of this conversation.`,
+            `reuse_worker resolved to ${resolved.id}, which is not a reusable worker of this conversation.`,
             { stop: true },
           )
         }
@@ -4402,7 +4399,9 @@ export function apply(ctx, config) {
           if (openTaskIds.length > 0) {
             return failure(
               'worker-has-open-task',
-              `worker ${resolved.id} still has unfinished task(s) ${openTaskIds.join(', ')}; mark them answered/dropped with blackpig_progress_update first, or start a new worker with \`fresh: true\`. No message was sent and the worker was not woken.`,
+              `worker ${resolved.id} still has unfinished task(s) ${openTaskIds.join(', ')}: ` +
+                'to continue that task use `blackpig_send_to_subagent`; to start a new task, finish or drop the old one with ' +
+                '`blackpig_progress_update` first, then reuse this worker with `reuse_worker`. No message was sent and the worker was not woken.',
               { stop: false, presetId, degraded: ['worker-has-open-task'] },
             )
           }
@@ -4419,18 +4418,6 @@ export function apply(ctx, config) {
               'reuse-task-occupancy-blocked',
               rejectionMessage({ code: 'reuse-task-occupancy-blocked', action: 'start a new task', worker: resolved.id, pct: decision.percent }),
               { stop: false, presetId, degraded: ['reuse-task-occupancy-blocked'] },
-            )
-          }
-        }
-
-        // A new task must be registered on the named question before sending.
-        // The durable task id comes from `task`, never from a keyword in prose.
-        if (!boundTask && questionId !== '') {
-          if (!questionTaskMatches(questionOwnerSessionId, questionId, taskSlug)) {
-            return failure(
-              'question-task-mismatch',
-              `question ${questionId} is not registered for task ${taskSlug}. Register the question with its durable task id before assigning a reused worker; no message was sent.`,
-              { stop: false, presetId, degraded: ['question-task-mismatch'] },
             )
           }
         }
@@ -4457,14 +4444,14 @@ export function apply(ctx, config) {
             return failure(
               'reuse-mode-mismatch',
               `worker ${resolved.id} is ${workerModeLabel}; you passed ${requestedModeLabel}.` +
-                '`blackpig_send_to_subagent` cannot change mode: either point reuseId at ' +
-                `a ${workerModeLabel} worker, or start a new ${requestedModeLabel} with \`fresh:true\`.`,
+                '`blackpig_send_to_subagent` cannot change mode: either pass `reuse_worker` for ' +
+                `a ${workerModeLabel} worker, or start a new ${requestedModeLabel} worker with \`tools\` (omit \`reuse_worker\`).`,
               {
                 stop: false,
                 presetId: presetIdRaw,
                 nextAction:
-                  `pick one: (1) point reuseId at a ${workerModeLabel} worker;` +
-                  `(2) pass \`fresh: true\` to start a new ${requestedModeLabel} worker (do not also pass reuseId).`,
+                  `pick one: (1) pass \`reuse_worker\` with a ${workerModeLabel} worker;` +
+                  `(2) omit \`reuse_worker\` and pass \`tools\` to start a new ${requestedModeLabel} worker.`,
                 degraded: ['reuse-mode-mismatch'],
               },
             )
@@ -4526,12 +4513,12 @@ export function apply(ctx, config) {
               registered +
               '). Cold-resume would use it, so this turn would end in `NO_ADAPTER`; **no message was sent** and ' +
               'the worker was not woken.' +
-              'suggested action: **pass `fresh: true` to start a new worker** (it inherits your current provider);' +
+              'suggested action: **omit `reuse_worker` and pass `tools` to start a new worker** (it inherits your current provider);' +
               "to keep this worker's context, first switch it to a currently available provider (reselect the model in its own session), then reuse it.",
             {
               stop: false,
               presetId,
-              nextAction: 'pass `fresh: true` (not both reuseId/fresh); or reselect a registered provider in the original worker\'s session, then reuse it with `reuseId`.',
+              nextAction: 'omit `reuse_worker` and pass `tools` for a new worker; or reselect a registered provider in the original worker\'s session, then reuse it with `reuse_worker`.',
               degraded: ['reuse-provider-unavailable'],
             },
           )
@@ -4736,11 +4723,11 @@ export function apply(ctx, config) {
               `target worker ${resolved.id} ended with an error within ${watched.waitedMs} ms: ` +
                 `${codeLabel} ${messageLabel}；` +
                 `messageId=${sent.messageId} only proves the message reached the inbox, not that a turn ran.` +
-                "use `fresh: true` instead (or fix that provider's quota / credentials) and dispatch again.",
+                "omit `reuse_worker` and pass `tools` to start a new worker instead (or fix that provider's quota / credentials) and dispatch again.",
               {
                 stop: false,
                 presetId,
-                nextAction: 'pass `fresh: true` to dispatch again; or fix that provider\'s credentials / quota first, then reuse it with `reuseId`.',
+                nextAction: 'omit `reuse_worker` and pass `tools` to dispatch a new worker; or fix that provider\'s credentials / quota first, then reuse it with `reuse_worker`.',
                 degraded: ['reuse-turn-errored'],
               },
             )
@@ -5544,10 +5531,11 @@ export function apply(ctx, config) {
       name: QUERY_TOOL_NAME,
       description:
         'Read-only. ' +
-        'No arguments/`{}` returns a one-line hint when the tool/skill index is already in context; `refresh:true` forces the full index. Otherwise returns the full global tool/skill index (injected at first turn; may capture and write the tools cache). ' +
-        '`near: <absolute path>` finds workers touching it; `near:"*"` lists workers below 65% context. ' +
-        '`detail: <id>` returns a worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, marked `[truncated: ...]`) and ctx; ' +
-        'never re-dispatch to re-read. `search: <keyword>` searches your own history, not files. ' +
+        'No arguments/`{}`: returns a one-line hint when the tool/skill index is already in context, otherwise the full global tool/skill index (injected at first turn; may capture and write the tools cache). ' +
+        '`refresh:true` always returns the full index. ' +
+        '`near: <absolute path>` finds workers touching it; `near:"*"` lists all workers currently running / known (unlisted workers remain addressable by their full `childSessionId` in `blackpig_send_to_subagent`/`start_task`). ' +
+        '`detail: <id>` returns a worker\'s LAST report (over 64 KB: first 32 KB + last 4 KB, marked `[truncated: ...]`) and ctx; never re-dispatch to re-read. ' +
+        '`search: <keyword>` searches your own history, not files. ' +
         'Precedence: detail → search → near → tool index.',
       parameters: {
         type: 'object',
@@ -5561,7 +5549,7 @@ export function apply(ctx, config) {
             type: 'string',
             description:
               'Absolute path; bidirectional prefix matching (a file matches workers recording its parent directory). ' +
-              '`*` lists workers below 65% context. Optional; empty falls back to the roster response; relative/non-string is refused.',
+              '`*` lists running/known workers. Optional; empty falls back to the roster response; relative/non-string is refused.',
           },
           detail: {
             type: 'string',
