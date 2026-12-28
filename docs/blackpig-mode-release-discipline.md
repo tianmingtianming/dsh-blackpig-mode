@@ -1,4 +1,4 @@
-关键词:dsh-blackpig-mode, 默认 patch, 版本不可覆盖, annotated tag, 干净源码 tgz, npm publish, 重装重启, verify.ps1, 常见坑
+关键词：dsh-blackpig-mode, 默认 patch, 版本不可覆盖, annotated tag, 干净源码 tgz, npm publish, 重装重启, verify.ps1, 常见坑
 
 # 黑猪模式插件发布纪律(dsh-blackpig-mode)
 
