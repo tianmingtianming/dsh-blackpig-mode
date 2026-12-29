@@ -2,6 +2,16 @@
 
 本卡最近全文复核：2026-12-30
 
+## 2026-12-29（1.2.27：提醒卡片化 / 校验拒绝 isError / 预算收口提示 / query 空结果冷却）
+
+- **提醒卡片化**：`blackpig-budget.mjs` 的 `noticeMessage` 改为 `source: { kind: 'blackpig-budget', form: 'notice' }`（`[BUDGET-ALERT]` 与 `[BUDGET-WAKE]` 共用）；`blackpig-task-list.mjs` 的 `[TIMEOUT]` followup 改为 `kind: 'blackpig-timeout'`，同文件 `[IDLE-CHECK]` 短唤醒改为 `kind: 'blackpig-idle-check'`，均带 `form: 'notice'`。worker 内部 steer 不变；`humanMessageTextOf` 对非 `user` kind 照旧返回空串，watchdog 的 `parentFactsOf` 仍按正文 `[SETTLE-MISSED]` 认回执，file-guard/msg-ack 无 source.kind 识别逻辑。
+- **file-info**：`{list:true, path, paths:[]}` 的空数组 `paths` 视为未传，不再报 `not both`；真冲突报错附 metadata(`paths`) 与 listing(`path`+`list:true`) 示例；metadata 模式空 `paths` 仍拒。
+- **失败步骤闸门文案**：`guard-v10.mjs` 的 `failedStepDenialReason` 指明这是主代理自己某步失败导致的阻塞，先修正参数重调原工具；派子代理不能解除该阻塞（`${tool}`/`${code}` 占位符与顺序不变）。
+- **start_task 拒绝 isError**：`blackpig_start_task` 校验拒绝（`reasoning-effort-invalid` / `dispatch-choice-conflict` / brief 缺失等）改为抛出错误，宿主结果 `isError=true`；`blackpig_start_task` 在 `FAILED_STEPS_EXEMPT` 内，不触发 blocked-step 闸门，修正后立即重发可用。成功回执对同 `requirement` 下同/近似文本或近期（1h）因预算 dropped 的任务追加 `[NOTE]` 提醒（优先 `reuse_worker`/续用或给足预算），不拒绝调用。
+- **提示与规则**：协调者 persona 补预算按任务类型估算（不写死数字）、80% 必需交付 OUT、NEED 一次批够、同 worker 连续 2 次 NEED 无产物就停、预算 dropped 优先 `reuse_worker`、`update_goal` complete/blocked 仅直接人类回合或当前 goal round；`budgetContractText` 与 80% `budgetReminderText` 改按 FILE/CONCLUSION 类型收口（文件→当前可用版本；结论→已有结论+证据+未决项），`[BUDGET]` 与 `NEED +n: reason` 保留；预算闸门逻辑未改。
+- **blackpig_query detail 冷却**：同调用方会话 + 同 worker 的 detail 在 30s 内重复且上次结果无文本（无 assistant 回复或最后报告无 text）时返回缓存结果并附一行英文提示（刚查过、无新内容，稍后或换方式）；有文本结果不缓存不拦；缓存为模块级 Map，按 30s TTL 剪枝、上限 200。
+- **版本/文档/校验**：`package.json` 1.2.27；README 现行口径与安装命令更新；`verify.ps1` 字节表与文案断言、`check.ps1` 同步。
+
 ## 2026-12-29（1.2.26：超限计数按会话树隔离）
 
 - **`overLimitTotal` 按会话树隔离**：`blackpig-budget.mjs` 删除进程级全局 `overLimitTotal`，改为按协调者会话 id 分桶的 `overLimitBySession`（`overLimitTotalOf` / `setOverLimitTotalOf`，键取 worker 的 `callerSessionId`）；新会话从 0 开始，送达 `[BUDGET-WAKE]` 只清对应会话树桶，单 worker 3 次与会话树 10 次阈值不变；旧进程内状态里的 `overLimitTotal` 字段在读取时迁移删除（不崩溃）；`Session over-limit stops: N` 文案不变。

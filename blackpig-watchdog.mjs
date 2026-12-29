@@ -1040,8 +1040,8 @@ function noticeText(childId, silentMs) {
  * （`dsh-llm/src/message.ts` 的 `createMessage()`），运行时形状就是
  * `{ id, role: 'user', content, source }`。这里按同一形状手搓，`id` 自己生成。
  *
- * `source.kind` 用 `'user'`：消息本来就是 user 角色（followup 的入参类型），用宿主
- * 没注册过的自定义 kind 只会让客户端渲染器多一条未知分支。
+ * `source.kind` 用 `'blackpig-watchdog'` + `form: 'notice'`：与 crash-reconcile 同款，
+ * 让宿主把提醒渲染成 notice 卡片；自己人仍按正文 `[SETTLE-MISSED]`/`[CTX-HIGH]` 标记认回执。
  *
  * @param text - 已压到上限内的正文。
  * @returns 一条可交给 `Agent.followup()` 的消息。
@@ -1056,7 +1056,7 @@ function noticeMessage(text) {
   if (typeof id !== 'string' || id === '') {
     id = `bp-watchdog-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
   }
-  return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
+  return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'blackpig-watchdog', form: 'notice' } }
 }
 
 /**
@@ -1588,7 +1588,7 @@ async function captureLastReport(ctx, warn, parentId, childId, stopReason, at, r
             id: `bp-report-limit-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
             role: 'user',
             content: [{ type: 'text', text: String(limitVerdict.message ?? '') }],
-            source: { kind: 'user' },
+            source: { kind: 'blackpig-watchdog', form: 'notice' },
           })
           delivered = true
         } else {
@@ -1700,8 +1700,8 @@ async function settleQuestionFromReport(ctx, warn, parentId, childId, stopReason
  *   ① **宿主自己的结算**：`user/message.source.kind === 'subagent-settled'`
  *      且 `source.senderSessionId` 是子会话 id（判据逐字取自
  *      `dsh-subagent/src/continuation-messages.ts:169-173`）⇒ 这条账根本不用补。
- *   ② **本模块补发的那条**：`source.kind` 是 `'user'`（`noticeMessage()` 手搓的
- *      形状），所以只能靠正文认 —— `[SETTLE-MISSED] 工人 <前8位>`。**这是回执**：
+ *   ② **本模块补发的那条**：`source.kind` 是 `'blackpig-watchdog'`（`noticeMessage()` 手搓的
+ *      形状），仍靠正文标记认 —— `[SETTLE-MISSED] 工人 <前8位>`。**这是回执**：
  *      有了它才算「followup 真的进了父日志」，而不是「followup 没抛异常」。
  *
  * 读 `agent.session.snapshotEvents()`（活对象的完整日志）；拿不到就退回

@@ -2506,6 +2506,24 @@ function newTaskOccupancyOf(ctx, childId) {
 /** `detail` 返回正文的上限（UTF-8 字节）：超了做「开头 + 结尾」的结构化截断。 */
 const QUERY_DETAIL_MAX_BYTES = 64 * 1024
 
+/** 1.2.27: repeated `detail` reads for the same worker/query within this window reuse the last empty result. */
+const QUERY_DETAIL_COOLDOWN_MS = 30 * 1000
+const queryDetailCache = new Map()
+
+/** Remember an empty detail result for the cooldown; a non-empty report clears the entry. */
+function rememberQueryDetail(key, message, empty) {
+  if (!empty) {
+    queryDetailCache.delete(key)
+    return
+  }
+  const now = Date.now()
+  for (const [cachedKey, entry] of queryDetailCache) {
+    if (now - entry.at >= QUERY_DETAIL_COOLDOWN_MS) queryDetailCache.delete(cachedKey)
+  }
+  queryDetailCache.set(key, { at: now, empty: true, message })
+  while (queryDetailCache.size > 200) queryDetailCache.delete(queryDetailCache.keys().next().value)
+}
+
 /** 截断时保留的开头 / 结尾字节数（结论通常落在最后一段，所以两边都要留）。 */
 const QUERY_DETAIL_KEEP_HEAD = 32 * 1024
 const QUERY_DETAIL_KEEP_TAIL = 4 * 1024
@@ -2999,6 +3017,15 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
       nextAction: 'call blackpig_query with near:"*" to see ids, then pass detail: "<full id>"',
     }
   }
+  const detailCacheKey = `${sessionIdOfAgent(sender)}\u0000${childId}`
+  const cachedDetail = queryDetailCache.get(detailCacheKey)
+  if (cachedDetail !== undefined && cachedDetail.empty === true && Date.now() - cachedDetail.at < QUERY_DETAIL_COOLDOWN_MS) {
+    return {
+      ok: true,
+      message: cachedDetail.message +
+        '\n(just checked: the same worker and detail were read under 30s ago and the last report had no text — no new content; try again later or use another method.)',
+    }
+  }
   let session
   try {
     session = await sessionQuery.readSession(childId)
@@ -3039,14 +3066,17 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
     else ctxText = 'unknown (worker ended; no usage/contextWindow in its log)'
   }
   if (!last.found) {
+    const message = `${childId} — no assistant reply yet (the worker has not produced an assistant message). ctx: ${ctxText}\n${lastTurnLine}` +
+      (budgetLine === '' ? '' : `\n${budgetLine}`)
+    rememberQueryDetail(detailCacheKey, message, true)
     return {
       ok: true,
-      message: `${childId} — no assistant reply yet (the worker has not produced an assistant message). ctx: ${ctxText}\n${lastTurnLine}` +
-        (budgetLine === '' ? '' : `\n${budgetLine}`),
+      message,
     }
   }
   if (last.skipped > 0) notes.push(`(skipped ${last.skipped} non-text block(s) in that last message)`)
-  const body = last.text.trim() === '' ? '(that last message contains no text block)' : last.text
+  const emptyReport = last.text.trim() === ''
+  const body = emptyReport ? '(that last message contains no text block)' : last.text
   const formatLine = last.text.trim() === '' ? '' : reportFormatLine(last.text)
   // 2026-12-11（C3）：台账里这条活的用量（took / wrote / read / ctx）。取不到的项不出现。
   let metricLines = []
@@ -3072,7 +3102,9 @@ async function queryWorkerDetail(ctx, id, sender, signal) {
     ...(formatLine === '' ? [] : [formatLine]),
   ]
   if (notes.length > 0) lines.push(notes.join(' '))
-  return { ok: true, message: lines.join('\n') }
+  const message = lines.join('\n')
+  rememberQueryDetail(detailCacheKey, message, emptyReport)
+  return { ok: true, message }
 }
 
 /**

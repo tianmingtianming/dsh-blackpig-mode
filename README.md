@@ -42,7 +42,7 @@
 - **面板把状态说人话**：根会话右上标题栏有「会话」入口，点开显示已派活任务、worker 真实状态、token 用量 / 额度与 usage 缺失标记（不再显示依据 / 理由或明细 metrics）；原始请求只在任务台账内部用于关联，面板不显示该字段或请求正文。进行中、待派活、待用户、已暂缓、已回报·待验收、失败、超时、已完成、已放弃各有独立标签；空报告、回报异常、超时不会伪装成成功；超时只是「未回报」标记，worker 可能仍在运行，不会显示成已停止。每个 worker 行有「打开会话」按钮（走宿主界面导航打开该子会话，不发送消息、不中断、不调档）。摘要统一给未结、进行中任务、运行中 worker、超时标记 worker、已完成、已放弃六项计数。任务按显示分组排列：未决任务恒在已关闭（已完成/已放弃）之前，组内新建的在前；这只是一份显示副本，不改源顺序、ID、计数或存储。 〔2026-12-27 改·事实〕
 - **窄屏与拥挤时让位**：标题栏空间不足时，黑猪只缩小自己的入口（先变状态圆点，再在会挡住原生按钮时把自己的入口移到底部「子代理」菜单里的「会话面板」动作）；空间恢复自动回到标题栏，不隐藏或挪动其他按钮。展开面板后尺寸变化会重算位置，不重复挂载。
 
-### 现行口径（1.2.26，2026-12-29）
+### 现行口径（1.2.27，2026-12-29）
 
 - 工具面：`blackpig_start_task` 是新建任务与首次派活的唯一入口（`blackpig_new_task_list` 的正式改名），`blackpig_subagent_preset` 已删除；新增 `blackpig_requirement`（需求 R 台账）；`blackpig_query` / `blackpig_send_to_subagent` / `blackpig_progress_update` / `blackpig_stop_subagent` 保留。协调者不再放行 `timeline_*`（1.2.16 已移除）；`todo_write` 指令已移除。
 - 需求 R 与归属：用户消息先 `blackpig_requirement({ text })` 建 `r<n>`（内存 + 台账已有最大值 +1 续号，跨重启），`blackpig_start_task` 的 `requirement` 必填（未传拒 `requirement-required`、未知 `requirement-unknown`、已结 `requirement-closed`，均零副作用）；子任务 `q<n>` 自动编号并挂到该 R 的 `children`；`blackpig_requirement({ id, status, note? })` 改状态 `open | working | done | blocked`。
@@ -54,9 +54,9 @@
 - **Timeline 提示在黑猪侧屏蔽（1.2.19）**：不关闭 Timeline 插件、不改其它模式。黑猪 preset 的 `section-mute` 在模型提示面静音全局 `timeline:planning`（协调者 `## Task planning with Timeline` / worker `## Shared task planning` 同一段），并在 preset scope 用同名空 context 遮蔽 `timeline:state` / `timeline:maintenance` 两个 required runtime-context；`system-prompt/assemble` 漏斗同时过滤 `decision.sections` 与 `decision.contexts`。chat 等未挂 `section-mute` 的模式不受影响。
 - 下文 `已发布的能力` 中 1.2.13 及更早段落与各历史版本小节是发布时点的记录，旧参数名只在历史语境出现；本节是现行契约。 〔2026-12-30 改·事实〕
 
-### 已发布的能力与 1.2.26 当前版本
+### 已发布的能力与 1.2.27 当前版本
 
-当前版本为 **1.2.26**：1.2.26 超限计数按会话树隔离（`overLimitTotal` 进程全局 → 每协调者会话分桶）；1.2.25 单一 `q<n>` 任务身份、`blackpig_start_task` 一次报全必填项、`blackpig_requirement` 两模式、超时 `[TIMEOUT]` 通知与旧词清理；1.2.24 单 worker 写操作全免、2+ worker 恢复 write/edit/apply_patch 自动声明；1.2.20 起 section-mute 改白名单，1.2.21 去掉 `llm/stream` 后置文本丢弃改 soft 发言提示，1.2.22 / 1.2.23 重做预算提醒并删除旧自动 BUDGET CHECK；1.2.19 的用户回合 `[GATE]`、面板进度（2/4）与 R 芯片在跑计数，1.2.16 的需求 R、任务归属、`reuse_worker`、面板 v2、模型池与会话级勾选、`effective` 预算折算、Speech gate 均保留；细节见各节与 `CHANGELOG.md`。 〔2026-12-29 改·事实〕
+当前版本为 **1.2.27**：1.2.27 提醒卡片化（budget/timeout/idle-check followup 用自定义 `source.kind` + `form:'notice'`）、file-info 空 `paths` 容忍、失败步骤拒绝文案、`blackpig_start_task` 校验拒绝 `isError=true` 与重复/预算 dropped 提醒、预算按 OUT 类型收口提示、`blackpig_query` detail 30s 空结果冷却、`update_goal` 回合限制提示；1.2.26 超限计数按会话树隔离（`overLimitTotal` 进程全局 → 每协调者会话分桶）；1.2.25 单一 `q<n>` 任务身份、`blackpig_start_task` 一次报全必填项、`blackpig_requirement` 两模式、超时 `[TIMEOUT]` 通知与旧词清理；1.2.24 单 worker 写操作全免、2+ worker 恢复 write/edit/apply_patch 自动声明；1.2.20 起 section-mute 改白名单，1.2.21 去掉 `llm/stream` 后置文本丢弃改 soft 发言提示，1.2.22 / 1.2.23 重做预算提醒并删除旧自动 BUDGET CHECK；1.2.19 的用户回合 `[GATE]`、面板进度（2/4）与 R 芯片在跑计数，1.2.16 的需求 R、任务归属、`reuse_worker`、面板 v2、模型池与会话级勾选、`effective` 预算折算、Speech gate 均保留；细节见各节与 `CHANGELOG.md`。 〔2026-12-29 改·事实〕
 
 ### 亮点（为什么用黑猪）
 
@@ -159,13 +159,13 @@ o-mode-covers`。
 
 ## 开始使用
 
-环境：DeepSeek Harness（DSH）桌面版，已验证 0.4.0-rc.1；版本号 `1.2.26`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
+环境：DeepSeek Harness（DSH）桌面版，已验证 0.4.0-rc.1；版本号 `1.2.27`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
 
 ```powershell
 # 主源（npm）
-dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.26
-# 备用（GitHub Release v1.2.26）
-dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.26/dsh-blackpig-mode-1.2.26.tgz
+dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.27
+# 备用（GitHub Release v1.2.27）
+dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.27/dsh-blackpig-mode-1.2.27.tgz
 ```
 
 安装后从 DSH 窗口选择「黑猪模式」根会话。第一次使用建议先问一个普通问题确认对话正常，再让它派一个只读核对任务，观察面板中的任务状态、worker 状态和报告。更新包后通常需要关闭并重开 DSH 窗口；重启由用户自行决定，升级前先备份 profile 与旧包。

@@ -126,11 +126,11 @@ $expected = [ordered]@{
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    = 52942  # 2026-12-30 实测（q103 / 1.2.22：persona 去重压缩 8869→6067 字符；skipSizeCheck）
+    'cordis.patch.yml'    = 55642  # 2026-12-29 实测（1.2.27：persona 补预算收口/update_goal 提示；skipSizeCheck）
     'blackpig-subagent-model.mjs' = 56838  # 2026-12-30 实测（1.2.16 slice 6：poolSelection 每会话模型池选择 + set-selection RPC）
     'client.js'           = 122837  # 2026-12-30 实测（q68 / 1.2.19：R 卡芯片显示实际在跑子任务数）
-    'guard-v10.mjs'       = 216738  # q48 实测（DEFAULT_KEEP 移除 5 个 timeline_*）
-    'blackpig-roster.mjs' = 279590  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径；派活拒绝指路）
+    'guard-v10.mjs'       = 216833  # 2026-12-29 实测（1.2.27：failedStepDenialReason 文案）
+    'blackpig-roster.mjs' = 281017  # 2026-12-29 实测（1.2.27：detail 30s 空结果冷却）
     'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
@@ -138,21 +138,21 @@ $expected = [ordered]@{
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  30842  # 2026-12-30 实测（q103 / 1.2.22：CONTEXT-STATE 文案压缩；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 3079  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 190067  # 2026-12-30 实测（q111 / 1.2.22 修：requirement 输出 schema 补 lastActivityAt）
-    'blackpig-budget.mjs' = 48366  # 2026-12-29 实测（1.2.26：overLimitTotal 进程全局 → overLimitBySession 按会话树隔离；会话级 10 次/单 worker 3 次不变；旧 global 字段迁移删除）
+    'blackpig-task-list.mjs' = 192785  # 2026-12-29 实测（1.2.27：校验拒绝 throw isError；重复/预算 dropped 提醒；idle/timeout notice kind）
+    'blackpig-budget.mjs' = 48701  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form；80% OUT 收口文案）
     'blackpig-coverage-gate.mjs' = 14547  # 2026-12-30 实测（q103 / 1.2.22：GATE_MESSAGE 压缩）
-    'blackpig-msg-ack.mjs' =  32973  # 2026-12-27 实测（1.2.16 slice 4：不再注入 MSG-ACK-WAKE，仅内部记录）
+    'blackpig-msg-ack.mjs' =  33001  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
     'blackpig-crash-reconcile.mjs' = 60037  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
-    'blackpig-file-guard.mjs' = 213276  # 2026-12-30 实测（q143 / 1.2.24：补回多文件→声明目录提示；单 worker 全免含 pwsh）
+    'blackpig-file-guard.mjs' = 213307  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
-    'blackpig-watchdog.mjs'   = 148305  # 2026-12-27 实测（1.2.10：ctx-high context required）
+    'blackpig-watchdog.mjs'   = 148396  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
     'subtalk.mjs'         = 86269  # 2026-12-30 实测（q143 / 1.2.24：budget_add 文案对齐 100% 软停/3·10 计数）
-    'file-info.mjs'       = 40201  # 2026-12-27 实测（1.2.10：工具文案压缩）
+    'file-info.mjs'       = 40436  # 2026-12-29 实测（1.2.27：list+paths:[] 容忍与示例文案）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'package.json'        = 1902  # 2026-12-29 实测（1.2.26：version=1.2.26）；files[] 29 项；无 BOM
-    'README.md'           = 49678  # 2026-12-29 实测（1.2.26：现行口径与版本号；skipSizeCheck）
-    'CHANGELOG.md'        = 206403  # 2026-12-29 实测（1.2.26 变更说明；skipSizeCheck）
+    'package.json'        = 1902  # 2026-12-29 实测（1.2.27：version=1.2.27）；files[] 29 项；无 BOM
+    'README.md'           = 50046  # 2026-12-29 实测（1.2.27：现行口径与版本号；skipSizeCheck）
+    'CHANGELOG.md'        = 209125  # 2026-12-29 实测（1.2.27 变更说明；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -748,7 +748,11 @@ $personaNeedles = @(
     'Call `blackpig_query()` only for a missing/stale index'
     # 2026-12-30 q45：预算句最短同义（数字已折算、正常按它估预算）。
     # 2026-12-30：预算估偏乐观，按读+改+测估、宁可给宽（省一次停摆比多给预算便宜）。
-    'Budget = effective tokens (cache hits already discounted ~1/50). Budget estimates run optimistic: size for reading, editing and testing — not the happy path — and lean generous; a stalled worker costs more than a slightly larger budget.'
+    'Budget = effective tokens (cache hits already discounted ~1/50). Estimate by task type: read-only investigation vs write/change (include verification); when unsure, estimate wide and split the task; split mixed tasks into two.'
+    'At 80% the worker must deliver the OUT items — file: current usable version; conclusion: existing conclusions + evidence + open items — and stop expanding scope.'
+    'if the same worker reports NEED twice with no product, stop adding and cut scope.'
+    'A task dropped for budget: reuse that worker first (reuse_worker); if a new worker is needed, the brief must name what already exists and must not redo it.'
+    '`update_goal` complete/blocked is allowed only in a direct human turn or the current goal round (you have no such tool here).'
     # 2026-12-30：人格末尾补"brief 要清晰且范围收紧，预算是范围上限不是消费目标"。
     '**Write a clear, tightly scoped brief** — vague or broad briefs let workers wander and burn the budget. The budget is a scope cap, not a target to spend: keep the brief to the task at hand.'
     'Money and confusion go to the user.'
@@ -2971,7 +2975,9 @@ process.exit(failures === 0 ? 0 : 1)
             'Estimate the work before starting; if it will exceed this budget, do not wait for a 100% stop — report `NEED +n: reason` at the next checkpoint.',
             'do not broaden the task or add unrequested work — if more scope is needed, say so first.',
             'Stop anytime if it is not enough; report `NEED +n: reason`',
-            'Checkpoints at 20/40/60/80/100%; 80% warns on the last 20%; at 100% tools are blocked — stop with DONE or NEED +n: reason.',
+            'Checkpoints at 20/40/60/80/100%; at 80% deliver what OUT requires — file: current usable version; conclusion: conclusions + evidence + open items — and stop expanding scope; ',
+            'at 100% tools are blocked — stop with DONE or NEED +n: reason.',
+            'deliver what OUT requires now — file: current usable version; conclusion: conclusions + evidence + open items — ',
             'export function budgetSegmentMilestones(oldLimit, add)',
             'export function budgetMilestonesOf(record)',
             'export function budgetNewMilestones(record)',

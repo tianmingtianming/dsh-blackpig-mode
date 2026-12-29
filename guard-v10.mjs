@@ -1766,8 +1766,8 @@ function failedStepDenialReason(entry) {
   const code = typeof entry?.code === 'string' && entry.code !== '' ? entry.code.slice(0, 60) : 'unknown-failure'
   return (
     `this dispatch was refused: no worker was created (0). ` +
-    `the failed \`${tool}\` step (\`${code}\`) blocked it; what was blocked is **this** call. ` +
-    'fix: copy the raw error into the brief\'s INPUT and have a capable worker retry; ' +
+    `your own \`${tool}\` step failed (\`${code}\`) and blocked this call: this is the main agent's own failed step, not the worker's. ` +
+    'fix: correct the arguments and retry the original tool first; dispatching a subagent cannot unblock the main agent\'s own failed step. ' +
     'if you cannot, stop and report "unfinished + evidence" to the user. Pasted text without a dispatch is not handling it.'
   )
 }

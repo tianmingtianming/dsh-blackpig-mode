@@ -340,8 +340,12 @@ function parseArgs(args) {
   // 2026-12-01：recursive 参数及其类型校验已删除；不再接受该键。
 
   if (args.list === true) {
-    if (args.paths !== undefined) {
-      throw new Error(`${TOOL_NAME}: pass either "paths" (metadata) or "path" (listing), not both`)
+    const emptyPaths = Array.isArray(args.paths) && args.paths.length === 0
+    if (args.paths !== undefined && !emptyPaths) {
+      throw new Error(
+        `${TOOL_NAME}: pass either "paths" (metadata) or "path" with "list":true (listing), not both. ` +
+        'Examples: metadata {"paths":["C:\\\\dir\\\\file.md"]}; listing {"path":"C:\\\\dir","list":true}',
+      )
     }
     if (args.path !== undefined && (typeof args.path !== 'string' || args.path.trim() === '')) {
       throw new Error(`${TOOL_NAME}: "path" must be a non-empty string when "list" is true`)

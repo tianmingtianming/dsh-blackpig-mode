@@ -581,7 +581,8 @@ export function budgetContractText(record) {
     'Estimate the work before starting; if it will exceed this budget, do not wait for a 100% stop — report `NEED +n: reason` at the next checkpoint. ' +
     'Stay within the brief\'s scope; do not broaden the task or add unrequested work — if more scope is needed, say so first. ' +
     'Stop anytime if it is not enough; report `NEED +n: reason` (the brain will budget_add and continue the same q). ' +
-    'Checkpoints at 20/40/60/80/100%; 80% warns on the last 20%; at 100% tools are blocked — stop with DONE or NEED +n: reason.'
+    'Checkpoints at 20/40/60/80/100%; at 80% deliver what OUT requires — file: current usable version; conclusion: conclusions + evidence + open items — and stop expanding scope; ' +
+    'at 100% tools are blocked — stop with DONE or NEED +n: reason.'
   )
 }
 
@@ -640,8 +641,9 @@ export function budgetReminderText(record, milestone) {
   if (pct >= 80) {
     return (
       `[BUDGET] ${pct}% checkpoint: ${figures.text} (${rem} left). Last 20% of this segment; ` +
-      `without budget_add you will be hard-stopped at 100%. Finish only if certain, else stop now and report ` +
-      `NEED +n: reason.${checkLine}`
+      `deliver what OUT requires now — file: current usable version; conclusion: conclusions + evidence + open items — ` +
+      `and stop expanding scope. Without budget_add you will be hard-stopped at 100%; ` +
+      `else stop and report NEED +n: reason.${checkLine}`
     )
   }
   return (
@@ -745,7 +747,7 @@ export function apply(ctx, config) {
     }
   }
 
-  /** Build a normal user-role followup message for waking the coordinator. */
+  /** Build a user-role notice message (custom kind + form 'notice' so the host renders it as a notice) for waking the coordinator. */
   const noticeMessage = (text) => {
     let id
     try {
@@ -756,7 +758,7 @@ export function apply(ctx, config) {
     if (typeof id !== 'string' || id === '') {
       id = `bp-budget-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
     }
-    return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
+    return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'blackpig-budget', form: 'notice' } }
   }
 
   const clearStopAlertTimer = (childId) => {

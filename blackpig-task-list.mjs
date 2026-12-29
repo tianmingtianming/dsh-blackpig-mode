@@ -2856,6 +2856,60 @@ export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
   }
 }
 
+/** Normalize task text for duplicate detection (case/whitespace-insensitive). */
+function normalizeTaskText(text) {
+  return String(text ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+}
+
+/** Whether two task texts are the same or near-identical (equality, containment, or bigram overlap >= 0.6). */
+function similarTaskText(a, b) {
+  const x = normalizeTaskText(a)
+  const y = normalizeTaskText(b)
+  if (x === '' || y === '') return false
+  if (x === y) return true
+  if (x.length >= 4 && y.length >= 4 && (x.includes(y) || y.includes(x))) return true
+  if (x.length < 2 || y.length < 2) return false
+  const grams = (s) => {
+    const set = new Set()
+    for (let i = 0; i + 1 < s.length; i += 1) set.add(s.slice(i, i + 2))
+    return set
+  }
+  const gx = grams(x)
+  const gy = grams(y)
+  let hit = 0
+  for (const g of gx) if (gy.has(g)) hit += 1
+  return (hit * 2) / (gx.size + gy.size) >= 0.6
+}
+
+/**
+ * Reminder lines for blackpig_start_task: same/near-identical text, or a recently
+ * budget-dropped task, under the same requirement. Never refuses the call.
+ */
+function startTaskReuseReminders(priorItems, requirementId, text) {
+  const lines = []
+  const now = Date.now()
+  const recentMs = 60 * 60 * 1000
+  for (const item of priorItems) {
+    if (item === null || typeof item !== 'object') continue
+    const id = typeof item.id === 'string' ? item.id : ''
+    if (id === '') continue
+    if (similarTaskText(item.text, text)) {
+      lines.push(`[NOTE] task ${id} under ${requirementId} already has the same/near-identical text — prefer reuse_worker (or continue that worker) instead of duplicating it.`)
+      continue
+    }
+    if (item.status !== 'dropped') continue
+    const updatedAt = Number.isFinite(item.updatedAt) ? item.updatedAt : 0
+    if (updatedAt > 0 && now - updatedAt > recentMs) continue
+    const noteText = String(item.note ?? '')
+    const workers = Array.isArray(item.workers) ? item.workers : []
+    const budgetDrop = /budget|over.?limit|100%|token/i.test(noteText) ||
+      workers.some((w) => w?.budget?.status === 'over-limit')
+    if (!budgetDrop) continue
+    lines.push(`[NOTE] task ${id} under ${requirementId} was recently dropped for budget — reuse its worker (reuse_worker) or give enough budget; do not redo finished work.`)
+  }
+  return lines
+}
+
 /**
  * 注册两个清单工具。
  *
@@ -2963,14 +3017,14 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           const check = validateStartTaskArgs(args, sessionId, warn)
           if (check.ok !== true) {
             const detail = check.issues.map((issue) => `- [${issue.code}] ${issue.message}`).join('\n')
-            return refuse(
-              check.issues[0].code,
-              `Nothing was created or dispatched. Fix every item below and resend:\n${detail}\n` +
+            throw new Error(
+              `${check.issues[0].code}: Nothing was created or dispatched. Fix every item below and resend:\n${detail}\n` +
                 `Template (copy, fill every field): ${check.template}`,
-              { template: check.template },
             )
           }
           const { item, brief, requirementRow, reportLimit, reuse } = check.values
+          const priorItems = (taskListOf(sessionId)?.items ?? [])
+            .filter((candidate) => candidate !== null && typeof candidate === 'object' && candidate.parent === requirementRow.id)
           // 系统分配唯一任务编号 q<n>（会话内自增）；它是条目 id、台账 task 键、后续 send 绑定的唯一身份。
           const taskId = nextQuestionId(sessionId)
           const itemsToApply = [{ id: taskId, task: taskId, text: item.text }]
@@ -3010,6 +3064,9 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           if (listReceipt?.message !== undefined) lines.push(String(listReceipt.message))
           lines.push(`Task ${taskId} created.`)
           if (dispatchOut.message !== undefined) lines.push(String(dispatchOut.message))
+          if (dispatchOut.ok === true && listReceipt?.ok !== false) {
+            for (const reminder of startTaskReuseReminders(priorItems, requirementRow.id, item.text)) lines.push(reminder)
+          }
           return {
             ...(listReceipt ?? {}),
             ...dispatchOut,
@@ -3519,12 +3576,12 @@ function attemptIdleWake(ctx, warn, sessionId) {
     setIdleCheckReminder(sessionId,
       `${IDLE_CHECK_MARKER} Unfinished: ${pending}. No waiters. Next: dispatch, mark answered, ` +
       'needs_user with reason, deferred with a named dependency, or drop. Once per state.')
-    agent.followup({
-      id: `bp-idle-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
-      role: 'user',
-      content: [{ type: 'text', text: IDLE_CHECK_WAKE_TEXT }],
-      source: { kind: 'user' },
-    })
+      agent.followup({
+        id: `bp-idle-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
+        role: 'user',
+        content: [{ type: 'text', text: IDLE_CHECK_WAKE_TEXT }],
+        source: { kind: 'blackpig-idle-check', form: 'notice' },
+      })
   } catch (error) {
     idleWakeState.delete(sessionId)
     clearIdleCheckReminder(sessionId)
@@ -3561,7 +3618,7 @@ export function apply(ctx) {
         id: `bp-timeout-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
         role: 'user',
         content: [{ type: 'text', text }],
-        source: { kind: 'user' },
+        source: { kind: 'blackpig-timeout', form: 'notice' },
       })
       return true
     } catch {

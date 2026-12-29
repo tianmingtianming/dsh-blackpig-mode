@@ -206,7 +206,7 @@ function noticeMessage(text) {
   if (typeof id !== 'string' || id === '') {
     id = `bp-msg-ack-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
   }
-  return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
+  return { id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'blackpig-msg-ack', form: 'notice' } }
 }
 
 /**
