@@ -586,3 +586,11 @@
 〔2026-12-20 改·事实〕
 
 > 2026-11-27 那次发布、装入与「尚未重启」的具体状态是历史快照，现查《黑猪工具面源码与发布版本历史（2026-12-01 拆卡归档）》。
+
+### 2026-12-29 文档收尾：AGENTS 迁入与 1.2.30 发布事实（1.2.30）〔2026-12-29 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-29 | docs/blackpig-mode-release-discipline.md:9-11 | 迁入安装源/判据 | 原工作区 AGENTS §三 4 安装源/判据 | npm 主源、禁 file:；npm/GitHub URL 装入判据；认证只查状态/账号 | 工作区 AGENTS.md 原第 61 行；docs 现查 |
+| 2026-12-29 | docs/blackpig-mode-release-discipline.md:13-17 | 新增发布事实 | 原工作区 AGENTS 1.2.26 发布事实 | 1.2.30：commit 47e13e4…、v1.2.30（tag object a5470624…）、Release 非 draft、tgz sha256 be1bd359…0416b/795,813 B、npm latest=1.2.30（09:15:31.782Z）、desktop 已重装待重启、dsh-verify 279→298 临时期望 298 PASS（官方 baseline 未改） | 任务简报实测事实；docs 现查 |
+| 2026-12-29 | docs/blackpig-mode-release-discipline.md:36,39 | 分工调整 | 同轮回填 AGENTS.md | 只回填项目 docs（本卡/补丁索引/更新日志/新坑） | docs 现查 |

@@ -59,3 +59,11 @@ create_goal  get_goal  present  read_image  todo_write  update_goal
 |---|---|---|---|---|---|
 | 2026-12-29 | docs/blackpig-mode-tool-surface.md:1,5,8,15 | 现行版本 | 1.2.26（含关键词 13 项现行工具面） | 1.2.30 | package.json version=1.2.30；CHANGELOG.md 首条 1.2.30 |
 | 2026-12-29 | docs/blackpig-mode-tool-surface.md:19 | 新增口径 | — | reuse_worker / send_to_subagent(targetState=finished) 回执追加冷恢复成本句；budget_add 描述追加冷恢复全价提示 | subtalk.mjs:206,703；blackpig-roster.mjs:4777,4785；blackpig-budget.mjs:647,649 |
+
+### 2026-12-29 文档收尾：AGENTS 迁入与冷恢复段收缩（1.2.30）〔2026-12-29 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-29 | docs/blackpig-mode-tool-surface.md:5 | 现装版本 | 按 1.2.30 现行契约复核 | 并记本机 desktop 现装 1.2.30（2026-12-29 实测） | 任务简报实测；docs 现查 |
+| 2026-12-29 | docs/blackpig-mode-tool-surface.md:11,16,18 | 迁入契约细节 | items 未注拒 0/多条；requirement {id,status}；send_to_subagent report_limit 仅本次可选覆盖 | 补 items 拒绝条件、dispatch-choice-conflict、issues+template、requirement note?、report_limit 省略沿用已存值 | 工作区 AGENTS.md 原第 61 行 |
+| 2026-12-29 | docs/blackpig-mode-tool-surface.md:19 | 机制段收缩 | 冷恢复成本句英文原文 + budget_add 描述全文 | 机制在插件本体运行时提示，文档只留设计结论（需要上下文才复用、只要报告就新派） | 用户要求：机制放本体、文档不复述；docs 现查 |

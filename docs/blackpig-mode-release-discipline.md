@@ -6,6 +6,16 @@
 
 现值按 `package.json`,`verify.ps1`,`tools\build-blackpig-tgz.mjs`,`CHANGELOG.md`,npm/gh 现查.改完按十二步发到 npm+GitHub,重装,重启验证;判据是逐文件 sha256,非 exit 0.
 
+## 安装源与装后判据
+- 主安装源是 npm(`dsh.cmd plugin --profile desktop add dsh-blackpig-mode`);禁用本地 `file:`.npm 装入判据:registry `dist-tags.latest`(或显式版本)== 目标版本 == 落盘 version;GitHub URL 装入判据:URL 版本 == 目标版本 == 落盘 version.同 URL 换资产会 exit 0 但落盘旧内容,判据看落盘字节 / sha;GitHub URL 装时 lock integrity = 新 tgz sha512、落盘逐文件 sha == 本次所装源 tgz(`bad=0`)、`gh release view` digest == 本地 sha256.
+- 认证只查状态 / 账号(`gh auth status` / `gh api user --jq .login`),不输出令牌;npm token 不输出不落文档. 〔2026-12-29 改·事实〕
+
+## 1.2.30 发布事实（2026-12-29 实测；现行值按 profile / 包 / npm / gh 现查）
+- 源码 commit `47e13e41d44bf21bba582e1ae837fa6676594c2f`;annotated tag `v1.2.30`(tag object `a5470624…`);GitHub Release `v1.2.30` 非 draft,资产 tgz sha256 `be1bd359049b48df9b04418b10bde72e3df89cdb9116277d270809530711416b`(795,813 B);npm `latest=1.2.30`(time `2026-12-29T09:15:31.782Z`).
+- desktop 已从 npm 重装 1.2.30:30 文件 sha 全一致、deps 22、bundles 33;`verify.ps1 -Profile desktop -StrictSizes` FAIL0/WARN0,`check.ps1` READY.**待用户重启生效**(重启前只能说已装入).
+- 装前 `dsh-verify` 基线条目漂移 279→298:用临时期望 298 复跑 PASS,官方 baseline 未改(2026-12-29 当次实测;条目数会变,现跑现查).
+- 1.2.30 新增点:冷恢复成本提示、`budget_add` 预留 / 回滚、`[BUDGET-ALERT]` 定时器清理(机制细节在插件本体、运行时自提示,本卡不复述). 〔2026-12-29 改·事实〕
+
 ## 铁律
 1. 版本号唯一:先 bump `package.json` version;npm 同版本不可重发/覆盖.默认仅升末位 patch(未说明即默认),用户明确要求才升 minor/major;禁原地覆盖,同 URL 换资产,复用旧 tag;出问题修源码后默认再发 patch,不靠 `npm unpublish`.
 2. 两面分工:GitHub=源码+Release(每版新 annotated tag+自建 tgz+正文);npm=包仓库+索引源.`repository` 回指仓库,缺/错探针不收录;两面齐才算发布.
@@ -23,10 +33,10 @@
 9. 等传播(首次 `0.0.0-stage`);回读 latest,time[版本],repository.url,engines.dsh;实下 tarball:sha512 SRI==integrity,sha1==shasum,解包==repo `package.json+files[]`.
 10. 重装:`dsh.cmd plugin --profile desktop add dsh-blackpig-mode@<版本>`(npm 主源;GitHub 仅新 tag 新 URL;禁 `file:`);24h 内显式 `@版本`(CLI 自动加 minimumReleaseAgeExclude);装前 dsh-verify;核落盘 version,sha 对源 tgz,deps/bundles/spec/lock 对齐.
 11. 重启 `dsh-restart.ps1 -Force`(不 Stop-Process;按授权);验证运行版本,`verify.ps1 -Profile desktop -StrictSizes`,`dsh-verify` 现行基线 PASS,功能实测;未重启只能说已装入.
-12. 同轮更新本卡,补丁索引,更新日志,AGENTS.md,新坑.
+12. 同轮更新本卡,补丁索引,更新日志,新坑.〔2026-12-29 改·事实〕
 
 ## 全部更新不留尾巴
-A 仓库源码+README+CHANGELOG+verify.ps1 字节表+cordis.patch.yml;已 push,新 annotated tag.B docs\:本卡,补丁索引,更新日志,AGENTS.md,新坑.C 包内 README/CHANGELOG(字节变了同批同步表).D 逐文件 sha256:D1 仓库发布 commit==生产包;D2 生产包==所装源 tgz;D3 Release asset==本地自建 tgz;D4 npm integrity==实下 tarball sha512,解包==干净 repo.GitHub/npm tgz 字节可不同;文件数按 files[] 现算.三层(发布/装入/运行)不可互代.
+A 仓库源码+README+CHANGELOG+verify.ps1 字节表+cordis.patch.yml;已 push,新 annotated tag.B docs\:本卡,补丁索引,更新日志,新坑.C 包内 README/CHANGELOG(字节变了同批同步表).D 逐文件 sha256:D1 仓库发布 commit==生产包;D2 生产包==所装源 tgz;D3 Release asset==本地自建 tgz;D4 npm integrity==实下 tarball sha512,解包==干净 repo.GitHub/npm tgz 字节可不同;文件数按 files[] 现算.三层(发布/装入/运行)不可互代. 〔2026-12-29 改·事实〕
 
 ## 常见坑
 - tag 形态:重建/`--target` 丢 annotated;`gh api .../git/ref/tags/<tag> --jq .object.sha` 再查 git/tags/<sha>:200=annotated,404=lightweight;digest 对不证明形态.恢复 `git tag -a`+push --force+`gh release create --verify-tag`.

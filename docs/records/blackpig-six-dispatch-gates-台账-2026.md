@@ -250,3 +250,11 @@
 | 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
 |---|---|---|---|---|---|
 | 2026-12-29 | docs/blackpig-six-dispatch-gates.md:21 | 纠错（旧口径） | 超限首次返工、二次收下并标 over-limit | 超限只记账并标 over-limit（不返工，1.2.29 起） | CHANGELOG.md:19；blackpig-task-list.mjs:367-382；blackpig-watchdog.mjs:1576-1585 |
+
+### 2026-12-29 文档收尾：AGENTS 契约细节迁入与预算段收缩（1.2.30）〔2026-12-29 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-29 | docs/blackpig-six-dispatch-gates.md:1 | 关键词 | 含 100% 软停/冷恢复/复用成本 | 删机制关键词（对应段已收缩） | docs 现查 |
+| 2026-12-29 | docs/blackpig-six-dispatch-gates.md:8 | 迁入契约细节 | items 未注拒 0/多条；二选一未注冲突码 | 补拒 0/多条与手填 id/task、同传拒 dispatch-choice-conflict | 工作区 AGENTS.md 原第 61 行 |
+| 2026-12-29 | docs/blackpig-six-dispatch-gates.md:11 | 机制段收缩 | 预算 effective token/分段/软停/冷恢复成本/预算预留回滚等细节 | 机制在插件本体自提示；留设计结论 + token_limit 必填 + deadline 超时提醒 | 用户要求：机制放本体；docs 现查 |

@@ -17,7 +17,7 @@
 - 相关判据(方向敏感+归一化):记录路径=INPUT 本身或其子路径才算,祖先目录不算;`/`≡`\`、去尾分隔符、大小写不敏感;`search` 要命中形似具体文件(末段带扩展名;grep 单文件算、glob 目录不算);只搜过父目录→弱信号,只提示不拦;复用闸与 `blackpig_query({near})` 共用 `recordHitsInput()`。强 read/shell-read/search、弱 write/shell-write(标 may not have read);near 汇总 `hits: read×2, write×1`。数据源 worklog(`~/.dsh/blackpig-worklog/`)。
 - INPUT 段有内容却无绝对路径 → 拒 `input-paths-unparseable`;空段/`none` 放行。记账子会话:`origin==='subagent'` 或 `delegationDepth>0`,`isSeeded:true` 的 fork/种子根不算,前两项不成立才用 `parentSession` 兜底。
 - 复用两道闸:闸一发送前 `llm.listProviders`,只明确无 adapter 才拦、不发送;闸二投递后 900ms/40ms 回读同一轮新 `turn/end`,仅 `kind==='error'` 才 ok→false 报 `reuse-turn-failed`(其余 ok:true、提前退出、不改 steer 语义)。
-- 冷恢复成本与复用判断（1.2.30；2026-12-29 实测，样本小会变）：冷恢复重读全历史（缓存命中约 2%、失配按全价），实测首步失配 1/37≈2.7%（CI 0.5–13.8%）、命中首步中位 ~3.6k，新派黑猪 worker 首步中位 ~2.4k；上下文 S>~10k 时纯 token 期望上新派更便宜。仅当任务需要其上下文才复用，只需要报告就新派（把报告内容写进新 brief，或让其先把完整报告落盘并在 OUT 引路径、任务结束删文件）；复用追加额度须覆盖最坏上下文全价（used+context+margin）。`reuse_worker` 回执按 `coldResumeHintText` 追加成本句。 〔2026-12-29 改·事实〕
+- 冷恢复成本与复用判断（1.2.30）：机制在插件本体，回执 / `budget_add` 描述 / `[BUDGET-WAKE]` 运行时自提示，本卡不复述；只留设计结论——仅当任务需要其上下文才复用，只需要报告就新派。 〔2026-12-29 改·事实〕
 
 ## 模型与档位（1.2.30 现行）
 - provider/model 是 opaque 值:非空字符串即可,不 trim/不归一/不设厂商白名单。`model_index`/模型池/必填口径见硬闸卡。
