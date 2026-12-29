@@ -824,12 +824,32 @@ export function apply(ctx, config) {
     return true
   }
 
-  /** worker 汇报了 DONE / NEED / CAN-FINISH ⇒ 视为已响应 100% 软停，撤掉 60s 兜底。 */
-  const noteStopReport = (record, event) => {
+  /**
+   * 报告开头判据：只认首行（trim 后）行首的 DONE / NEED ±n / CAN-FINISH。
+   * 不扫原始 JSON、工具输出或报告正文任意位置（正文里出现这些词不算汇报）。
+   */
+  const STOP_REPORT_HEAD = /^(?:DONE|NEED\s*[+-]?\d|CAN-FINISH)\b/
+  const stopReportHeadOf = (text) => {
+    if (typeof text !== 'string' || text === '') return ''
+    return text.split(/\r?\n/).map((line) => line.trim()).find((line) => line !== '') ?? ''
+  }
+  /** assistant/message 事件只取 message 的 text 块；turn/end 等无 message 的事件返回空串。 */
+  const assistantTextOfEvent = (event) => {
+    try {
+      const content = event?.data?.message?.content
+      if (!Array.isArray(content)) return ''
+      const texts = []
+      for (const block of content) {
+        if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text)
+      }
+      return texts.join('\n')
+    } catch { return '' }
+  }
+
+  /** worker 汇报文本首行是 DONE / NEED / CAN-FINISH ⇒ 视为已响应 100% 软停，撤掉 60s 兜底。 */
+  const noteStopReport = (record, text) => {
     if (record === undefined || record === null || record.stopped !== true) return false
-    let text = ''
-    try { text = JSON.stringify(event?.data ?? {}) } catch { text = '' }
-    if (!/\bDONE\b|NEED\s*[+-]?\d|CAN-FINISH/.test(text)) return false
+    if (!STOP_REPORT_HEAD.test(stopReportHeadOf(text))) return false
     clearStopAlertTimer(String(record.childId ?? ''))
     record.updatedAt = Date.now()
     return true
@@ -990,7 +1010,7 @@ export function apply(ctx, config) {
         // 不用赌「当时能不能拿到 agent」；文本仍只在越过那一刻冻结，不会每轮变化。
         if (agent !== undefined && agent !== null) installWorkerSnapshot(agent, childId)
         if (type === 'turn/end') {
-          noteStopReport(record, event)
+          noteStopReport(record, assistantTextOfEvent(event))
           if (record.stopped === true) {
             clearStopAlertTimer(childId)
             record.updatedAt = Date.now()
@@ -1000,7 +1020,7 @@ export function apply(ctx, config) {
         tryInstallWarning(agent, childId)
         if (budgetOverLimit(record)) {
           enforceStop(record)
-          noteStopReport(record, event)
+          noteStopReport(record, assistantTextOfEvent(event))
         }
       } catch (error) {
         warn(`handling session/event failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -1051,7 +1071,7 @@ export function apply(ctx, config) {
         const record = budgetOf(childId)
         settleWorkerBudget(childId)
         if (record === undefined) return
-        noteStopReport(record, { data: { text: String(info?.report ?? info?.text ?? '') } })
+        noteStopReport(record, String(info?.report ?? info?.text ?? ''))
         clearStopAlertTimer(childId)
       } catch { /* ignore */ }
     })
@@ -1110,7 +1130,7 @@ export function apply(ctx, config) {
           const record = budgetOf(disposedId)
           settleWorkerBudget(disposedId)
           if (record !== undefined) {
-            noteStopReport(record, { data: { text: '' } })
+            noteStopReport(record, '')
             clearStopAlertTimer(disposedId)
           }
         }

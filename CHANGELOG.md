@@ -2,6 +2,14 @@
 
 本卡最近全文复核：2026-12-30
 
+## 2026-12-30（1.2.29：BUDGET-ALERT 误取消 / report_limit 事后提示失效 / 版本）
+
+- **1.2.28 未发布**：无独立变更，合入 1.2.29。
+- **P3 BUDGET-ALERT 误取消**：`blackpig-budget.mjs` 的 `noteStopReport` 不再 `JSON.stringify` 扫整段事件/报告正文；只取 `assistant/message` 事件的 message text 块（或 `subagent/end` 报告文本）首行，且只看 trim 后行首 `DONE` / `NEED ±n` / `CAN-FINISH`；正文/工具结果/原始 JSON 任意位置出现这些词不再误清 60 秒告警计时器。
+- **P1 report_limit 事后提示失效**：`subagent/end → settleQuestionFromReport → captureLastReport` 发生在宿主把报告投递给父会话之后，无干净交付前钩子；降级为只记账/格式标注：删除 watchdog 里对 worker 的返工 `followup` 与 fallback `callSendMessage`、删除 `REPORT_LIMIT_REWORK_TEXT` 与 attempts 状态键；`evaluateReportLimit` 超限一律返回 `over-limit`（不再消耗 attempts、不再发消息），超限仍记 `report format: over-limit (lines … / chars …)`。
+- **P2**：P1 降级后已无报告返工/重发路径（无 delivered 标记可误置）；旧 attempts 进程内记录忽略即可，不破坏现有记录读取。
+- **版本/文档/校验**：`package.json` version=1.2.29；README 现行口径与安装版本更新；`verify.ps1` 断言与字节表同步（BOM 保留）。
+
 ## 2026-12-29（1.2.27：提醒卡片化 / 校验拒绝 isError / 预算收口提示 / query 空结果冷却）
 
 - **提醒卡片化**：`blackpig-budget.mjs` 的 `noticeMessage` 改为 `source: { kind: 'blackpig-budget', form: 'notice' }`（`[BUDGET-ALERT]` 与 `[BUDGET-WAKE]` 共用）；`blackpig-task-list.mjs` 的 `[TIMEOUT]` followup 改为 `kind: 'blackpig-timeout'`，同文件 `[IDLE-CHECK]` 短唤醒改为 `kind: 'blackpig-idle-check'`，均带 `form: 'notice'`。worker 内部 steer 不变；`humanMessageTextOf` 对非 `user` kind 照旧返回空串，watchdog 的 `parentFactsOf` 仍按正文 `[SETTLE-MISSED]` 认回执，file-guard/msg-ack 无 source.kind 识别逻辑。

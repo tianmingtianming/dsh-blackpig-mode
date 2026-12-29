@@ -343,10 +343,6 @@ export function taskReportLimitOf(callerSessionId, task) {
   if (typeof callerSessionId !== 'string' || callerSessionId === '' || typeof task !== 'string' || task === '') return undefined
   return reportLimitsState().get(callerSessionId + '\n' + task)
 }
-/** 超限返工消息（逐字；N/M 取该任务 report_limit 值）。 */
-export function REPORT_LIMIT_REWORK_TEXT(maxLines, maxChars) {
-  return `report over limit: cut to ≤${maxLines} lines / ≤${maxChars} chars and resend; if the extra length is essential, keep it, say why in one line, and resend as is.`
-}
 /** 统计最终报告的行数（按 \n 切分）与字符数（UTF-16 code units 长度）。 */
 export function reportLimitCounts(text) {
   const body = typeof text === 'string' ? text : ''
@@ -367,17 +363,10 @@ export function childReportLimitOf(childId) {
   if (typeof childId !== 'string' || childId === '') return undefined
   return childReportLimitsState().get(childId)
 }
-/** 每个 child+round 是否已就超限返工过一次（进程内）。 */
-function reportLimitAttemptsState() {
-  const key = 'dsh-blackpig-mode:report-limit-attempts:v1'
-  let state = globalThis[key]
-  if (!(state instanceof Map)) { state = new Map(); globalThis[key] = state }
-  return state
-}
 /**
- * report_limit 超限判定：未超/无上限照常；首次超限给返工消息（一次）；第二次一律收并带
- * over-limit 标记（附理由照透）。不硬删、不截断。
- * @returns `{ status: 'none' | 'ok' | 'rework' | 'over-limit', counts?, limit?, message?, reason? }`
+ * report_limit 超限判定：未超/无上限照常；超限只记账并标记 over-limit（附理由照透），
+ * 不再在报告投递后返工或自动重发消息。不硬删、不截断；旧 attempts 进程内表忽略即可。
+ * @returns `{ status: 'none' | 'ok' | 'over-limit', counts?, limit?, marker?, reason? }`
  */
 export function evaluateReportLimit({ childId, roundId, text } = {}) {
   const limit = childReportLimitOf(childId)
@@ -385,14 +374,6 @@ export function evaluateReportLimit({ childId, roundId, text } = {}) {
   const counts = reportLimitCounts(text)
   const over = counts.lines > limit.max_lines || counts.chars > limit.max_chars
   if (!over) return { status: 'ok', counts, limit }
-  // 按 child 记（不按 round）：返工后的第二次提交可能落在新 roundId 上，按 round 记会
-  // 再次触发返工形成死循环；按 child 记保证每个 worker 只被返工一次，第二次一律收。
-  const key = childId
-  const attempts = reportLimitAttemptsState()
-  if (!attempts.has(key)) {
-    attempts.set(key, { at: Date.now(), counts })
-    return { status: 'rework', counts, limit, message: REPORT_LIMIT_REWORK_TEXT(limit.max_lines, limit.max_chars) }
-  }
   const body = typeof text === 'string' ? text : ''
   const reason = body.split(/\r?\n/).map((line) => line.trim())
     .find((line) => line !== '' && /\b(over limit|reason|because|necessarily)\b/i.test(line)) ?? ''

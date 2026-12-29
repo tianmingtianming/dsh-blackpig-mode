@@ -196,7 +196,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { markReported } from './blackpig-missions.mjs'
-import { callSendMessage } from './compat.mjs'
 import { bootSweep, RETAIN } from './blackpig-retention.mjs'
 import {
   DEFAULT_QUESTION_SWEEP_MS,
@@ -1575,73 +1574,10 @@ async function captureLastReport(ctx, warn, parentId, childId, stopReason, at, r
   const bytes = Buffer.byteLength(last.text, 'utf8')
   if (bytes <= 0) return QUESTION_WORKER_EMPTY_REPORT
   // 事后格式标注（不拦截、不改写）：记录这一轮最后报告的格式/证据状态，供静态行展示；
-  // report_limit 超限时判定：首次给 worker 发一次返工消息，第二次一律收并标 over-limit。
+  // report_limit 超限只记账并标 over-limit，不再在报告投递后返工/发消息（1.2.29）。
   try {
     const limitVerdict = evaluateReportLimit({ childId, roundId, text: last.text })
-    if (limitVerdict.status === 'rework') {
-      const deliveryFailures = []
-      let delivered = false
-      try {
-        const target = agentById(ctx, childId)
-        if (target.ok && typeof target.agent?.followup === 'function') {
-          target.agent.followup({
-            id: `bp-report-limit-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`,
-            role: 'user',
-            content: [{ type: 'text', text: String(limitVerdict.message ?? '') }],
-            source: { kind: 'blackpig-watchdog', form: 'notice' },
-          })
-          delivered = true
-        } else {
-          deliveryFailures.push(target.ok ? 'live agent has no followup()' : 'live agent unreachable: ' + target.why)
-        }
-      } catch (error) {
-        deliveryFailures.push('followup threw: ' + messageOf(error))
-      }
-      if (!delivered) {
-        // 结算后 worker 的 agent 可能已不可达：用宿主 subagents.sendMessage 走父会话作为
-        // sender 把返工消息重新投递/冷拉起（同 subtalk 的发送通道）。
-        try {
-          const parent = agentById(ctx, parentId)
-          const sender = parent.ok ? parent.agent : undefined
-          if (sender === undefined || sender === null) {
-            deliveryFailures.push(parent.ok ? 'parent agent unreachable' : 'parent agent unreachable: ' + parent.why)
-          } else {
-            // 宿主 sendMessage 要求合法 AbortSignal（subtalk 传 exec.signal）；这里用带超时
-            // 的 controller 提供 signal，避免 throwIfAborted 读 undefined 崩溃。
-            const controller = new AbortController()
-            const timer = setTimeout(() => { try { controller.abort() } catch { /* ignore */ } }, 30000)
-            timer.unref?.()
-            try {
-              await callSendMessage(ctx, {
-                target: childId,
-                resolvedId: childId,
-                resolvedBy: 'parent-session-child-id',
-                message: String(limitVerdict.message ?? ''),
-                sender,
-                signal: controller.signal,
-              })
-              delivered = true
-            } finally {
-              clearTimeout(timer)
-            }
-          }
-        } catch (error) {
-          deliveryFailures.push('sendMessage failed: ' + messageOf(error))
-          delivered = false
-        }
-      }
-      if (!delivered) {
-        const detail = deliveryFailures.join('; ').slice(0, 240)
-        warn(`report-limit rework message not delivered to child=${String(childId).slice(0, 8)}: ${detail}`)
-        try { console.warn(`blackpig-watchdog: report-limit rework message not delivered to child=${String(childId).slice(0, 8)}: ${detail}`) } catch { /* ignore */ }
-      }
-      noteReportFormat({
-        childId, roundId, text: last.text, at,
-        annotation: delivered
-          ? 'report format: over-limit (rework requested once)'
-          : `report format: over-limit (rework delivery failed: ${deliveryFailures.join('; ').slice(0, 240)})`,
-      })
-    } else if (limitVerdict.status === 'over-limit') {
+    if (limitVerdict.status === 'over-limit') {
       noteReportFormat({
         childId, roundId, text: last.text, at,
         annotation: `report format: over-limit (lines ${limitVerdict.counts.lines}>${limitVerdict.limit.max_lines} / chars ${limitVerdict.counts.chars}>${limitVerdict.limit.max_chars})${String(limitVerdict.reason ?? '') === '' ? '' : ' — ' + limitVerdict.reason}`,

@@ -138,21 +138,21 @@ $expected = [ordered]@{
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  30842  # 2026-12-30 实测（q103 / 1.2.22：CONTEXT-STATE 文案压缩；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 3079  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 192785  # 2026-12-29 实测（1.2.27：校验拒绝 throw isError；重复/预算 dropped 提醒；idle/timeout notice kind）
-    'blackpig-budget.mjs' = 48701  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form；80% OUT 收口文案）
+    'blackpig-task-list.mjs' = 191706  # 2026-12-30 实测（1.2.29：report_limit 不再返工/不耗 attempts）
+    'blackpig-budget.mjs' = 49585  # 2026-12-30 实测（1.2.29：noteStopReport 只认报告首行）
     'blackpig-coverage-gate.mjs' = 14547  # 2026-12-30 实测（q103 / 1.2.22：GATE_MESSAGE 压缩）
     'blackpig-msg-ack.mjs' =  33001  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
     'blackpig-crash-reconcile.mjs' = 60037  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
     'blackpig-file-guard.mjs' = 213307  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
-    'blackpig-watchdog.mjs'   = 148396  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
+    'blackpig-watchdog.mjs'   = 145323  # 2026-12-30 实测（1.2.29：删除报告后返工 followup/sendMessage）
     'subtalk.mjs'         = 86269  # 2026-12-30 实测（q143 / 1.2.24：budget_add 文案对齐 100% 软停/3·10 计数）
     'file-info.mjs'       = 40436  # 2026-12-29 实测（1.2.27：list+paths:[] 容忍与示例文案）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'package.json'        = 1902  # 2026-12-29 实测（1.2.27：version=1.2.27）；files[] 29 项；无 BOM
-    'README.md'           = 50046  # 2026-12-29 实测（1.2.27：现行口径与版本号；skipSizeCheck）
-    'CHANGELOG.md'        = 209125  # 2026-12-29 实测（1.2.27 变更说明；skipSizeCheck）
+    'package.json'        = 1902  # 2026-12-30 实测（1.2.29：version=1.2.29）；files[] 29 项；无 BOM
+    'README.md'           = 50328  # 2026-12-30 实测（1.2.29：现行口径与版本号；skipSizeCheck）
+    'CHANGELOG.md'        = 210531  # 2026-12-30 实测（1.2.29 变更说明；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -2339,9 +2339,8 @@ process.exit(failures === 0 ? 0 : 1)
             'report_limit: {',
             'export function reportLimitLine(limit)',
             'REPORT LIMIT: ≤ ${limit.max_lines} lines, ≤ ${limit.max_chars} chars.',
-            'export function REPORT_LIMIT_REWORK_TEXT(maxLines, maxChars)',
-            'report over limit: cut to ≤${maxLines} lines / ≤${maxChars} chars and resend; if the extra length is essential, keep it, say why in one line, and resend as is.',
             'export function evaluateReportLimit({ childId, roundId, text } = {})',
+            'export function reportLimitCounts(text)',
             'export function setChildReportLimit(childId, limit)',
             'export function childReportLimitOf(childId)',
             "marker: 'over-limit'",
@@ -2558,15 +2557,13 @@ process.exit(failures === 0 ? 0 : 1)
             'noteReportFormat({ childId, roundId, text: last.text, at })',
             'evaluateReportLimit({ childId, roundId, text: last.text })',
             'report format: over-limit',
-            'callSendMessage(ctx, {',
-            "'report format: over-limit (rework requested once)'",
-            'rework delivery failed:',
-            'blackpig-watchdog: report-limit rework message not delivered',
-            'const controller = new AbortController()',
-            'signal: controller.signal',
+            'report format: over-limit (lines ${limitVerdict.counts.lines}',
             'export { DEFAULT_QUESTION_SWEEP_MS, QUESTION_SWEEP_ENV }'
         )) {
             if (-not $wdText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-watchdog.mjs 缺 1.2.2 超时扫描归 task-list 契约 $needle") }
+        }
+        foreach ($gone in @('REPORT_LIMIT_REWORK_TEXT', 'bp-report-limit-', 'report-limit rework', 'callSendMessage(')) {
+            if ($wdText.Contains($gone)) { [void]$worklogProblems.Add("blackpig-watchdog.mjs 不应再含事后返工/重发字符串 $gone") }
         }
         if ($wdText.Contains('questionTimer') -or $wdText.Contains('export const DEFAULT_QUESTION_SWEEP_MS')) {
             [void]$worklogProblems.Add('blackpig-watchdog.mjs 又自己建问题超时定时器/常量（1.2.2 起归 blackpig-task-list.mjs 单槽所有）')
@@ -2961,8 +2958,11 @@ process.exit(failures === 0 ? 0 : 1)
             'Stop anytime with `NEED +n: reason` if more budget is needed.',
             'effective = input + cacheWrite + output + round(cacheRead × 0.02)',
             'if (selfRecord !== undefined && budgetOverLimit(selfRecord)) enforceStop(selfRecord)',
-            'if (!/\bDONE\b|NEED\s*[+-]?\d|CAN-FINISH/.test(text)) return false',
-            'noteStopReport(record, { data: { text: String(info?.report ?? info?.text ?? '''') } })',
+            'const STOP_REPORT_HEAD = /^(?:DONE|NEED\s*[+-]?\d|CAN-FINISH)\b/',
+            'const stopReportHeadOf = (text) => {',
+            'const assistantTextOfEvent = (event) => {',
+            "noteStopReport(record, assistantTextOfEvent(event))",
+            "noteStopReport(record, String(info?.report ?? info?.text ?? ''))",
             'record.overLimitCount = overCount',
             'setOverLimitTotalOf(record, totalCount)',
             'BUDGET GRANTED: +${add} (limit ${limit}, ${rem} left). Finish only the agreed remaining items; ',
