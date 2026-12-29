@@ -300,3 +300,10 @@ OUT:
 - **判据只有一份**：纯叶子模块 `blackpig-effort-ceiling.mjs` 的 `judgeEffortCeiling({ceiling,target,targetCatalog,requested})`；同模型按宿主档位表**顺序**（`effortTierIdsOf` 不重排、不按名字猜等级）比 `requested <= ceiling`；档位 id 是 opaque 值，跨模型没有等级表。越顶拒 **`effort-ceiling-exceeded`**（列出上限以内可选 id），不同模型 / 任一端不在档位表 / 目录不可得拒 **`effort-ceiling-unverifiable`**（拒绝，不是降档；消息给下一步：省略 `reasoning_effort` 保持现档或用用户选定模型）；省略 `reasoning_effort` 的调用回 `no-request` 不判；没选上限回 `none`。协调者不能抬上限（这是用户面板的选择，不是派活参数）。 〔2026-12-21 改·事实〕
 - **三个入口都在副作用之前判**：新派（`judgeEffortChoice` 之后、`randomUUID` / `bindDispatchSelection` 之前）、`reuseId` 复用（`effortIsSame` / `selectModel` 之前）、`blackpig_send_to_subagent` 续派 / 调档（`judgeEffortChoice` 之后、`effortIsSame` / `selectModel` / 中断 / 发送之前）。拒绝都零副作用（不派活、不选档、不中断、不发信），`degraded` 带同一个码。`blackpig_query` 的 model 短提示在 `efforts=…; current=…` 后追加 `; ceiling=<effort> (the user's cap for child reasoning strength - do not pass an effort above it)`，没选上限不印。 〔2026-12-21 改·事实〕
 - **关闭 / 结项（2026-12-26 现行）**：现行没有 `close` 参数；任务条目由 `blackpig_progress_update` 标 `answered` / `dropped` 结项；正文 `task: <slug> CLOSE` 只是普通文本，不会被猜成控制调用，也不再被抽成 durable task id。无 `basis` / `reason` 字段。 〔2026-12-26 改·事实〕
+
+### 2026-12-29 文档现行口径 1.2.30 与冷恢复成本/复用判断（文档同步）〔2026-12-29 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-29 | docs/blackpig-roster-dispatch-criteria.md:5,14,22 | 现行版本 | 1.2.26 现行 | 1.2.30 现行 | package.json version=1.2.30；docs 现查 |
+| 2026-12-29 | docs/blackpig-roster-dispatch-criteria.md:20 | 新增复用判据 | — | 冷恢复重读全历史（命中约 2%、失配全价、实测失配 1/37≈2.7%）、命中首步中位~3.6k、新派首步中位~2.4k；需要上下文才复用、只要报告就新派；追加覆盖最坏全价（used+context+margin） | 2026-12-29 实测（样本小会变）；blackpig-budget.mjs:639,647,649；blackpig-roster.mjs:4777,4785 |

@@ -139,8 +139,12 @@ import {
   BUDGET_TOKEN_LIMIT_MAX,
   budgetDisplayLine,
   budgetOf,
+  clearStopAlertTimerFor,
+  coldResumeHintText,
   initialBudgetRecord,
   normalizeBudgetAdd,
+  restoreWorkerBudget,
+  snapshotWorkerBudget,
 } from './blackpig-budget.mjs'
 
 export const name = 'blackpig-subtalk'
@@ -188,6 +192,18 @@ function logWarn(ctx, message) {
   } catch {
     // Same: logging is best-effort only.
   }
+}
+
+/** 1.2.30：冷恢复成本提示（worklog 有 ctxPct/ctxPctWindow 时给具体数字，否则纯文字句）。 */
+function coldResumeNoteOf(childId) {
+  let ctxPct
+  let ctxPctWindow
+  try {
+    const record = readWorklogOf(childId)
+    ctxPct = record?.ctxPct
+    ctxPctWindow = record?.ctxPctWindow
+  } catch { /* 读不到就退回纯文字句 */ }
+  return coldResumeHintText({ ctxPct, ctxPctWindow })
 }
 
 /**
@@ -684,6 +700,7 @@ export function apply(ctx, config) {
               'adds to the current limit, never resets used tokens; the new balance is appended to the message and receipt. ' +
               'Soft limit: a 100% stop blocks the next tool call and alerts after 60s; it never interrupts or truncates. ' +
               'A grant clears the stop and checkpoint state but never resets used tokens or the 3/10 soft-stop review counts. ' +
+              'A finished target cold-resumes by re-reading the full history; an add below that cost can be eaten before its first tool call — grant used+context+margin, or start a new worker. ' +
               'Use only after the worker asked for more budget (NEED +n: reason); amount ≤ its NEED; the message must state the remaining items and what to cut. ' +
               'Invalid values are refused with `budget-invalid` before any side effect.',
             properties: {
@@ -1138,11 +1155,27 @@ export function apply(ctx, config) {
         // 进程内跟踪，明确不伪造历史用量。没有记录也没有追加 ⇒ 不建记录、不加提示。
         const budgetStateBefore = budgetOf(targetId)
         const addToken = budgetAdd.tokenAdd
+        // 1.2.30：发送前先预留 budget_add（只对已有记录预留；无旧记录仍等发送成功后 begin，
+        // 避免新建后回滚删除的复杂路径）。失败回滚到快照，成功只做收尾/清旧告警定时器。
+        let budgetSnapshot
+        let budgetReserved = false
+        if (budgetStateBefore !== undefined && addToken > 0) {
+          budgetSnapshot = snapshotWorkerBudget(targetId)
+          budgetReserved = addWorkerBudget({ childId: targetId, tokenAdd: addToken }) !== undefined
+        }
+        const rollbackReservedBudget = () => {
+          if (!budgetReserved) return
+          try {
+            restoreWorkerBudget(targetId, budgetSnapshot)
+          } catch (error) {
+            warn('rolling back the reserved soft-budget addition failed. Underlying error: ' +
+              (error instanceof Error ? error.message : String(error)))
+          }
+          budgetReserved = false
+        }
         const budgetPreview = budgetStateBefore === undefined
           ? (addToken > 0 ? initialBudgetRecord({ tokenLimit: addToken }) : undefined)
-          : (addToken > 0
-            ? { ...budgetStateBefore, tokenLimit: budgetStateBefore.tokenLimit + addToken }
-            : budgetStateBefore)
+          : budgetStateBefore
         const reportLimitAppend = reportLimitValue === undefined ? '' : `\n\n${reportLimitLine(reportLimitValue)}`
         // 1.2.22：预算契约已一次性注入 worker context；续派消息只写正文 + 报告上限 + GRANTED 行。
         const deliveredMessage = addToken > 0
@@ -1165,6 +1198,7 @@ export function apply(ctx, config) {
             resolutionNote: resolved.note,
           })
         } catch (error) {
+          rollbackReservedBudget()
           if (switchApplied) {
             return {
               ok: false,
@@ -1183,6 +1217,7 @@ export function apply(ctx, config) {
         }
         const messageId = sent?.messageId
         if (sent?.ok === false || typeof messageId !== 'string' || messageId === '') {
+          rollbackReservedBudget()
           // compat.callSendMessage already validated the host receipt; respect that verdict
           // here instead of turning String(undefined) into an ok:true admission receipt.
           if (switchApplied) {
@@ -1213,7 +1248,8 @@ export function apply(ctx, config) {
         // ├─ blackpig-msg-ack：宿主接纳后立即登记「已发出未确认」。放在这里而不是
         //   render/返回值之后，是因为它是**发送事实**：claimed 事件可能比模型看到回执更早到。
         recordSent({ messageId: String(messageId), targetId: String(targetId ?? ''), senderId: String(sender.id ?? '') })
-        // soft budget：只有宿主已接纳（messageId 已确认）才提交追加/建账；被拒的发送不改余额。
+        // soft budget：追加已在发送前预留；发送成功（messageId 已确认）只做收尾——无旧记录时
+        // 才在此建账，并清掉旧的 60 秒告警定时器（失败分支不吞旧 ALERT）。
         let sentBudgetRecord = budgetStateBefore
         try {
           if (budgetStateBefore === undefined) {
@@ -1227,13 +1263,16 @@ export function apply(ctx, config) {
               })
               : undefined
           } else {
-            sentBudgetRecord = addWorkerBudget({ childId: targetId, tokenAdd: addToken }) ?? budgetStateBefore
+            sentBudgetRecord = budgetReserved ? (budgetOf(targetId) ?? budgetStateBefore) : budgetStateBefore
           }
         } catch (error) {
           warn(
             'committing the soft-budget addition after an accepted send failed; the send itself succeeded. ' +
               'Underlying error: ' + (error instanceof Error ? error.message : String(error)),
           )
+        }
+        if (addToken > 0) {
+          try { clearStopAlertTimerFor(targetId) } catch { /* 清定时器失败不影响回执 */ }
         }
         const sentBudgetLine = budgetDisplayLine(sentBudgetRecord ?? budgetPreview)
 
@@ -1304,30 +1343,26 @@ export function apply(ctx, config) {
             ...(typeof sent?.note === 'string' && sent.note !== '' ? { resolvedNote: sent.note } : {}),
           }
         }
+        const coldNote = target.state === 'finished' ? coldResumeNoteOf(targetId) : ''
         const effortNote = switchApplied
           ? `reasoning_effort=${JSON.stringify(switchChosen)} applied via host selectModel before this send (previous: ${switchBefore ?? 'unspecified'})`
           : ''
+        const reasonParts = []
+        if (interruptReason !== '') reasonParts.push(interruptReason)
+        else if (target.state === 'unknown') reasonParts.push('the target could not be checked (live agent registry and durable child catalog both unreadable); the host accepted the message, but nothing proves it reached the intended worker. Do not resend to confirm.')
+        if (target.state === 'finished') {
+          reasonParts.push(
+            'the target had already ended (absent from the live registry); the host restored it and admitted the message — ' +
+            'a COLD RESUME with full history, not a failure or no-op. Do not resend to confirm: ' +
+            'a second send runs the brief twice.')
+          reasonParts.push(coldNote)
+        }
+        if (effortNote !== '') reasonParts.push(effortNote)
         return {
           ok: true,
           messageId: String(messageId),
           refused: false,
-          reason: (interruptReason !== ''
-            ? interruptReason
-            // 实测缺陷：`interrupt` 为 false 或省略时不发中断，`interruptReason` 恒为空，
-            // 于是 `targetState=finished` 的回执只剩「accepted into the inbox」一句 ——
-            // 模型读不出「这个 worker 早已离开活注册表，这次发送是一次冷恢复」，会误判
-            // 没接住并重发，而重发会把这个 brief 第二次跑一遍。
-            // 修法：把「目标状态意味着什么」从**中断分支**里解耦出来 —— 它本来就与是否
-            // 请求中断无关，只由 `target.state` 决定。中断分支的 interruptReason 仍优先。
-            // `unknown` 同样要显式说明：`ok:true` + `messageId` 只证明宿主接纳，
-            // 目标没查成时不能让 render 无条件说「已送达 intended worker」。
-            : target.state === 'finished'
-              ? 'the target had already ended (absent from the live registry); the host restored it and admitted the message — ' +
-                'a COLD RESUME with full history, not a failure or no-op. Do not resend to confirm: ' +
-                'a second send runs the brief twice.'
-              : target.state === 'unknown'
-                ? 'the target could not be checked (live agent registry and durable child catalog both unreadable); the host accepted the message, but nothing proves it reached the intended worker. Do not resend to confirm.'
-                : '') + (effortNote === '' ? '' : (interruptReason !== '' || target.state === 'finished' || target.state === 'unknown' ? ' | ' : '') + effortNote),
+          reason: reasonParts.join(' | '),
           interruptRequested,
           // 宿主 `interrupt()` 没有返回值、对不存在目标是静默 no-op —— 永远无法验证。
           interruptVerified: false,

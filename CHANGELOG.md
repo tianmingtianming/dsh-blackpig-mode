@@ -1,6 +1,16 @@
 # Changelog — dsh-blackpig-mode
 
-本卡最近全文复核：2026-12-30
+本卡最近全文复核：2026-12-29
+
+## 2026-12-29（1.2.30：冷恢复成本提示 / budget_add 预留与回滚 / 60s ALERT 定时器清理 / 死代码删除）
+
+- **冷恢复成本提示**：`blackpig-budget.mjs` 新增 `coldResumeHintText({ ctxPct, ctxPctWindow })`（S=round(ctxPct/100×ctxPctWindow)，hit=round(2000+0.02×S)），subtalk `targetState=finished` 回执（含 interruptReason 优先分支）与 roster `reuse_worker` 回执共用同一句：有数据 `Cold resume re-reads its full history (~S tokens): ~hit on a cache hit, ~S on a miss. If its report is enough, start a new worker; reuse only if the task needs its context.`，无数据退化为 `Cold resume re-reads its full history: ~2% on a cache hit, full price on a miss. If its report is enough, start a new worker; reuse only if the task needs its context.`；running 目标不追加。
+- **人格 / 工具说明**：`cordis.patch.yml` 复用段补 `Reuse only if the task needs its context (if its report is enough, start a new worker); a cold resume re-reads the whole history.`；`budget_add` 描述补 `A finished target cold-resumes by re-reading the full history; an add below that cost can be eaten before its first tool call — grant used+context+margin, or start a new worker.`；`[BUDGET-WAKE]` 补 `Cold resume re-reads the full history (a miss bills full price); a small add may be eaten before its first tool call — grant used+context+margin, or start a new worker.`
+- **budget_add 发送前预留与回滚**：`subtalk.mjs` 对已有预算记录在 `callSendMessage` 之前先拍快照（`snapshotWorkerBudget`）并 `addWorkerBudget` 预留；发送成功后只收尾（无旧记录才 `beginWorkerBudget`）；`callSendMessage` 抛错、`sent.ok===false`、messageId 缺失时用 `restoreWorkerBudget` 回滚 tokenLimit/segmentBase/segmentAdd/warned/warnPending/warnText/workerMilestone/milestonesHit（深拷贝）/stopped/stoppedAt/stopAlerted/contractDelivered/hardStopText/settled/settledAt/updatedAt 15 项，不碰 tokens/overLimitCount；`reuse-turn-failed`（消息已接纳）不回滚。
+- **60 秒 `[BUDGET-ALERT]` 定时器**：`blackpig-budget.mjs` 增加模块级清理器注册（`clearStopAlertTimerFor`），`apply` 内注册按 childId 清旧 timer；subtalk 追加成功与 roster 复用重置成功后调用，失败分支不清（不吞旧 ALERT）；只清此刻已存在的 timer，之后新触发的 100% 软停会重新装 timer 并正常发 ALERT；`noteStopReport`/`turn/end`/`subagent/end`/`disposed` 行为不变；`addWorkerBudget` 函数体不出现 `overLimitCount`。
+- **死代码**：删除 `blackpig-task-list.mjs` 的 `markWorkerBudgetStopped` 与 `blackpig-subagent-model.mjs` 的 import；面板 `budgetStopped` 仍由 `budgetOverLimit`/记录兜底。
+- **80% 检查点跳过是设计**：`budgetMilestonesOf`/`budgetNewMilestones` 只返回已越过且未提醒过的里程碑（追加后的旧段已越里程碑不重复提醒），不是缺陷，逻辑不改。
+- **版本/文档/校验**：`package.json` version=1.2.30；README 现行版本号与预算复用提示更新；`verify.ps1` 断言、行为探针与字节表同步（BOM 保留）。
 
 ## 2026-12-30（1.2.29：BUDGET-ALERT 误取消 / report_limit 事后提示失效 / 版本）
 

@@ -246,3 +246,9 @@ flowchart LR
 - **下游 pre-execute 异常释放补修（2026-12-18 r13）**：§五所述「catch 里主动释放」在代码里是 `return next()`，在 async 监听器里不会接住下游的异步拒绝；r13 探针实测：非豁免写命令（已取票+claim）遇到下游抛错时，下一个 `agent/pre-step` 仍能读到 claim/active（atThrow claims=1 / active=1），直到 agent 销毁才消失。改为 `return await next()` 后同一探针显示下一个 pre-step 已清空 claim/active/pending 且目标文件未生成（S15）；只补齐注释承诺的释放，不放宽任何放行判定。〔2026-12-18 新建〕
 - **本次未验**：真实 provider/付费/GUI 未验；Linux/macOS 命令只记 shadow；PowerShell 5.1 未实测；外部 CMD 程序按名称识别、一律回原 `blackpig_scope` 闸（PATH/cwd 劫持与 OS 缓存副作用未归入本闸）；查看器/目录打开/启动只测静态分类与回退拒绝，未实际弹窗；六项工具在 standard / video-reviewer 受控工人上实测，其他组合未逐一验证；r14 包已装回生产但 DSH **未重启**，运行实例仍为旧插件。〔2026-12-18 改·事实〕
 - **1.2.1 把上面两句提示改长（2026-12-20 已发布 v1.2.1，装入 desktop profile 并 19:50 重启）**：§六 那两句常量在 1.2.1 里改为 `SHELL_DESC_PREFIX = 'Before the first non-exempt shell command in this turn, call blackpig_scope first: readOnly:true for reads, paths or dirs for writes; omitting uses means unlimited calls this turn; re-declare on a new turn or when its uses are exhausted (a dropped ticket is void). '` 与 `SHELL_OPENING_HINT = 'Shell check: before a non-exempt pwsh call, call blackpig_scope first - omitting uses means unlimited calls this turn; re-declare on a new turn or when its uses are exhausted - see the pwsh tool description.'`；读法：**省略 `uses` = 本轮不限次数**，**新轮**或**声明票的 `uses` 用完**都要重新声明，**票据被 `drop` 即作废**。仍只改描述与提示：`non-exempt`、`readOnly`、`paths` / `dirs`、`drop` 的语义与任何放行判定均未改；1.2.1 包内 `verify.ps1` 的整串断言与两条旧串反断言同批同步（包内 `verify.ps1 -Profile verify -StrictSizes` FAIL0/WARN0/exit0）；1.2.1 已装入并重启，运行态 pwsh 提示匹配（见《黑猪六条派活硬闸》§六 重启后运行态证据）。 〔2026-12-20 改·事实〕
+
+### 2026-12-29 文档现行版本 1.2.26→1.2.30（文档同步）〔2026-12-29 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-29 | docs/blackpig-file-guard-design.md:3,6,15 | 现行版本 | 1.2.26 | 1.2.30 | package.json version=1.2.30；docs/blackpig-file-guard-design.md 现查 |

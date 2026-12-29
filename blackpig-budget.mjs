@@ -83,6 +83,34 @@ function budgetState() {
   return state
 }
 
+/**
+ * 1.2.30：apply 实例注册的「按 childId 清 60s [BUDGET-ALERT] 定时器」清理器。
+ * 追加/复用成功后由调用方显式调用；只清此刻已存在的定时器，之后新的 100% 软停会重新装。
+ */
+const STOP_ALERT_CLEARERS_KEY = Symbol.for('dsh-blackpig-mode:budget-stop-alert-clearers:v1')
+
+function stopAlertClearers() {
+  const bag = globalThis
+  let set = bag[STOP_ALERT_CLEARERS_KEY]
+  if (!(set instanceof Set)) {
+    set = new Set()
+    bag[STOP_ALERT_CLEARERS_KEY] = set
+  }
+  return set
+}
+
+/** 发送成功（追加/复用重置换新预算周期）后清掉该 worker 尚未到点的 60s 告警定时器。 */
+export function clearStopAlertTimerFor(childSessionId) {
+  if (typeof childSessionId !== 'string' || childSessionId === '') return false
+  let cleared = false
+  for (const clear of stopAlertClearers()) {
+    try {
+      if (clear(childSessionId) === true) cleared = true
+    } catch { /* 清理器故障不影响调用方 */ }
+  }
+  return cleared
+}
+
 /** 1.2.26：会话树键 —— 该 worker 所属根/协调者会话 id（缺失时退回空串桶）。 */
 function sessionTreeKeyOf(record) {
   return typeof record?.callerSessionId === 'string' && record.callerSessionId !== ''
@@ -303,6 +331,38 @@ export function addWorkerBudget({ childId, tokenAdd = 0 } = {}) {
   record.settled = false
   record.settledAt = 0
   record.updatedAt = Date.now()
+  return record
+}
+
+/** 1.2.30：发送前预留预算状态的快照字段（失败回滚；不含 tokens 与超限计数）。 */
+const BUDGET_RESERVE_SNAPSHOT_FIELDS = [
+  'tokenLimit', 'segmentBase', 'segmentAdd', 'warned', 'warnPending', 'warnText',
+  'workerMilestone', 'milestonesHit', 'stopped', 'stoppedAt', 'stopAlerted',
+  'contractDelivered', 'hardStopText', 'settled', 'settledAt', 'updatedAt',
+]
+
+/** 1.2.30：发送前预留前拍快照（无记录返回 undefined）。 */
+export function snapshotWorkerBudget(childSessionId) {
+  const record = budgetOf(childSessionId)
+  if (record === undefined) return undefined
+  const snapshot = {}
+  for (const key of BUDGET_RESERVE_SNAPSHOT_FIELDS) {
+    snapshot[key] = key === 'milestonesHit'
+      ? (Array.isArray(record[key]) ? [...record[key]] : [])
+      : record[key]
+  }
+  return snapshot
+}
+
+/** 1.2.30：发送失败时把预留改过的字段回滚到快照（记录/快照缺失时无副作用）。 */
+export function restoreWorkerBudget(childSessionId, snapshot) {
+  const record = budgetOf(childSessionId)
+  if (record === undefined || snapshot === undefined || snapshot === null || typeof snapshot !== 'object') return undefined
+  for (const key of BUDGET_RESERVE_SNAPSHOT_FIELDS) {
+    record[key] = key === 'milestonesHit'
+      ? (Array.isArray(snapshot[key]) ? [...snapshot[key]] : [])
+      : snapshot[key]
+  }
   return record
 }
 
@@ -571,6 +631,24 @@ export function budgetHintText(record, options = {}) {
   )
 }
 
+/**
+ * 1.2.30：冷恢复成本提示（subtalk / roster 共用同一份英文）。
+ * S = round(ctxPct/100 * ctxPctWindow)；有数字给具体值，否则退回纯文字句。
+ * 四件事不丢：重读全历史 / 命中约 2% 或 1/37 / 未命中全价 / 新派更便宜且只在需要其上下文时复用。
+ */
+export function coldResumeHintText({ ctxPct, ctxPctWindow } = {}) {
+  let S = 0
+  if (typeof ctxPct === 'number' && Number.isFinite(ctxPct) && ctxPct >= 0 && ctxPct <= 100 &&
+      typeof ctxPctWindow === 'number' && Number.isFinite(ctxPctWindow) && ctxPctWindow > 0) {
+    S = Math.round((ctxPct / 100) * ctxPctWindow)
+  }
+  if (Number.isFinite(S) && S > 0) {
+    const hit = Math.round(2000 + 0.02 * S)
+    return `Cold resume re-reads its full history (~${S} tokens): ~${hit} on a cache hit, ~${S} on a miss. If its report is enough, start a new worker; reuse only if the task needs its context.`
+  }
+  return 'Cold resume re-reads its full history: ~2% on a cache hit, full price on a miss. If its report is enough, start a new worker; reuse only if the task needs its context.'
+}
+
 /** 派活时一次性注入的预算契约（每 worker 只在首次派活时注入一次，不每 step 重复）。 */
 export function budgetContractText(record) {
   if (record === undefined || record === null) return ''
@@ -660,7 +738,7 @@ export function coordinatorWakeText(record, overCount = (Number.isInteger(record
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
   const id8 = String(record.childId ?? '').slice(0, 8)
-  const base = `[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit} — worker stopped at 100% soft stop (${overCount} stops). Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big? Read its last report for what remains. Do not top up in small amounts and do not wait for a NEED.`
+  const base = `[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit} — worker stopped at 100% soft stop (${overCount} stops). Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big? Read its last report for what remains. Do not top up in small amounts and do not wait for a NEED. Cold resume re-reads the full history (a miss bills full price); a small add may be eaten before its first tool call — grant used+context+margin, or start a new worker.`
   const sessionWide = totalCount >= OVER_LIMIT_TOTAL_WARN
     ? ` Session over-limit stops: ${totalCount} — this is a pattern, not a one-off. Before dispatching more, review your recent dispatches: budgets too low, briefs too broad or unclear, or too many workers at once?`
     : ''
@@ -766,8 +844,11 @@ export function apply(ctx, config) {
     if (timer !== undefined) {
       clearTimeout(timer)
       stopAlertTimers.delete(childId)
+      return true
     }
+    return false
   }
+  stopAlertClearers().add(clearStopAlertTimer)
 
   /**
    * 100% 严格软停：不打断正在执行的那一次工具调用（tools/pre-execute 只拦下一次），

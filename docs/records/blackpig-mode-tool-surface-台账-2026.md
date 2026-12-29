@@ -52,3 +52,10 @@ create_goal  get_goal  present  read_image  todo_write  update_goal
 2. 再按本卡「真实工具面」节的现行清单核对工具名；项数会随包升级漂移，项数与运行态按《插件维护笔记》的「现行基线」节现查。 〔2026-12-26 改·事实〕
 3. 派活参数以包内工具 schema 为准（2026-12-26 现行：`blackpig_start_task` 派活时必填 `brief`、`deadlineMs`、`budget:{token_limit}`、`model_index` 等显式输入，无 `report_mode` / `close`；建项/更新清单可用 `items`；`blackpig_send_to_subagent` 补证不传 `report_mode`，可按需带 `budget_add`）；复用规则保留，现查《黑猪名册与派活硬判据》的「INPUT 路径相关性复用闸」节。 〔2026-12-26 改·事实〕
 4. 需要判断「工具没出现」是不是安装问题：依赖与插件页判据现查《黑猪模式插件安装与发布纪律》的「安装、依赖与 pnpm 闸门」节。
+
+### 2026-12-29 文档现行版本 1.2.30 与冷恢复回执/预算说明（文档同步）〔2026-12-29 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-29 | docs/blackpig-mode-tool-surface.md:1,5,8,15 | 现行版本 | 1.2.26（含关键词 13 项现行工具面） | 1.2.30 | package.json version=1.2.30；CHANGELOG.md 首条 1.2.30 |
+| 2026-12-29 | docs/blackpig-mode-tool-surface.md:19 | 新增口径 | — | reuse_worker / send_to_subagent(targetState=finished) 回执追加冷恢复成本句；budget_add 描述追加冷恢复全价提示 | subtalk.mjs:206,703；blackpig-roster.mjs:4777,4785；blackpig-budget.mjs:647,649 |

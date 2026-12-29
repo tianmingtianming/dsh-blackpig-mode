@@ -17,7 +17,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { taskListOf, legacyRequestForTurn, requirementOutputOf, requirementsOf, noteRequirementActivity, markWorkerBudgetStopped } from './blackpig-task-list.mjs';
+import { taskListOf, legacyRequestForTurn, requirementOutputOf, requirementsOf, noteRequirementActivity } from './blackpig-task-list.mjs';
 import { ceilingOfOverride } from './blackpig-effort-ceiling.mjs';
 import { budgetSummaryOf, budgetOf, budgetOverLimit } from './blackpig-budget.mjs';
 

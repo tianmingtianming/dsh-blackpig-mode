@@ -1,9 +1,9 @@
 关键词：文件并发写, 陈旧读改写, FS_CLAIMED_BY_PEER, FS_STALE_WRITE_BASELINE, FS_STALE_NO_BASELINE, FS_STALE_OLD_VERSION_WRITE, FsVersion 不透明整串, blackpig_scope, 方案 A′, 单 worker 免声明, scope-conflict, scope-required, scope-ambiguous, 按源码现查 〔2026-12-29 改·事实〕
 场景：查同一文件并发写为什么被拒/放行、2+ worker 如何声明与加锁、stale-guard 边界与漏洞时读本篇。
-结论：现行 1.2.26（按 `package.json` / `blackpig-file-guard.mjs` 现查）有认领 + 写前版本指纹 + 旧版本内容哈希三层；scope 为方案 A′（单 worker 免声明、2+ worker 才锁/冲突）。历史全文见 `records\blackpig-file-guard-design-台账-2026.md`。
+结论：现行 1.2.30（按 `package.json` / `blackpig-file-guard.mjs` 现查）有认领 + 写前版本指纹 + 旧版本内容哈希三层；scope 为方案 A′（单 worker 免声明、2+ worker 才锁/冲突）。历史全文见 `records\blackpig-file-guard-design-台账-2026.md`。
 
 # 文件并发写守卫（dsh-blackpig-mode）
-本卡最近全文复核：2026-12-29（按 1.2.26 现行契约重写；字节/行数/版本/错误码按 `blackpig-file-guard.mjs`、`package.json`、`cordis.patch.yml` 现查）。〔2026-12-29 改·事实〕
+本卡最近全文复核：2026-12-29（按 1.2.30 现行契约复核；字节/行数/版本/错误码按 `blackpig-file-guard.mjs`、`package.json`、`cordis.patch.yml` 现查）。〔2026-12-29 改·事实〕
 
 ## 现行机制（按 blackpig-file-guard.mjs 现查）
 - 认领层：监听 `fs/write-intent`、`fs/edit-intent`（及 `fs/delete-intent`），同一文件被另一存活 worker 持有时拒 `FS_CLAIMED_BY_PEER`；文案四要素：文件、持有者完整 id/label、持有时长、可执行下一步。占用在进程内 `globalThis[Symbol.for('dsh-blackpig-mode:file-claims:v1')]`，TTL 常量/覆盖环境变量按源码现查。
@@ -12,7 +12,7 @@
 - 指纹不拆段：`FsVersion` 是不透明 token，只做整串相等比较，内部格式不是契约（按源码 `readableDiff` 现查）。
 - 声明闸（`blackpig_scope`，根层实例）：默认拒绝+豁免表；`write`/`edit`/`apply_patch` 可从参数自动声明，`pwsh` 写须显式声明（只读命令逐条免票）；paths/dirs 一次性全占，冲突拒 `scope-conflict`，无票拒 `scope-required`，多票且目标推不出拒 `scope-ambiguous`；`uses` 限次、`drop` 撤销未用票、`readOnly` 只放行不占锁。
 
-## 触发判据（1.2.26 方案 A′）
+## 触发判据（1.2.30，方案 A′）
 - 同树 running 子代理（不计根）仅 1 个：全部写操作（write/edit/apply_patch/delete/pwsh）免声明、不占锁、不记账。
 - 2+ worker：`write`/`edit`/`apply_patch` 无票自动声明并加锁/查冲突；`pwsh` 写须先 `blackpig_scope`；只读 shell 命令仍逐条免票；root 不入 scope 闸，写仍受文件认领/版本守卫约束。
 - 判定每次 `tools/pre-execute` 现算；取不到 agents 状态按 fail-closed 照常加闸。

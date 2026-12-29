@@ -2,7 +2,7 @@
 场景:改名册/派活/复用判据,或查 worker 为何算「碰过」某 INPUT 路径、工具面与模型档位从哪来;历史见 records/blackpig-roster-dispatch-criteria-台账-2026.md.
 
 # 黑猪名册与派活判据（dsh-blackpig-mode）
-本卡最近全文复核：2026-12-29（按工作区源码+1.2.26 现行契约重写;数量/版本/路径按 `package.json`、`preset-tools-cache.json`、`cordis.patch.yml`、`blackpig-*.mjs` 现查）。〔2026-12-29 改·事实〕
+本卡最近全文复核：2026-12-29（按工作区源码+1.2.30 现行契约复核;数量/版本/路径按 `package.json`、`preset-tools-cache.json`、`cordis.patch.yml`、`blackpig-*.mjs` 现查）。〔2026-12-29 改·事实〕
 分工:硬闸/清单/预算/模型/面板=《黑猪派活硬闸》;live 取数/白名单=《preset 运行时名册与 live 判据》;用量数字=《黑猪 worker 用量可见》;发版=《黑猪模式发布纪律》。
 
 ## 名册与选人
@@ -11,14 +11,15 @@
 - `blackpig-worker` 只执行 brief、只回报证据;工具面由 worker 模式包内置 restrict 收窄(历史 33→31→15),数量按 `preset-tools-cache.json` 现查。
 - 不给 mode 行加名字/用途(用户否决);不按工具数挑;`— [unknown]` 三源见 live 卡。
 
-## 复用（`reuse_worker`,1.2.26 现行）
+## 复用（`reuse_worker`,1.2.30 现行）
 - `tools` 与 `reuse_worker` 二选一;`reuse_worker` 只收空闲/已结束 worker,保持冻结模式(`tools`/`skills` 省略且忽略),按本次 `budget.token_limit` 重设预算。硬拒码见硬闸卡。
 - INPUT 路径相关性只作软提示,不再逼二选一(旧 `reuseId`/`fresh` 闸作废):新建且真有 worker 碰过 INPUT → 回执追 `[REUSE-MISSED?] <id8> touched this brief's INPUT (<kind> x<n>) … prefer reuse_worker`;`reuse_worker` 未碰 INPUT → `degraded:['reuse-path-unrelated']` 不拦;无 INPUT 路径不判。`freshReason`/`fresh-needs-reason` 仅内部 delegate 路径。
 - 相关判据(方向敏感+归一化):记录路径=INPUT 本身或其子路径才算,祖先目录不算;`/`≡`\`、去尾分隔符、大小写不敏感;`search` 要命中形似具体文件(末段带扩展名;grep 单文件算、glob 目录不算);只搜过父目录→弱信号,只提示不拦;复用闸与 `blackpig_query({near})` 共用 `recordHitsInput()`。强 read/shell-read/search、弱 write/shell-write(标 may not have read);near 汇总 `hits: read×2, write×1`。数据源 worklog(`~/.dsh/blackpig-worklog/`)。
 - INPUT 段有内容却无绝对路径 → 拒 `input-paths-unparseable`;空段/`none` 放行。记账子会话:`origin==='subagent'` 或 `delegationDepth>0`,`isSeeded:true` 的 fork/种子根不算,前两项不成立才用 `parentSession` 兜底。
 - 复用两道闸:闸一发送前 `llm.listProviders`,只明确无 adapter 才拦、不发送;闸二投递后 900ms/40ms 回读同一轮新 `turn/end`,仅 `kind==='error'` 才 ok→false 报 `reuse-turn-failed`(其余 ok:true、提前退出、不改 steer 语义)。
+- 冷恢复成本与复用判断（1.2.30；2026-12-29 实测，样本小会变）：冷恢复重读全历史（缓存命中约 2%、失配按全价），实测首步失配 1/37≈2.7%（CI 0.5–13.8%）、命中首步中位 ~3.6k，新派黑猪 worker 首步中位 ~2.4k；上下文 S>~10k 时纯 token 期望上新派更便宜。仅当任务需要其上下文才复用，只需要报告就新派（把报告内容写进新 brief，或让其先把完整报告落盘并在 OUT 引路径、任务结束删文件）；复用追加额度须覆盖最坏上下文全价（used+context+margin）。`reuse_worker` 回执按 `coldResumeHintText` 追加成本句。 〔2026-12-29 改·事实〕
 
-## 模型与档位（1.2.26 现行）
+## 模型与档位（1.2.30 现行）
 - provider/model 是 opaque 值:非空字符串即可,不 trim/不归一/不设厂商白名单。`model_index`/模型池/必填口径见硬闸卡。
 - `reasoning_effort` 按 `llm.resolveModelInfo` 三态(有档/明确无档 `efforts:[]`/目录读不到):不自动取默认、不静默降档;拒码见硬闸卡。用户上限按 `judgeEffortCeiling` 顺序比档:越顶 `effort-ceiling-exceeded`、不同模型/不可比 `effort-ceiling-unverifiable`(拒绝非降档),协调者不能抬上限。
 - 换档只在空闲无 pending 且异档;状态读不到 `model-state-unknown` fail-closed;忙碌/排队拒 `busy-cannot-switch-effort`;已改档发送失败 `effort-applied-send-failed`(别盲目重发)。面板覆盖写 `overrides.json`、只作用于新直属(depth1)子代理。

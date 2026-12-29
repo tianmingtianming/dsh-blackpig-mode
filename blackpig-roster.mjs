@@ -58,6 +58,8 @@ import {
   budgetDisplayLine,
   budgetDisplayLineFor,
   budgetContractText,
+  clearStopAlertTimerFor,
+  coldResumeHintText,
   initialBudgetRecord,
   normalizeBudget,
   resetWorkerBudget,
@@ -4719,6 +4721,7 @@ export function apply(ctx, config) {
               budgetRecord.roundId = roundIdOfChild(resolved.id)
             }
             reuseBudgetLine = budgetDisplayLine(budgetRecord)
+            try { clearStopAlertTimerFor(resolved.id) } catch { /* 清旧告警定时器失败不影响回执 */ }
           } catch (error) {
             warn(
               'starting the soft-budget record for a reused worker failed; the resume itself succeeded. ' +
@@ -4770,6 +4773,8 @@ export function apply(ctx, config) {
           //   ② 活值 `contextOccupancyOfSession` —— 只有目标还活着才有（插件作用域常常拿不到 agents 服务）。
           // 两路都取不到 → **整行省略**（不写 unknown、不写 0%）。fresh 分支天然没有这一行。
           let reuseCtxLine = ''
+          // 1.2.30：冷恢复成本提示（与 subtalk 共用同一份英文；有占用/窗口时给具体数字）。
+          let reuseColdNote = coldResumeHintText()
           try {
             const storedRecord = (() => {
               try { return readWorklogRecord(resolved.id) } catch { return null }
@@ -4777,6 +4782,7 @@ export function apply(ctx, config) {
             const storedPct = typeof storedRecord?.ctxPct === 'number' && Number.isFinite(storedRecord.ctxPct)
               && storedRecord.ctxPct >= 0 && storedRecord.ctxPct <= 100 ? storedRecord.ctxPct : undefined
             const storedAt = typeof storedRecord?.ctxPctAt === 'number' && storedRecord.ctxPctAt > 0 ? storedRecord.ctxPctAt : undefined
+            reuseColdNote = coldResumeHintText({ ctxPct: storedPct, ctxPctWindow: storedRecord?.ctxPctWindow })
             if (typeof storedPct === 'number') {
               const pct = Math.round(storedPct)
               // 时点只用来让人判断「这条数据有多旧」；`ctxPctAt` 缺失就只印百分比。
@@ -4856,6 +4862,7 @@ export function apply(ctx, config) {
               `Reused existing ${presetId} worker ${resolved.id} (cold resume; no new worker started). ` +
               `The brief was delivered to its next turn; messageId=${sent.messageId}. ` +
               'Continue with `blackpig_send_to_subagent` using this childSessionId.' +
+              '\n' + reuseColdNote +
               // 软提示：复用的 worker 不在 INPUT 路径相关集合里 —— 不硬拒，只提醒。
               (reusePathUnrelated ? ' note: this worker\'s worklog has not touched this brief\'s INPUT (reuse-path-unrelated).' : '') +
               reuseCtxLine +

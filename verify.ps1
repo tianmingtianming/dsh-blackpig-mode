@@ -126,11 +126,11 @@ $expected = [ordered]@{
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    = 55642  # 2026-12-29 实测（1.2.27：persona 补预算收口/update_goal 提示；skipSizeCheck）
-    'blackpig-subagent-model.mjs' = 56838  # 2026-12-30 实测（1.2.16 slice 6：poolSelection 每会话模型池选择 + set-selection RPC）
+    'cordis.patch.yml'    = 55917  # 2026-12-29 实测（1.2.30：复用判断/冷恢复与报告落盘清理句；skipSizeCheck）
+    'blackpig-subagent-model.mjs' = 56813  # 2026-12-29 实测（1.2.30：删除 markWorkerBudgetStopped import）
     'client.js'           = 122837  # 2026-12-30 实测（q68 / 1.2.19：R 卡芯片显示实际在跑子任务数）
     'guard-v10.mjs'       = 216833  # 2026-12-29 实测（1.2.27：failedStepDenialReason 文案）
-    'blackpig-roster.mjs' = 281017  # 2026-12-29 实测（1.2.27：detail 30s 空结果冷却）
+    'blackpig-roster.mjs' = 281503  # 2026-12-29 实测（1.2.30：reuse 回执冷恢复提示 + 清旧告警定时器）
     'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
@@ -138,21 +138,21 @@ $expected = [ordered]@{
     'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
     'blackpig-ctx-reminder.mjs' =  30842  # 2026-12-30 实测（q103 / 1.2.22：CONTEXT-STATE 文案压缩；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 3079  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 191706  # 2026-12-30 实测（1.2.29：report_limit 不再返工/不耗 attempts）
-    'blackpig-budget.mjs' = 49585  # 2026-12-30 实测（1.2.29：noteStopReport 只认报告首行）
+    'blackpig-task-list.mjs' = 190699  # 2026-12-29 实测（1.2.30：删除死代码 markWorkerBudgetStopped）
+    'blackpig-budget.mjs' = 53336  # 2026-12-29 实测（1.2.30：冷恢复提示/预留快照回滚/清旧告警定时器）
     'blackpig-coverage-gate.mjs' = 14547  # 2026-12-30 实测（q103 / 1.2.22：GATE_MESSAGE 压缩）
     'blackpig-msg-ack.mjs' =  33001  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
     'blackpig-crash-reconcile.mjs' = 60037  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
     'blackpig-file-guard.mjs' = 213307  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   = 145323  # 2026-12-30 实测（1.2.29：删除报告后返工 followup/sendMessage）
-    'subtalk.mjs'         = 86269  # 2026-12-30 实测（q143 / 1.2.24：budget_add 文案对齐 100% 软停/3·10 计数）
+    'subtalk.mjs'         = 87388  # 2026-12-29 实测（1.2.30：冷恢复回执/budget_add 描述/发送前预留与回滚）
     'file-info.mjs'       = 40436  # 2026-12-29 实测（1.2.27：list+paths:[] 容忍与示例文案）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'package.json'        = 1902  # 2026-12-30 实测（1.2.29：version=1.2.29）；files[] 29 项；无 BOM
-    'README.md'           = 50328  # 2026-12-30 实测（1.2.29：现行口径与版本号；skipSizeCheck）
-    'CHANGELOG.md'        = 210531  # 2026-12-30 实测（1.2.29 变更说明；skipSizeCheck）
+    'package.json'        = 1902  # 2026-12-29 实测（1.2.30：version=1.2.30）；files[] 29 项；无 BOM
+    'README.md'           = 50845  # 2026-12-29 实测（1.2.30：现行口径与版本号；skipSizeCheck）
+    'CHANGELOG.md'        = 213683  # 2026-12-29 实测（1.2.30 变更说明；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -771,6 +771,9 @@ $personaNeedles = @(
     "Speak only when: the user's overall request is complete (final result, not one subtask answered), a decision is needed (ask_user_question / needs_user), or the user sent a message."
     '**Requirements**: `blackpig_requirement` has two exclusive forms — create with `{ text }` (returns `r<n>`, status `open`; no id/status), update with `{ id: "r<n>", status }` (`status` required, `note` optional); mixing them is refused with a template.'
     'On every new user message create an `r<n>`, then call `blackpig_start_task` with that `requirement`'
+    # 2026-12-29 1.2.30：复用判断与冷恢复重读全历史；交接落盘。
+    'Reuse only if the task needs its context (if its report is enough, start a new worker); a cold resume re-reads the whole history.'
+    'If the findings should outlive the worker, have it write the full report to a file and cite the path in OUT; remove the file when the task ends.'
 )
 $personaBanned = @(
     'roster, not a liveness probe'
@@ -1929,6 +1932,18 @@ process.exit(failures === 0 ? 0 : 1)
             'adds to the current limit, never resets used tokens',
 'Use only after the worker asked for more budget (NEED +n: reason); amount ≤ its NEED; the message must state the remaining items and what to cut.',
             'A grant clears the stop and checkpoint state but never resets used tokens or the 3/10 soft-stop review counts.',
+            # 2026-12-29 1.2.30：冷恢复成本提示（subtalk 回执 / budget_add 描述）+ 发送前预留/失败回滚。
+            # 冷恢复文案本体在 blackpig-budget.mjs（coldResumeHintText），subtalk 只断言接线点。
+            'A finished target cold-resumes by re-reading the full history; an add below that cost can be eaten before its first tool call — grant used+context+margin, or start a new worker.',
+            'coldResumeNoteOf(targetId)',
+            'coldResumeHintText({ ctxPct, ctxPctWindow })',
+            'reasonParts.push(coldNote)',
+            'snapshotWorkerBudget(targetId)',
+            'rollbackReservedBudget()',
+            'restoreWorkerBudget(targetId, budgetSnapshot)',
+            'clearStopAlertTimerFor(targetId)',
+            'budgetReserved ? (budgetOf(targetId) ?? budgetStateBefore) : budgetStateBefore',
+            "reason: reasonParts.join(' | ')",
             'judgeEffortCeiling({',
             'readCallerEffortCeiling(ctx',
             'const ceilingVerdict = judgeEffortCeiling({',
@@ -1951,6 +1966,19 @@ process.exit(failures === 0 ? 0 : 1)
             'sentBudgetLine'
         )) {
             if (-not $bpSubtalkText.Contains($needle)) { [void]$worklogProblems.Add("subtalk.mjs 缺 bp-schedule 1.2.1 断言 $needle") }
+        }
+        # 1.2.30：发送前先预留预算状态（调用顺序必须早于 callSendMessage），失败分支才回滚。
+        $subtReserveAt = $bpSubtalkText.IndexOf('snapshotWorkerBudget(targetId)')
+        $subtSendAt = $bpSubtalkText.IndexOf('sent = await callSendMessage(compatView.ctx')
+        if ($subtReserveAt -lt 0 -or $subtSendAt -lt 0 -or $subtReserveAt -gt $subtSendAt) {
+            [void]$worklogProblems.Add('subtalk.mjs 预算预留必须在 callSendMessage 之前（发送前预留、失败回滚）')
+        }
+        $subtRollbackAt = $bpSubtalkText.IndexOf('const rollbackReservedBudget = () => {')
+        if ($subtRollbackAt -lt 0 -or $subtRollbackAt -gt $subtSendAt) {
+            [void]$worklogProblems.Add('subtalk.mjs 缺发送失败回滚函数（rollbackReservedBudget）')
+        }
+        if ($bpSubtalkText.Contains('markWorkerBudgetStopped')) {
+            [void]$worklogProblems.Add('subtalk.mjs 仍引用已删除的 markWorkerBudgetStopped')
         }
         foreach ($legacy in @('hasCloseDirective', 'parseCloseDirective(args?.task', 'parseCloseDirective(args?.message',
             # 2026-12-23：旧的长文案已替换，不许回灌。
@@ -2946,7 +2974,17 @@ process.exit(failures === 0 ? 0 : 1)
             'if (!(state.overLimitBySession instanceof Map)) state.overLimitBySession = new Map()',
             "if ('overLimitTotal' in state) {",
             'record.overLimitCount = overCount >= OVER_LIMIT_WARN_COUNT ? 0 : overCount',
-            '[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit} — worker stopped at 100% soft stop (${overCount} stops). Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big? Read its last report for what remains. Do not top up in small amounts and do not wait for a NEED.',
+            '[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit} — worker stopped at 100% soft stop (${overCount} stops). Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big? Read its last report for what remains. Do not top up in small amounts and do not wait for a NEED. Cold resume re-reads the full history (a miss bills full price); a small add may be eaten before its first tool call — grant used+context+margin, or start a new worker.',
+            # 2026-12-29 1.2.30：冷恢复文案（共用文本源）+ 60s ALERT 定时器清理机制 + 预留快照/回滚。
+            'export function coldResumeHintText(',
+            'Cold resume re-reads its full history (~${S} tokens): ~${hit} on a cache hit, ~${S} on a miss. If its report is enough, start a new worker; reuse only if the task needs its context.',
+            'Cold resume re-reads its full history: ~2% on a cache hit, full price on a miss. If its report is enough, start a new worker; reuse only if the task needs its context.',
+            'export function clearStopAlertTimerFor(childSessionId)',
+            'export function snapshotWorkerBudget(childSessionId)',
+            'export function restoreWorkerBudget(childSessionId, snapshot)',
+            'const BUDGET_RESERVE_SNAPSHOT_FIELDS = [',
+            'stopAlertClearers().add(clearStopAlertTimer)',
+            'STOP_ALERT_CLEARERS_KEY',
             'const deliverOverLimitReview = (record) => {',
             'const noteOverLimitStop = (record) => {',
             'if (overCount < OVER_LIMIT_WARN_COUNT && totalCount < OVER_LIMIT_TOTAL_WARN) return false',
@@ -3026,6 +3064,30 @@ process.exit(failures === 0 ? 0 : 1)
         if ($budgetText.Contains('record.modelUsed * 5 >= record.modelLimit * 4')) {
             [void]$worklogProblems.Add('blackpig-budget.mjs 仍把阈值硬编码为 modelUsed * 5 >= modelLimit * 4（应使用 BUDGET_WARN_RATIO）')
         }
+        # 1.2.30：markWorkerBudgetStopped 死代码已删（roster 复用回执 + 旧 timer 清理断言）。
+        $taskListDeadPath = Join-Path $pkgDir 'blackpig-task-list.mjs'
+        if (Test-Path -LiteralPath $taskListDeadPath -PathType Leaf) {
+            $taskListDeadText = Get-Content -LiteralPath $taskListDeadPath -Raw -Encoding UTF8
+            if ($taskListDeadText.Contains('markWorkerBudgetStopped')) {
+                [void]$worklogProblems.Add('blackpig-task-list.mjs 仍含已删除的 markWorkerBudgetStopped')
+            }
+        }
+        $subagentModelDeadPath = Join-Path $pkgDir 'blackpig-subagent-model.mjs'
+        if (Test-Path -LiteralPath $subagentModelDeadPath -PathType Leaf) {
+            $subagentModelDeadText = Get-Content -LiteralPath $subagentModelDeadPath -Raw -Encoding UTF8
+            if ($subagentModelDeadText.Contains('markWorkerBudgetStopped')) {
+                [void]$worklogProblems.Add('blackpig-subagent-model.mjs 仍 import 已删除的 markWorkerBudgetStopped')
+            }
+        }
+        $rosterColdPath = Join-Path $pkgDir 'blackpig-roster.mjs'
+        if (Test-Path -LiteralPath $rosterColdPath -PathType Leaf) {
+            $rosterColdText = Get-Content -LiteralPath $rosterColdPath -Raw -Encoding UTF8
+            foreach ($rosterColdNeedle in @('coldResumeHintText', 'reuseColdNote', 'clearStopAlertTimerFor(resolved.id)', "'\n' + reuseColdNote +")) {
+                if (-not $rosterColdText.Contains($rosterColdNeedle)) {
+                    [void]$worklogProblems.Add("blackpig-roster.mjs 缺 1.2.30 复用回执断言 $rosterColdNeedle")
+                }
+            }
+        }
         # 1.2.26：超限计数按会话树隔离的行为探针（不落盘、不改 profile；纯模块 + 假 ctx）。
         # 会话 A 累计 9 次不影响会话 B 首次超限（B 不唤醒）；A 第 10 次触发会话级唤醒并只清 A 桶；
         # 旧全局 overLimitTotal 迁移删除不崩溃。
@@ -3034,7 +3096,7 @@ import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 const [budgetPath] = process.argv.slice(2)
 const budget = await import(pathToFileURL(budgetPath).href)
-const { apply, beginWorkerBudget, addWorkerBudget, noteBudgetModelCall, budgetOf, overLimitTotalOf, coordinatorWakeText, BUDGET_STATE_KEY } = budget
+const { apply, beginWorkerBudget, addWorkerBudget, noteBudgetModelCall, budgetOf, overLimitTotalOf, coordinatorWakeText, BUDGET_STATE_KEY, clearStopAlertTimerFor, snapshotWorkerBudget, restoreWorkerBudget } = budget
 let checks = 0
 const ok = (cond, label) => { assert.ok(cond, label); checks += 1 }
 // legacy global state migrates without crashing and does not leak into buckets
@@ -3096,6 +3158,77 @@ globalThis[BUDGET_STATE_KEY].overLimitBySession.set('rootA', 10)
 ok(coordinatorWakeText(probeRecord, 1).includes('Session over-limit stops: 10'), 'wake text default uses bucket')
 globalThis[BUDGET_STATE_KEY].overLimitBySession.delete('rootA')
 ok(!coordinatorWakeText(probeRecord, 1).includes('Session over-limit stops:'), 'empty bucket omits session text')
+// 1.2.30: snapshot/restore covers all 15 fields (milestonesHit deep copy) and leaves tokens/overLimitCount alone.
+{
+  const rec = budgetOf('wA1')
+  rec.tokenLimit = 100
+  rec.segmentBase = 40
+  rec.segmentAdd = 60
+  rec.warned = true
+  rec.warnPending = true
+  rec.warnText = 'warn-text'
+  rec.workerMilestone = 40
+  rec.milestonesHit = [20, 40]
+  rec.stopped = true
+  rec.stoppedAt = 123
+  rec.stopAlerted = true
+  rec.contractDelivered = true
+  rec.hardStopText = 'hard-stop'
+  rec.settled = true
+  rec.settledAt = 456
+  rec.updatedAt = 789
+  rec.tokens = 777
+  rec.overLimitCount = 5
+  const snap = snapshotWorkerBudget('wA1')
+  addWorkerBudget({ childId: 'wA1', tokenAdd: 50 })
+  restoreWorkerBudget('wA1', snap)
+  ok(rec.tokenLimit === 100 && rec.segmentBase === 40 && rec.segmentAdd === 60, 'restore keeps tokenLimit/segmentBase/segmentAdd')
+  ok(rec.warned === true && rec.warnPending === true && rec.warnText === 'warn-text', 'restore keeps warned/warnPending/warnText')
+  ok(rec.workerMilestone === 40 && rec.milestonesHit.join(',') === '20,40', 'restore keeps workerMilestone/milestonesHit')
+  ok(rec.milestonesHit !== snap.milestonesHit, 'restore deep-copies milestonesHit')
+  ok(rec.stopped === true && rec.stoppedAt === 123 && rec.stopAlerted === true, 'restore keeps stopped/stoppedAt/stopAlerted')
+  ok(rec.contractDelivered === true && rec.hardStopText === 'hard-stop', 'restore keeps contractDelivered/hardStopText')
+  ok(rec.settled === true && rec.settledAt === 456 && rec.updatedAt === 789, 'restore keeps settled/settledAt/updatedAt')
+  ok(rec.tokens === 777 && rec.overLimitCount === 5, 'restore leaves tokens/overLimitCount untouched')
+}
+// 1.2.30: a pending 60s stop alert timer is cleared only on grant; a new stop creates a fresh timer and alerts.
+{
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  const fakeTimers = new Map()
+  let timerSeq = 0
+  globalThis.setTimeout = (fn) => { timerSeq += 1; fakeTimers.set(timerSeq, fn); return timerSeq }
+  globalThis.clearTimeout = (id) => { fakeTimers.delete(id) }
+  try {
+    agents.set('rootT', makeAgent('rootT'))
+    mkWorker('wT', 'rootT')
+    const first = await preExecute({ agent: { session: { id: 'wT' } } }, () => undefined)
+    ok(first.kind === 'deny', 'timer: first stop denied')
+    ok(fakeTimers.size === 1, 'timer: pending 60s stop alert installed')
+    addWorkerBudget({ childId: 'wT', tokenAdd: 1 })
+    ok(clearStopAlertTimerFor('wT') === true, 'timer: clearStopAlertTimerFor clears the pending timer')
+    ok(fakeTimers.size === 0, 'timer: old timer removed after grant')
+    const second = await preExecute({ agent: { session: { id: 'wT' } } }, () => undefined)
+    ok(second.kind === 'deny', 'timer: stop after grant denied again')
+    ok(fakeTimers.size === 1, 'timer: a new stop installs a fresh timer')
+    const [entry] = [...fakeTimers.entries()]
+    fakeTimers.delete(entry[0])
+    entry[1]()
+    ok(wakesTo('rootT').some((f) => f.text.includes('[BUDGET-ALERT]')), 'timer: fresh timer still fires BUDGET-ALERT')
+    // failure path: never clearing leaves the pending alert to fire (no ALERT swallowed).
+    agents.set('rootF', makeAgent('rootF'))
+    mkWorker('wF', 'rootF')
+    await preExecute({ agent: { session: { id: 'wF' } } }, () => undefined)
+    ok(fakeTimers.size === 1, 'timer: failure path keeps pending alert timer')
+    const [fer] = [...fakeTimers.entries()]
+    fakeTimers.delete(fer[0])
+    fer[1]()
+    ok(wakesTo('rootF').some((f) => f.text.includes('[BUDGET-ALERT]')), 'timer: uncleared old timer still alerts after a failed send')
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    globalThis.clearTimeout = realClearTimeout
+  }
+}
 console.log('RESULT: PASS (' + checks + ' assertions)')
 '@
         $budgetNode = Get-Command node -ErrorAction SilentlyContinue

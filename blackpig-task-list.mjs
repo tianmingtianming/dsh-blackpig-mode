@@ -2268,29 +2268,6 @@ export function noteRequirementActivity(sessionId, requirementId, at = Date.now(
   return true
 }
 
-/** 标记某 worker 因 100% 预算软停而等待追加（或追加后清除）。 */
-export function markWorkerBudgetStopped(sessionId, childSessionId, stopped = true) {
-  if (typeof sessionId !== 'string' || sessionId === '' || typeof childSessionId !== 'string' || childSessionId === '') return false
-  const bucket = taskListOf(sessionId)
-  const items = Array.isArray(bucket?.items) ? bucket.items : []
-  const now = Date.now()
-  let changed = false
-  for (const item of items) {
-    if (item === null || typeof item !== 'object') continue
-    for (const worker of (Array.isArray(item.workers) ? item.workers : [])) {
-      if (String(worker?.childSessionId ?? '') !== childSessionId) continue
-      if (stopped === true) {
-        if (worker.budgetStopped !== true) { worker.budgetStopped = true; changed = true }
-      } else if (worker.budgetStopped === true) {
-        delete worker.budgetStopped
-        changed = true
-      }
-    }
-    if (changed) item.updatedAt = now
-  }
-  return changed
-}
-
 /** 新建需求 `r<n>`（回执 `Requirement r<n> created.`）；非法输入零副作用。 */
 export function createRequirement(sessionId, text, options = {}) {
   if (typeof sessionId !== 'string' || sessionId === '') {

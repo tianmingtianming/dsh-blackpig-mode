@@ -237,3 +237,16 @@
 - **其余规则**：worker 状态机、待齐 worker 提醒、派活台账 50 条安全淘汰、重启恢复、会话面板分组与打开会话按钮均沿用现行口径，不因本次删除字段而改动；其中 `basis` / `reason`、可见 `close` 与 `report_mode` 只作被删除的历史名称，不进入现行推荐。
 
 - **会话面板「仅派活」只读任务清单条目（2026-12-27 源码实测）**：`blackpig-subagent-model.mjs:922-923` 的 `panelState` 取 `taskListOf(sessionId).items`，worker 只是条目下 `item.workers`（:938-948）；agents 注册表仅覆盖已列 worker 状态（:924-941）；`client.js:652/655` 只渲染 items。经 `send_to_subagent` 冷恢复但任务清单无条目的 task 不会显示；要显示需先建 task-list 条目。 〔2026-12-27 改·事实〕
+
+### 2026-12-29 文档现行口径 1.2.30 预算段冷恢复成本（文档同步）〔2026-12-29 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-29 | docs/blackpig-six-dispatch-gates.md:1 | 新增关键词 | 无冷恢复关键词 | 加「冷恢复, 复用成本」 | docs 现查 |
+| 2026-12-29 | docs/blackpig-six-dispatch-gates.md:11 | 预算段补口径 | 无冷恢复成本 | 冷恢复命中约 2%/失配全价、实测失配 1/37≈2.7%（CI 0.5–13.8%）、首步中位 2.4k/3.6k、S>~10k 新派更省；需要上下文才复用、只要报告就新派；追加覆盖 used+context+margin；budget_add 发送前预留/失败回滚/成功后清 60s ALERT 定时器 | CHANGELOG.md:5-11；blackpig-budget.mjs:639,641-649,741；subtalk.mjs:206,703；cordis.patch.yml:80,82 |
+
+### 2026-12-29 文档漂移修正：report_limit 超限只记账不返工〔2026-12-29 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-29 | docs/blackpig-six-dispatch-gates.md:21 | 纠错（旧口径） | 超限首次返工、二次收下并标 over-limit | 超限只记账并标 over-limit（不返工，1.2.29 起） | CHANGELOG.md:19；blackpig-task-list.mjs:367-382；blackpig-watchdog.mjs:1576-1585 |
