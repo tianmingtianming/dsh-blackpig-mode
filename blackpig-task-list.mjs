@@ -338,6 +338,9 @@ export const QUESTION_WORKER_TIMEOUT = 'timeout'
 /** 报告读取本身失败（R1）：既不是 worker 失败，也不是空报告；不得冒充二者。 */
 export const QUESTION_WORKER_READ_ERROR = 'read-error'
 
+/** 重启/刷新时发现内存里标 running、宿主已不活的 worker 的提示标记。 */
+export const STALE_RUNNING_MARKER = '[STALE-RUNNING]'
+
 /**
  * 问题 worker 超时扫描的默认间隔（30 秒）与环境变量名。
  *
@@ -779,6 +782,174 @@ function evictTaskSessions(keepSessionId) {
 }
 
 /**
+ * 从插件上下文取宿主 `agents` 服务（只读；与 roster 的 `liveAgentOf` 同一服务）。
+ * 失败安全：任何读取抛错都返回 `undefined`，调用方按「live 不可得」保守处理。
+ *
+ * @param ctx - 插件上下文。
+ * @returns `{ get(id) }` 或 `undefined`。
+ */
+export function agentsServiceOf(ctx) {
+  try {
+    const service = ctx?.reflect?.get?.('agents', false)
+    if (service !== undefined && service !== null) return service
+  } catch {
+    // reflect 不可用 / 读抛错 ⇒ 试 ctx.get。
+  }
+  try {
+    const service = typeof ctx?.get === 'function' ? ctx.get('agents') : undefined
+    if (service !== undefined && service !== null) return service
+  } catch {
+    // 不可用 ⇒ undefined。
+  }
+  return undefined
+}
+
+/**
+ * 查一个 worker 在宿主里的实时状态（与 roster `workerStateOf` / `blackpig_query` 同一来源：
+ * `agent.status` 优先，落到 `agent.fiber.state`；`activity` 语义同 roster 的 running/inactive）。
+ *
+ * @param agentsService - 宿主 `agents` 服务（`{ get(id) }`）。
+ * @param childSessionId - worker 的 childSessionId。
+ * @returns `{ status: 'running' | 'idle' | 'unknown', present: boolean, reason: string }`
+ *   `present === false && reason === 'absent'` 表示服务可用但查不到该 agent（重启后已不在）；
+ *   `agents-unavailable` / `lookup-threw` / `state-unavailable` 一律保守按 unknown。
+ */
+export function liveWorkerStateOf(agentsService, childSessionId) {
+  const get = agentsService !== null && typeof agentsService === 'object' && typeof agentsService.get === 'function'
+    ? agentsService.get.bind(agentsService)
+    : null
+  if (get === null) return { status: 'unknown', present: false, reason: 'agents-unavailable' }
+  const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
+  if (childId === '') return { status: 'unknown', present: false, reason: 'no-child' }
+  let live
+  try {
+    live = get(childId)
+  } catch {
+    return { status: 'unknown', present: false, reason: 'lookup-threw' }
+  }
+  if (live === undefined || live === null) return { status: 'unknown', present: false, reason: 'absent' }
+  let state = ''
+  try {
+    const status = live.status
+    if (status === 'idle' || status === 'running') state = status
+  } catch {
+    state = ''
+  }
+  if (state === '') {
+    try {
+      const activity = live?.activity
+      if (activity === 'running') state = 'running'
+      else if (activity === 'inactive') state = 'idle'
+    } catch {
+      state = ''
+    }
+  }
+  if (state === '') {
+    try {
+      const fiberState = live?.fiber?.state
+      const text = typeof fiberState === 'string' ? fiberState : String(fiberState ?? '')
+      // cordis 的 FiberState 是数字枚举；只有明确的 active 语义才认 running。
+      if (text === '1' || /active|running/i.test(text)) state = 'running'
+      else if (text === '0' || /pending|idle/i.test(text)) state = 'idle'
+    } catch {
+      state = ''
+    }
+  }
+  if (state === '') return { status: 'unknown', present: true, reason: 'state-unavailable' }
+  return { status: state, present: true, reason: 'ok' }
+}
+
+/** live 查询是否明确说明 worker 已不在运行（idle 或宿主查无此 agent）。 */
+function liveWorkerIsGone(state) {
+  return state?.status === 'idle' || state?.reason === 'absent'
+}
+
+/** 往条目 note 追加一行稳定提示（同文去重；空 note 直接写）。 */
+function appendItemNote(item, note) {
+  if (item === null || typeof item !== 'object' || note === '') return
+  const existing = typeof item.note === 'string' ? item.note.trim() : ''
+  if (existing.includes(note)) return
+  item.note = existing === '' ? note : `${existing}; ${note}`
+}
+
+/**
+ * 对内存清单里 `status === 'running'` 的 worker 查宿主 live 状态，把「已非 running 且没有
+ * report」的条目自动降级为 `failed`（`settledReason: 'stale-running'`，条目 note 带
+ * `[STALE-RUNNING]`），不必人工 dropped/answered。与 `blackpig_query` 同一个 `agents` 数据源。
+ *
+ * 保守规则：`agents` 服务不可得 / `get()` 抛错 / live 状态读不出 ⇒ **一律不动**（仍 running，
+ * answered 闸门继续拦住，绝不误放行）。
+ *
+ * @param sessionId - 协调者会话 id。
+ * @param options - `{ agents?, now?, turn?, warn? }`。
+ * @returns `{ ok, changed, checked, downgraded?, reason? }`。
+ */
+export function reconcileLiveWorkers(sessionId, options = {}) {
+  if (typeof sessionId !== 'string' || sessionId === '') {
+    return { ok: false, changed: 0, checked: 0, reason: 'no-session' }
+  }
+  const bucket = taskListOf(sessionId)
+  if (bucket === undefined) return { ok: false, changed: 0, checked: 0, reason: 'no-list' }
+  const agents = options?.agents
+  if (agents === undefined || agents === null || typeof agents.get !== 'function') {
+    return { ok: true, changed: 0, checked: 0, reason: 'agents-unavailable' }
+  }
+  const now = typeof options?.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  const downgraded = []
+  let checked = 0
+  for (const item of bucket.items) {
+    if (item === null || typeof item !== 'object') continue
+    const workers = ensureWorkersOf(item, now)
+    for (const worker of workers) {
+      if (worker?.status !== QUESTION_WORKER_RUNNING) continue
+      const childId = typeof worker.childSessionId === 'string' ? worker.childSessionId.trim() : ''
+      if (childId === '') continue
+      checked += 1
+      const state = liveWorkerStateOf(agents, childId)
+      if (!liveWorkerIsGone(state)) continue
+      worker.status = QUESTION_WORKER_FAILED
+      worker.settledAt = now
+      worker.settledReason = 'stale-running'
+      item.updatedAt = now
+      const id8 = childId.slice(0, 8)
+      appendItemNote(item, state.status === 'idle'
+        ? `${STALE_RUNNING_MARKER} worker ${id8} is idle with no report; marked failed (crashed/no report).`
+        : `${STALE_RUNNING_MARKER} worker ${id8} is no longer live with no report; marked failed (crashed/no report).`)
+      downgraded.push({ itemId: String(item.id), childSessionId: childId })
+      try {
+        settleMissionWorker({
+          callerSessionId: sessionId,
+          childId,
+          state: QUESTION_WORKER_FAILED,
+          at: now,
+          ...typeof options?.warn === 'function' ? { warn: options.warn } : {},
+        })
+      } catch {
+        // 台账是旁路：写失败不改内存降级结论。
+      }
+    }
+  }
+  if (downgraded.length > 0) {
+    try {
+      setPendingReminder(sessionId, pendingReminderText(sessionId, now, options?.turn), now)
+    } catch {
+      // 提醒只是辅助信息。
+    }
+    if (typeof options?.warn === 'function') {
+      try {
+        options.warn(
+          `marked ${downgraded.length} stale running worker(s) failed (no live agent and no report): ` +
+            downgraded.map((entry) => `${entry.itemId}:${entry.childSessionId.slice(0, 8)}`).join(', '),
+        )
+      } catch {
+        // 日志失败不影响降级。
+      }
+    }
+  }
+  return { ok: true, changed: downgraded.length, checked, downgraded }
+}
+
+/**
  * 重启后的**最小**清单恢复：只从本会话已有的派活台账（`~/.dsh/blackpig-missions/`，
  * 磁盘上那份、不新建任何文件）重建「还在飞的 worker」这一条联系，别的什么都不持久化。
  *
@@ -809,7 +980,14 @@ function evictTaskSessions(keepSessionId) {
  * 只读、不写盘、不改回合号（`turn: 0` ⇒ 闸门仍要求本回合自己调一次清单工具）。
  *
  * @param sessionId - 协调者会话 id。
- * @param [options] - `{ now?, warn? }`。
+ * 恢复时的 live 核对（2026-12-31）：传入 `options.agents`（宿主 `agents` 服务，与
+ * `blackpig_query` 同源）时逐条查 worker；live 明确 idle 或宿主查无此 agent（重启后
+ * 已不在）⇒ worker 直接恢复成 `failed`（`settledReason: 'stale-running'`）并带
+ * `[STALE-RUNNING]` 备注（crashed/no report），不再以 `running` 恢复、不产生
+ * `[PENDING]` running、不阻断 `answered`；live 为 running 或无法取得状态 / 查错 / 未传
+ * `agents` ⇒ 保持 `running`（保守，绝不误放行 answered）。
+ *
+ * @param [options] - `{ now?, warn?, agents? }`。
  * @returns 新建的桶；没有可恢复项（或已有桶 / 台账不可读）时返回 `undefined`。
  */
 export function recoverTaskListFromLedger(sessionId, options = {}) {
@@ -825,6 +1003,9 @@ export function recoverTaskListFromLedger(sessionId, options = {}) {
   if (ledger?.readable !== true || !Array.isArray(ledger.items)) return undefined
   const rows = []
   let timeoutDisabledCount = 0
+  let staleCount = 0
+  const liveAgents = options?.agents
+  const canCheckLive = liveAgents !== undefined && liveAgents !== null && typeof liveAgents.get === 'function'
   const recoverableStates = new Set(['open', 'running'])
   for (const row of ledger.items) {
     if (row === null || typeof row !== 'object') continue
@@ -860,6 +1041,19 @@ export function recoverTaskListFromLedger(sessionId, options = {}) {
   for (const row of kept) {
     if (seenSlugs.has(row.slug)) continue
     seenSlugs.add(row.slug)
+    let workerStatus = QUESTION_WORKER_RUNNING
+    let staleNote = ''
+    if (canCheckLive) {
+      const state = liveWorkerStateOf(liveAgents, row.childId)
+      if (liveWorkerIsGone(state)) {
+        workerStatus = QUESTION_WORKER_FAILED
+        staleCount += 1
+        const id8 = row.childId.slice(0, 8)
+        staleNote = state.status === 'idle'
+          ? `${STALE_RUNNING_MARKER} recovered worker ${id8} is idle after restart; marked failed (crashed/no report).`
+          : `${STALE_RUNNING_MARKER} recovered worker ${id8} is no longer live after restart; marked failed (crashed/no report).`
+      }
+    }
     items.push({
       id: row.slug,
       text: row.brief === '' ? row.slug : row.brief,
@@ -867,11 +1061,18 @@ export function recoverTaskListFromLedger(sessionId, options = {}) {
       task: row.slug,
       ...row.parent === '' ? {} : { parent: row.parent },
       updatedAt: row.dispatchedAt,
+      ...staleNote === '' ? {} : { note: staleNote },
       workers: [{
         childSessionId: row.childId,
-        status: QUESTION_WORKER_RUNNING,
+        status: workerStatus,
         startedAt: row.dispatchedAt,
-        ...row.deadlineAt === undefined ? { timeoutDisabled: true } : { deadlineAt: row.deadlineAt },
+        ...workerStatus === QUESTION_WORKER_RUNNING
+          ? (row.deadlineAt === undefined ? { timeoutDisabled: true } : { deadlineAt: row.deadlineAt })
+          : {
+            settledAt: now,
+            settledReason: 'stale-running',
+            ...row.deadlineAt === undefined ? {} : { deadlineAt: row.deadlineAt },
+          },
       }],
     })
   }
@@ -890,6 +1091,9 @@ export function recoverTaskListFromLedger(sessionId, options = {}) {
           items.map((item) => String(item.id)).join(', ') +
           (timeoutDisabledCount > 0
             ? ` (${timeoutDisabledCount} without a stored deadlineAt: timeout-disabled; no default deadline invented)`
+            : '') +
+          (staleCount > 0
+            ? ` (${staleCount} no longer live: kept as failed, crashed/no report)`
             : ''),
       )
     } catch {
@@ -3105,7 +3309,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
         try {
           const itemsToApply = [{ id: taskId, task: taskId, text: item.text }]
           const originRequest = latestHumanRequestOf(exec)
-          listReceipt = applyNewItems(sessionId, itemsToApply, currentTurnOf(exec), { request: originRequest, warn })
+          listReceipt = applyNewItems(sessionId, itemsToApply, currentTurnOf(exec), { request: originRequest, warn, agents: agentsServiceOf(ctx) })
           // 归属：R.children + 任务项 parent 字段（面板现算子任务列表用 parent）。
           try {
             const bucketAfter = taskListOf(sessionId)
@@ -3211,7 +3415,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
         try {
           const validated = validateUpdates(args?.updates)
           if (!validated.ok) return refuse(validated.reason, validated.message)
-          return applyUpdates(sessionIdOfAgent(exec?.agent), validated.updates, currentTurnOf(exec), { detail: args?.detail === true, warn })
+          return applyUpdates(sessionIdOfAgent(exec?.agent), validated.updates, currentTurnOf(exec), { detail: args?.detail === true, warn, agents: agentsServiceOf(ctx) })
         } catch (error) {
           return refuse('tool-failed', `${PROGRESS_UPDATE_TOOL} failed: ${error instanceof Error ? error.message : String(error)}`)
         }
@@ -3321,10 +3525,14 @@ export function applyNewItems(sessionId, items, turn, options = {}) {
   let bucketBefore = taskListOf(sessionId)
   if (bucketBefore === undefined) {
     try {
-      bucketBefore = recoverTaskListFromLedger(sessionId, { warn: options?.warn })
+      bucketBefore = recoverTaskListFromLedger(sessionId, { warn: options?.warn, agents: options?.agents })
     } catch {
       bucketBefore = undefined
     }
+  }
+  // 刷新路径同样核对 live：已不活的 running worker 自动降级，避免清单继续显示 running。
+  if (bucketBefore !== undefined) {
+    try { reconcileLiveWorkers(sessionId, { agents: options?.agents, turn, warn: options?.warn }) } catch { /* live 不可得时不动 */ }
   }
   const existing = bucketBefore?.items ?? []
   const merged = mergeItems(existing, items, options)
@@ -3759,10 +3967,15 @@ export function applyUpdates(sessionId, updates, turn, options = {}) {
   let existing = taskListOf(sessionId)
   if (existing === undefined) {
     try {
-      existing = recoverTaskListFromLedger(sessionId, { warn: options?.warn })
+      existing = recoverTaskListFromLedger(sessionId, { warn: options?.warn, agents: options?.agents })
     } catch {
       existing = undefined
     }
+  }
+  // progress_update 入口先核对 live（与 blackpig_query 同一 agents 源）：stale running 降级为
+  // failed，去掉 [PENDING] running；live 不可得时不动。必须在 answered 硬闸之前做。
+  if (existing !== undefined) {
+    try { reconcileLiveWorkers(sessionId, { agents: options?.agents, turn, warn: options?.warn }) } catch { /* live 不可得时不动 */ }
   }
   if (existing === undefined || existing.items.length === 0) {
     return refuse(

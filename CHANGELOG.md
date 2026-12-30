@@ -2,6 +2,12 @@
 
 本卡最近全文复核：2026-12-31
 
+## 2026-12-31（1.2.34：重启后任务清单 live 核对 / stale running 自动降级）
+
+- **重启恢复 live 核对**：`blackpig-task-list.mjs` 的 `recoverTaskListFromLedger` 新增 `options.agents`（宿主 `agents` 服务，与 `blackpig_query` 同源；`agent.status` → `agent.fiber.state`）。台账 open/running 记录恢复时，live 明确 idle 或宿主查无此 agent ⇒ worker 直接恢复为 `failed`（`settledReason: 'stale-running'`），条目带 `[STALE-RUNNING]` 备注（crashed/no report），不再显示 running、不产生 `[PENDING]` running、不阻断 `answered`；live 为 running 或服务不可得 / `get` 抛错 / 状态读不出 ⇒ 保持 running（保守，answered 仍被拦）。
+- **刷新路径自动降级**：新增导出 `reconcileLiveWorkers` / `liveWorkerStateOf` / `agentsServiceOf` / `STALE_RUNNING_MARKER`；`applyUpdates`（`blackpig_progress_update` 入口，answered 硬闸之前）与 `applyNewItems` 对内存 `worker.status==='running'` 查 live，已非 running 且无 report ⇒ 自动降级 failed（`[STALE-RUNNING]`，同步结算台账），live 不可得时不动。
+- **验证/文档**：`verify.ps1` 新增隔离 HOME 白盒探针（absent/idle 不 running 且 answered 放行、live running 恢复且 `startedAt=dispatchedAt`、抛错/不可得/状态未知保持 running 且 answered 被拦、首次 progress_update 自动降级、无 deadline→timeoutDisabled / 过期 / 终态 / 已有桶 / 无 agents 既有用例不回退）与静态断言；`package.json` version=1.2.34（`files[]` 仍 30 项、字节表 31 项）；README 现行版本与本版内容同步；`verify.ps1` 字节表同步（BOM 保留）；离线 livetest 两轮 FAIL0/WARN0、check READY；未重启生产。
+
 ## 2026-12-31（1.2.33：非黑猪模式名册/注入隔离修复 / 全部模型可见文本审计修正 / 能力账本白盒补测）
 
 - **非黑猪模式名册 / 注入隔离修复**：preset 判定以宿主投影（`agentPresets`）最权威（读到非黑猪 id 不回落 header），投影读不到时用已提交的 `agent-preset/selected` 记录优先于 `composedPreset` 与 header（header 只是创建元数据）；`blackpig-roster.mjs` / `blackpig-msg-ack.mjs` / `blackpig-watchdog.mjs` / `blackpig-file-guard.mjs` / `blackpig-ctx-reminder.mjs` 监听 `agent-preset/selected`，切走非黑猪立即撤下/注销 `[MSG-STATE]`、`[CTX-HIGH]`、名册索引、影子描述/开场提示并清缓存、投递与预热状态，切回黑猪立即补装；名册索引在请求时复查黑猪树，`pre-step` 守卫失败即注销清理；runtime-context 的 CLEARED 空快照不再被当作历史名册/开场提示被清掉（名册索引与 file-guard 开场提示按 surface 可见性判定，不每步重投）；`roster` 导出 `__testIsBlackpigTreeAgent` / `__testTreePresetOfAgent` / `__testNoteCommittedPreset`。

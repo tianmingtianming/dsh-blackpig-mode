@@ -121,7 +121,7 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-31 对齐 1.2.33）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
+    # 覆盖口径（2026-12-31 对齐 1.2.34）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
     # **全部**在这张表里；表内共 31 项（files[] 30 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
@@ -138,7 +138,7 @@ $expected = [ordered]@{
     'blackpig-worklog.mjs' = 34617  # 2026-12-30 实测（1.2.31：非黑猪树隔离守卫）
     'blackpig-ctx-reminder.mjs' =  32507  # 2026-12-31 实测（preset 判定读已提交选择、投影可用时不回落 header；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 3079  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 197844  # 2026-12-31 实测（1.2.32：软停说明与 OUT 校验文案对齐）
+    'blackpig-task-list.mjs' = 207677  # 2026-12-31 实测（1.2.34：重启后任务清单按 live 状态核对 worker，stale running 自动降级）
     'blackpig-budget.mjs' = 53900  # 2026-12-31 实测（1.2.32：注释删“1/37”）
     'blackpig-coverage-gate.mjs' = 14583  # 2026-12-31 实测（1.2.32：missing 提示补 requirement 与三入口）
     'blackpig-msg-ack.mjs' =  37621  # 2026-12-31 实测（切模式注销 [MSG-STATE] 快照 + 切回补装）
@@ -151,9 +151,9 @@ $expected = [ordered]@{
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
     'blackpig-capabilities.mjs' = 27747  # 2026-12-30 新增（1.2.31：本地模型能力卡纯叶子账本）
-    'package.json'        = 1935  # 2026-12-31 实测（1.2.33：version=1.2.33）；files[] 30 项；无 BOM
-    'README.md'           = 55361  # 2026-12-31 实测（1.2.33：现行版本与 1.2.33 内容；skipSizeCheck）
-    'CHANGELOG.md'        = 222269  # 2026-12-31 实测（1.2.33：1.2.33 条目；skipSizeCheck）
+    'package.json'        = 1935  # 2026-12-31 实测（1.2.34：version=1.2.34）；files[] 30 项；无 BOM
+    'README.md'           = 56122  # 2026-12-31 实测（1.2.34：现行版本与 1.2.34 内容；skipSizeCheck）
+    'CHANGELOG.md'        = 224026  # 2026-12-31 实测（1.2.34：1.2.34 条目；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -2457,6 +2457,11 @@ process.exit(failures === 0 ? 0 : 1)
             'export function resolveQuestionSweepIntervalMs(configured)',
             'export function refreshPendingReminder(sessionId, at, warn = defaultQuestionSweepWarn)',
             'export function recoverTaskListFromLedger(sessionId, options = {})',
+            'export function reconcileLiveWorkers(sessionId, options = {})',
+            'export function liveWorkerStateOf(agentsService, childSessionId)',
+            'export function agentsServiceOf(ctx)',
+            "STALE_RUNNING_MARKER = '[STALE-RUNNING]'",
+            'crashed/no report',
             'deadline passed; still running, not stopped',
             "QUESTION_SWEEP_KEY = Symbol.for('dsh-blackpig-mode:question-timeout-sweep:v1')",
             'if (slot.sweeping === true) return []',
@@ -3424,6 +3429,178 @@ console.log('RESULT: PASS (sentinels=8 reuse=UUID+id8 new=ok rollback=clean)')
         if ($reuseExit -ne 0 -or $reusePass -eq 0) {
             $reuseTail = (@($reuseOut | Select-Object -Last 3) -join ' | ')
             [void]$worklogProblems.Add("blackpig-task-list.mjs reuse_worker 白盒探针失败（node exit $reuseExit）: $reuseTail")
+        }
+    }
+
+    # 1.2.34：重启后任务清单 live 核对白盒探针（隔离 HOME，临时目录跑完即删）。
+    $liveProbe = @'
+import assert from 'node:assert/strict'
+import os from 'node:os'
+import { pathToFileURL } from 'node:url'
+const [taskListPath, missionsPath] = process.argv.slice(2)
+const tl = await import(pathToFileURL(taskListPath).href)
+const missions = await import(pathToFileURL(missionsPath).href)
+const { recoverTaskListFromLedger, applyUpdates, taskListOf, liveWorkerStateOf, reconcileLiveWorkers, pendingReminderText, STALE_RUNNING_MARKER, QUESTION_WORKER_RUNNING, QUESTION_WORKER_FAILED } = tl
+assert.ok(process.env.PROBE_HOME && os.homedir().toLowerCase().startsWith(process.env.PROBE_HOME.toLowerCase()), 'isolated HOME')
+const UUID1 = '11111111-1111-4111-8111-111111111111'
+const UUID2 = '22222222-2222-4222-8222-222222222222'
+const UUID3 = '33333333-3333-4333-8333-333333333333'
+const UUID4 = '44444444-4444-4444-8444-444444444444'
+const UUID5 = '55555555-5555-4555-8555-555555555555'
+const UUID6 = '66666666-6666-4666-8666-666666666666'
+const UUID7 = '77777777-7777-4777-8777-777777777777'
+const UUID8 = '88888888-8888-4888-8888-888888888888'
+const UUID9 = '99999999-9999-4999-8999-999999999999'
+const future = () => Date.now() + 3600000
+function seed(sessionId, task, childId, extra = {}) {
+  const r = missions.recordDispatch({ callerSessionId: sessionId, task, childId, brief: 'TASK: probe\nINPUT: none\nOUT: ok', now: Date.now() - 5000, ...extra })
+  assert.equal(r.persisted, true, 'ledger persisted for ' + sessionId)
+}
+const agentsWith = (get) => ({ get })
+// 纯函数钩子：live 状态来源与保守口径。
+assert.equal(liveWorkerStateOf(agentsWith(() => ({ status: 'running' })), UUID1).status, 'running')
+assert.equal(liveWorkerStateOf(agentsWith(() => ({ status: 'idle' })), UUID1).status, 'idle')
+assert.equal(liveWorkerStateOf(agentsWith(() => ({ fiber: { state: '1' } })), UUID1).status, 'running')
+assert.equal(liveWorkerStateOf(agentsWith(() => undefined), UUID1).reason, 'absent')
+assert.equal(liveWorkerStateOf(undefined, UUID1).status, 'unknown')
+assert.equal(liveWorkerStateOf(agentsWith(() => { throw new Error('boom') }), UUID1).reason, 'lookup-threw')
+assert.equal(liveWorkerStateOf(agentsWith(() => ({ status: '?' })), UUID1).reason, 'state-unavailable')
+// 1) open + 无 live/idle ⇒ 不 running、不阻断 answered、不产生 [PENDING] running。
+for (const [sid, get] of [['probe-absent', () => undefined], ['probe-idle', () => ({ status: 'idle' })]]) {
+  seed(sid, 'q1', UUID1, { deadlineAt: future() })
+  const agents = agentsWith(get)
+  const bucket = recoverTaskListFromLedger(sid, { agents })
+  assert.ok(bucket && bucket.items.length === 1, sid + ' recovered')
+  const w = bucket.items[0].workers[0]
+  assert.equal(w.status, QUESTION_WORKER_FAILED, sid + ' failed')
+  assert.equal(w.status === QUESTION_WORKER_RUNNING, false, sid + ' not running')
+  assert.ok(bucket.items[0].note.includes(STALE_RUNNING_MARKER), sid + ' note marker')
+  assert.ok(bucket.items[0].note.includes('crashed/no report'), sid + ' note reason')
+  const text = pendingReminderText(sid, Date.now())
+  assert.ok(!/1 running|running \(/.test(text), sid + ' no pending running: ' + text)
+  const ok = applyUpdates(sid, [{ id: 'q1', status: 'answered' }], 0, { agents })
+  assert.equal(ok.ok, true, sid + ' answered allowed')
+}
+// 2) open + live running ⇒ 恢复 running 且 startedAt=dispatchedAt。
+{
+  const t0 = Date.now() - 12345
+  seed('probe-live-running', 'q1', UUID2, { now: t0, deadlineAt: future() })
+  const agents = agentsWith(() => ({ status: 'running' }))
+  const bucket = recoverTaskListFromLedger('probe-live-running', { agents })
+  const w = bucket.items[0].workers[0]
+  assert.equal(w.status, QUESTION_WORKER_RUNNING)
+  assert.equal(w.startedAt, t0)
+  assert.ok(pendingReminderText('probe-live-running', Date.now()).includes('1 running'))
+  const blocked = applyUpdates('probe-live-running', [{ id: 'q1', status: 'answered' }], 0, { agents })
+  assert.equal(blocked.ok, false); assert.equal(blocked.reason, 'question-workers-pending')
+}
+// 3) live 查询抛错 / 不可得 ⇒ 保持 running 且 answered 仍被拦。
+for (const [sid, options] of [
+  ['probe-throw', { agents: agentsWith(() => { throw new Error('boom') }) }],
+  ['probe-unavailable', {}],
+  ['probe-unknown-state', { agents: agentsWith(() => ({ status: '?' })) }],
+]) {
+  seed(sid, 'q1', UUID3, { deadlineAt: future() })
+  const bucket = recoverTaskListFromLedger(sid, options)
+  assert.equal(bucket.items[0].workers[0].status, QUESTION_WORKER_RUNNING, sid + ' stays running')
+  const blocked = applyUpdates(sid, [{ id: 'q1', status: 'answered' }], 0, options)
+  assert.equal(blocked.ok, false, sid + ' answered blocked')
+  assert.equal(blocked.reason, 'question-workers-pending', sid + ' reason')
+}
+// 4) 首次 progress_update 后列表与 live 一致（stale running 自动降级）。
+{
+  seed('probe-stale', 'q1', UUID4, { deadlineAt: future() })
+  let live = { status: 'running' }
+  const agents = agentsWith(() => live)
+  const bucket = recoverTaskListFromLedger('probe-stale', { agents })
+  assert.equal(bucket.items[0].workers[0].status, QUESTION_WORKER_RUNNING)
+  live = { status: 'idle' }
+  const res = applyUpdates('probe-stale', [{ id: 'q1', status: 'answered' }], 0, { agents })
+  assert.equal(res.ok, true, 'stale running auto-downgraded, answered allowed')
+  const w = taskListOf('probe-stale').items[0].workers[0]
+  assert.equal(w.status, QUESTION_WORKER_FAILED)
+  assert.equal(w.settledReason, 'stale-running')
+  assert.ok(taskListOf('probe-stale').items[0].note.includes(STALE_RUNNING_MARKER))
+  assert.equal(res.items[0].workers[0].status, QUESTION_WORKER_FAILED)
+  assert.ok(!/1 running|running \(/.test(pendingReminderText('probe-stale', Date.now())))
+  assert.equal(reconcileLiveWorkers('probe-stale', { agents }).changed, 0)
+}
+// 5) 既有 recover 用例不回退：无 deadline ⇒ timeoutDisabled；过期/终态不复活；已有桶不覆盖。
+{
+  seed('probe-no-deadline', 'q1', UUID5)
+  const agents = agentsWith(() => ({ status: 'running' }))
+  const bucket = recoverTaskListFromLedger('probe-no-deadline', { agents })
+  const w = bucket.items[0].workers[0]
+  assert.equal(w.status, QUESTION_WORKER_RUNNING)
+  assert.equal(w.timeoutDisabled, true)
+  assert.equal(w.deadlineAt, undefined)
+}
+{
+  seed('probe-expired', 'q1', UUID6, { deadlineAt: Date.now() - 1000 })
+  assert.equal(recoverTaskListFromLedger('probe-expired', { agents: agentsWith(() => undefined) }), undefined)
+  assert.equal(taskListOf('probe-expired'), undefined)
+}
+{
+  seed('probe-terminal', 'q1', UUID7, { deadlineAt: future() })
+  assert.equal(missions.settleMissionWorker({ callerSessionId: 'probe-terminal', childId: UUID7, state: 'failed', at: Date.now() }), true)
+  assert.equal(recoverTaskListFromLedger('probe-terminal', { agents: agentsWith(() => undefined) }), undefined)
+}
+{
+  seed('probe-state-running', 'q1', UUID8, { deadlineAt: future() })
+  const agents = agentsWith(() => ({ status: 'running' }))
+  const first = recoverTaskListFromLedger('probe-state-running', { agents })
+  assert.ok(first)
+  first.items[0].note = 'kept'
+  first.items[0].workers[0].status = 'reported'
+  assert.equal(recoverTaskListFromLedger('probe-state-running', { agents }), undefined, 'existing bucket never overwritten')
+  assert.equal(taskListOf('probe-state-running').items[0].note, 'kept')
+}
+// 已有桶 + live 不可得：reconcile 不动 running，answered 仍被拦。
+{
+  seed('probe-no-agents', 'q1', UUID9, { deadlineAt: future() })
+  const bucket = recoverTaskListFromLedger('probe-no-agents')
+  assert.equal(bucket.items[0].workers[0].status, QUESTION_WORKER_RUNNING)
+  const res = applyUpdates('probe-no-agents', [{ id: 'q1', status: 'needs_user', note: 'wait' }], 0, {})
+  assert.equal(res.ok, true)
+  assert.equal(taskListOf('probe-no-agents').items[0].workers[0].status, QUESTION_WORKER_RUNNING)
+  const blocked = applyUpdates('probe-no-agents', [{ id: 'q1', status: 'answered' }], 0, {})
+  assert.equal(blocked.ok, false); assert.equal(blocked.reason, 'question-workers-pending')
+}
+console.log('RESULT: PASS (live states=6 recover absent/idle=2 live-running=1 error/unavailable=3 stale-autodowngrade=1 regressions=5)')
+'@
+    $liveNode = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $liveNode) {
+        [void]$worklogProblems.Add('blackpig-task-list.mjs 重启 live 核对白盒探针无法执行：找不到 node')
+    } else {
+        $liveTlPath = Join-Path $pkgDir 'blackpig-task-list.mjs'
+        $liveMissionsPath = Join-Path $pkgDir 'blackpig-missions.mjs'
+        $liveHome = Join-Path ([System.IO.Path]::GetTempPath()) ('bp-live-' + [guid]::NewGuid().ToString('N'))
+        $liveOut = New-Object System.Collections.ArrayList
+        $liveExit = -1
+        $oldHome = $env:HOME; $oldProfile = $env:USERPROFILE; $oldProbeHome = $env:PROBE_HOME
+        $oldEap = $ErrorActionPreference; $oldEnc = $OutputEncoding
+        try {
+            New-Item -ItemType Directory -Path $liveHome -Force | Out-Null
+            $env:HOME = $liveHome; $env:USERPROFILE = $liveHome; $env:PROBE_HOME = $liveHome
+            $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+            $ErrorActionPreference = 'Continue'
+            $liveProbe | & $liveNode.Source --input-type=module - $liveTlPath $liveMissionsPath 2>&1 | ForEach-Object {
+                if ($null -eq $_) { return }
+                if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$liveOut.Add([string]$_.Exception.Message) }
+                else { [void]$liveOut.Add([string]$_) }
+            }
+            $liveExit = $LASTEXITCODE
+        } catch {
+            [void]$liveOut.Add('调用异常: ' + $_.Exception.Message)
+        } finally {
+            $ErrorActionPreference = $oldEap; $OutputEncoding = $oldEnc
+            $env:HOME = $oldHome; $env:USERPROFILE = $oldProfile; $env:PROBE_HOME = $oldProbeHome
+            try { Remove-Item -LiteralPath $liveHome -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        }
+        $livePass = @($liveOut | Where-Object { $_ -match '^RESULT: PASS' }).Count
+        if ($liveExit -ne 0 -or $livePass -eq 0) {
+            $liveTail = (@($liveOut | Select-Object -Last 3) -join ' | ')
+            [void]$worklogProblems.Add("blackpig-task-list.mjs 重启 live 核对白盒探针失败（node exit $liveExit）: $liveTail")
         }
     }
 
