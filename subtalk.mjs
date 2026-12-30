@@ -667,7 +667,7 @@ export function apply(ctx, config) {
             description:
               'Non-empty message text (not a file path, minLength 1) delivered to the worker already on this task. ' +
               'For a supplement/correction plain prose is enough; for a redo, a self-contained brief with `TASK:` / `INPUT:` ' +
-              '(one absolute path per line or `none`) / `OUT:` (result + verifiable evidence) is safest; incomplete briefs are refused as `brief-not-structured`. ' +
+              '(one absolute path per line or `none`) / `OUT:` action only / conclusion only / relay (as in blackpig_start_task) is safest; incomplete briefs are refused as `brief-not-structured`. ' +
               'New work is not started by this tool.',
           },
           report_limit: {
@@ -702,7 +702,7 @@ export function apply(ctx, config) {
               'Soft limit: a 100% stop blocks the next tool call and alerts after 60s; it never interrupts or truncates. ' +
               'A grant clears the stop and checkpoint state but never resets used tokens or the 3/10 soft-stop review counts. ' +
               'A finished target cold-resumes by re-reading the full history; an add below that cost can be eaten before its first tool call — grant used+context+margin, or start a new worker. ' +
-              'Use only after the worker asked for more budget (NEED +n: reason); amount ≤ its NEED; the message must state the remaining items and what to cut. ' +
+              'Use after the worker asked for more budget (NEED +n: reason), or after a [BUDGET-WAKE]/[BUDGET-ALERT] when the work is still needed; amount ≤ justified need; the message must state the remaining items and what to cut. ' +
               'Invalid values are refused with `budget-invalid` before any side effect.',
             properties: {
               token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },

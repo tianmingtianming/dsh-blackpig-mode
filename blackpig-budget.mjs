@@ -636,7 +636,7 @@ export function budgetHintText(record, options = {}) {
 /**
  * 1.2.30：冷恢复成本提示（subtalk / roster 共用同一份英文）。
  * S = round(ctxPct/100 * ctxPctWindow)；有数字给具体值，否则退回纯文字句。
- * 四件事不丢：重读全历史 / 命中约 2% 或 1/37 / 未命中全价 / 新派更便宜且只在需要其上下文时复用。
+ * 四件事不丢：重读全历史 / 命中约 2% / 未命中全价 / 新派更便宜且只在需要其上下文时复用。
  */
 export function coldResumeHintText({ ctxPct, ctxPctWindow } = {}) {
   let S = 0

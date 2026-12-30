@@ -2339,6 +2339,23 @@ function releaseDispatchCallerOf(childSessionId) {
 // preset 是 blackpigmodel / blackpig-worker；读不到 preset 一律当不是。
 const BLACKPIG_TREE_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])
 
+// 已提交的切模式记录：session/event 里的 agent-preset/selected 是宿主投影的推进源。
+// 投影服务不可用（或还没初始化）时它比 header.agentPreset 新 —— header 只是创建元数据。
+const COMMITTED_PRESET_BY_SESSION = new Map()
+const COMMITTED_PRESET_MAX = 4096
+
+/** 记录一次已提交的 agent-preset/selected（读树判定时优先于 header）。 */
+function noteCommittedPreset(sessionId, presetId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  if (typeof presetId !== 'string' || presetId === '') return
+  COMMITTED_PRESET_BY_SESSION.delete(sessionId)
+  COMMITTED_PRESET_BY_SESSION.set(sessionId, presetId)
+  if (COMMITTED_PRESET_BY_SESSION.size > COMMITTED_PRESET_MAX) {
+    const oldest = COMMITTED_PRESET_BY_SESSION.keys().next().value
+    if (oldest !== undefined) COMMITTED_PRESET_BY_SESSION.delete(oldest)
+  }
+}
+
 /** 读一个 agent 的 preset id（agentPresets 活绑定优先，读不到退 header.agentPreset）。 */
 function treePresetOfAgent(ctx, agent) {
   let presets
@@ -2347,18 +2364,29 @@ function treePresetOfAgent(ctx, agent) {
     try { presets = serviceNoInject(ctx, 'agentPresets') } catch { presets = undefined }
   }
   if (presets !== undefined && presets !== null) {
+    // 投影服务可用时它最权威：读到非黑猪 id 也直接返回，绝不回落 header（header 是创建元数据）。
     try {
       if (typeof presets.presetForSession === 'function') {
         const id = presets.presetForSession(agent?.session)
         if (typeof id === 'string' && id !== '') return id
       }
-    } catch { /* header 兜底 */ }
+    } catch { /* 投影未初始化/读失败：继续看已提交事件 */ }
+  }
+  // 已提交的切换记录优先于 composedPreset 与 header：只有无 committed 记录时才用 header。
+  try {
+    const sid = sessionIdOfAgent(agent)
+    if (typeof sid === 'string' && sid !== '') {
+      const committed = COMMITTED_PRESET_BY_SESSION.get(sid)
+      if (typeof committed === 'string' && committed !== '') return committed
+    }
+  } catch { /* 读不到 */ }
+  if (presets !== undefined && presets !== null) {
     try {
       if (typeof presets.composedPreset === 'function') {
         const id = presets.composedPreset(agent?.ctx)
         if (typeof id === 'string' && id !== '') return id
       }
-    } catch { /* header 兜底 */ }
+    } catch { /* 无 composed 读数 */ }
   }
   try {
     const id = agent?.session?.header?.agentPreset
@@ -2368,7 +2396,7 @@ function treePresetOfAgent(ctx, agent) {
 }
 
 /** 该 agent 是否在黑猪树内（自身或任一祖先 preset ∈ 黑猪）。 */
-function isBlackpigTreeAgent(ctx, agent) {
+function isBlackpigTreeAgent(ctx, agent, selfPreset = undefined) {
   if (agent === undefined || agent === null || typeof agent !== 'object') return false
   const agents = serviceNoInject(ctx, 'agents')
   let current = agent
@@ -2380,7 +2408,10 @@ function isBlackpigTreeAgent(ctx, agent) {
       if (seen.has(id)) break
       seen.add(id)
     }
-    if (BLACKPIG_TREE_PRESET_IDS.has(treePresetOfAgent(ctx, current))) return true
+    const presetOfThis = depth === 0 && typeof selfPreset === 'string' && selfPreset !== ''
+      ? selfPreset
+      : treePresetOfAgent(ctx, current)
+    if (BLACKPIG_TREE_PRESET_IDS.has(presetOfThis)) return true
     let parentId
     try {
       const p = current?.session?.header?.parentSession
@@ -3438,23 +3469,11 @@ function rosterTextInValue(value, text, depth = 0) {
 }
 
 /**
- * 宿主 runtime-context 的 CLEARED 用户消息（dsh-agent-loop/runtime-context.ts：
- * sections 为空数组时发出）。结构化标识：source.kind='runtime-context' +
- * form='snapshot' + sections=[]；匹配节点之后出现它即视为旧名册已被清掉。
- */
-function rosterEventIsRuntimeContextCleared(event) {
-  const source = event?.data?.source
-  return source?.kind === 'runtime-context' &&
-    source.form === 'snapshot' &&
-    Array.isArray(source.sections) &&
-    source.sections.length === 0
-}
-
-/**
  * 该会话**当前可见**的消息/surface 文本里是否确实包含这份名册。
  * 读不到 surface/eventAt 一律当「没有」（宁可重投，绝不误判为已投）。
- * 按 surface 顺序扫描：匹配节点之后出现 CLEARED 则旧副本作废；再看是否还有
- * 匹配节点且其后无 CLEARED（不要求「最新快照包含」）。
+ * 按 surface 顺序扫描全部节点：只要名册节点还在 surface 上（未被压缩/替换移走），
+ * 模型就仍然看得见它。runtime-context 的 CLEARED 空快照只说明「当前快照为空」，
+ * 不代表历史名册节点被移走，因此不得据此把 visible 判成 false（否则每步重投）。
  */
 function rosterTextVisibleInSession(agent, text) {
   if (typeof text !== 'string' || text === '') return false
@@ -3468,10 +3487,6 @@ function rosterTextVisibleInSession(agent, text) {
     let event
     try { event = session.eventAt(seq) } catch { continue }
     if (event === null || typeof event !== 'object') continue
-    if (rosterEventIsRuntimeContextCleared(event)) {
-      visible = false
-      continue
-    }
     if (event.type === 'user/message') {
       const source = event.data?.source
       if (source?.kind === 'runtime-context' && Array.isArray(source.sections)) {
@@ -3518,6 +3533,9 @@ function rosterIndexVisibleForQuery(agent, currentText) {
 
 export const __testRosterIndexDeliveryOf = rosterIndexDeliveryOf
 export const __testRosterIndexVisibleForQuery = rosterIndexVisibleForQuery
+export const __testIsBlackpigTreeAgent = isBlackpigTreeAgent
+export const __testTreePresetOfAgent = treePresetOfAgent
+export const __testNoteCommittedPreset = noteCommittedPreset
 
 /**
  * 装载本模块。
@@ -3638,6 +3656,29 @@ export function apply(ctx, config) {
     ctx.on('session/event', (session, event) => {
       try {
         if (event === null || typeof event !== 'object') return
+        if (event.type === 'agent-preset/selected') {
+          // 切模式事件：记已提交选择，并立刻注销该会话的名册索引（切回黑猪由 pre-step 重装）。
+          const sid = typeof session?.id === 'string' && session.id !== ''
+            ? session.id
+            : (typeof session?.header?.id === 'string' ? session.header.id : '')
+          const selected = typeof event.data?.agentPreset === 'string' ? event.data.agentPreset : ''
+          if (sid !== '' && selected !== '') noteCommittedPreset(sid, selected)
+          if (sid !== '') {
+            const record = rosterIndexDisposers.get('sid:' + sid)
+            if (record !== undefined && record.agent !== undefined && record.agent !== null) {
+              const stillBlackpig = selected !== ''
+                ? isBlackpigTreeAgent(ctx, record.agent, selected)
+                : isBlackpigTreeAgent(ctx, record.agent)
+              if (!stillBlackpig) disposeRosterIndex(record.agent)
+            } else if (selected !== '' && BLACKPIG_TREE_PRESET_IDS.has(selected)) {
+              // 从非黑猪切回黑猪：立刻重装（投影可能还没推进，pre-step 也会再兜一次）。
+              let live
+              try { live = serviceNoInject(ctx, 'agents')?.get?.(sid) } catch { live = undefined }
+              if (live !== undefined && live !== null) installRosterIndex(live)
+            }
+          }
+          return
+        }
         if (event.type !== 'tool/call') return
         const header = session?.header
         const isSub = header?.origin === 'subagent'
@@ -3734,6 +3775,8 @@ export function apply(ctx, config) {
   const rosterIndexWarm = new Map()
   const rosterIndexInstalled = new WeakSet()
   const rosterIndexSessions = new Set()
+  // key → { agent, dispose }：scope.inject 的 disposer + 它安装的 agent。切模式时按 key 注销。
+  const rosterIndexDisposers = new Map()
   // 每会话「上次已投」记录：{ hash, text }。与缓存（当前渲染）分开，空串返回不写这里。
   const rosterIndexDelivered = new Map()
   let sharedRosterIndexText = ''
@@ -3777,20 +3820,52 @@ export function apply(ctx, config) {
     rosterIndexWarm.set(key, pending)
     return pending
   }
+  /**
+   * 注销一个 agent 的名册索引并清掉它的全部状态（缓存/投递记录/预热/会话登记/安装标记）。
+   * agent 可以是安装时的对象，也可以是同一会话的另一个对象（按 session id 归并）。
+   */
+  const disposeRosterIndex = (agent) => {
+    if (agent === undefined || agent === null) return
+    const key = String(rosterIndexKeyOf(agent))
+    const record = rosterIndexDisposers.get(key)
+    if (record !== undefined) {
+      rosterIndexDisposers.delete(key)
+      try { record.dispose?.() } catch { /* 注销失败不影响清状态 */ }
+    }
+    rosterIndexCache.delete(key)
+    rosterIndexDelivered.delete(key)
+    rosterIndexWarm.delete(key)
+    rosterIndexSessions.delete(key)
+    try {
+      if (record?.agent !== undefined && record?.agent !== null) rosterIndexInstalled.delete(record.agent)
+    } catch { /* ignore */ }
+    try { rosterIndexInstalled.delete(agent) } catch { /* ignore */ }
+  }
   const installRosterIndex = (agent) => {
     if (agent === undefined || agent === null) return
     // 黑猪树守卫：非黑猪树会话不安装 / 不预热名册索引（零注入）。
     if (!isBlackpigTreeAgent(ctx, agent)) return
     const scope = agent?.ctx
     if (scope === undefined || scope === null || typeof scope.inject !== 'function') return
-    rosterIndexSessions.add(String(rosterIndexKeyOf(agent)))
-    scope.inject(['systemPrompt'], (agentScope) => {
+    if (rosterIndexInstalled.has(agent)) return
+    const keyOfAgent = String(rosterIndexKeyOf(agent))
+    const existing = rosterIndexDisposers.get(keyOfAgent)
+    if (existing !== undefined) {
+      // 同一会话已安装（pre-step 的 payload.agent 可能是另一个对象）：沿用旧注册，不重装。
+      try { rosterIndexInstalled.add(existing.agent) } catch { /* ignore */ }
+      try { rosterIndexInstalled.add(agent) } catch { /* ignore */ }
+      return
+    }
+    rosterIndexSessions.add(keyOfAgent)
+    const fiber = scope.inject(['systemPrompt'], (agentScope) => {
       agentScope.systemPrompt.context({
         name: 'blackpig-roster-index',
         order: 1000,
         required: true,
         interpolate: false,
         text: () => {
+          // 请求时复查（不只安装时判一次）：切走 preset 后即使注销还没跑到也绝不再注入。
+          if (!isBlackpigTreeAgent(ctx, agent)) return ''
           const key = rosterIndexKeyOf(agent)
           const cached = rosterIndexCache.get(key) || rosterIndexCache.get(agent) || sharedRosterIndexText
           if (cached === '') {
@@ -3805,6 +3880,10 @@ export function apply(ctx, config) {
         },
       })
     })
+    rosterIndexDisposers.set(keyOfAgent, {
+      agent,
+      dispose: () => { try { fiber?.dispose?.() } catch { /* ignore */ } },
+    })
     rosterIndexInstalled.add(agent)
     void renderRosterIndexFor(rosterIndexKeyOf(agent), { agent }, agent)
   }
@@ -3818,6 +3897,7 @@ export function apply(ctx, config) {
     for (const agent of agentsService?.list?.() ?? []) installRosterIndex(agent)
     ctx.on('agent/created', ({ agent }) => installRosterIndex(agent))
     ctx.on('agent/disposed', ({ agent }) => {
+      disposeRosterIndex(agent)
       const key = rosterIndexKeyOf(agent)
       rosterIndexCache.delete(key)
       rosterIndexDelivered.delete(key)
@@ -3837,7 +3917,13 @@ export function apply(ctx, config) {
     ctx.on('agent/pre-step', async (payload, next) => {
       const agent = payload?.agent
       // 黑猪树守卫：非黑猪树会话不渲染 / 不写名册缓存。
-      if (!isBlackpigTreeAgent(ctx, agent)) return typeof next === 'function' ? next() : undefined
+      if (!isBlackpigTreeAgent(ctx, agent)) {
+        // 守卫失败：注销并清状态，切模式立即失效（不等 agent/disposed）。
+        disposeRosterIndex(agent)
+        return typeof next === 'function' ? next() : undefined
+      }
+      // 黑猪树（含从别的模式切回来）确保已安装；已安装时幂等。
+      installRosterIndex(agent)
       const key = agent === undefined || agent === null ? '' : String(rosterIndexKeyOf(agent))
       const presetOfAgent = agent?.session?.header?.agentPreset
       const isCoordinator = agent !== undefined && agent !== null
@@ -5510,8 +5596,8 @@ export function apply(ctx, config) {
         message:
           `Started a "${presetId}" worker: ${childSessionId}. Keep this childSessionId. ` +
           'Continuable subagent in this tree, not a team member; `blackpig_query` with `near:\'*\'` shows who is running (`running` = working). ' +
-          'Tell the user what you dispatched, then end your turn (its completion notice will wake you) or do independent work ' +
-          'on different files (a peer write to a held file is rejected).' +
+          'Then end your turn (its completion notice will wake you) or do independent work ' +
+          'on different files (you cannot edit those files yourself; stay quiet).' +
           // item5：默认回执只给变化/待办/异常；诊断 hints 与 unclosed 明细走 detail:true 按需查询。
           // 复用关联提示属异常（worker 碰过 INPUT 却没复用）⇒ 始终保留；其余默认静默。
           (reuseMissedHint === null ? '' : '\n' + reuseMissedHint) +

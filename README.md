@@ -42,8 +42,9 @@
 - **面板把状态说人话**：根会话右上标题栏有「会话」入口，点开显示已派活任务、worker 真实状态、token 用量 / 额度与 usage 缺失标记（不再显示依据 / 理由或明细 metrics）；原始请求只在任务台账内部用于关联，面板不显示该字段或请求正文。进行中、待派活、待用户、已暂缓、已回报·待验收、失败、超时、已完成、已放弃各有独立标签；空报告、回报异常、超时不会伪装成成功；超时只是「未回报」标记，worker 可能仍在运行，不会显示成已停止。每个 worker 行有「打开会话」按钮（走宿主界面导航打开该子会话，不发送消息、不中断、不调档）。摘要统一给未结、进行中任务、运行中 worker、超时标记 worker、已完成、已放弃六项计数。任务按显示分组排列：未决任务恒在已关闭（已完成/已放弃）之前，组内新建的在前；这只是一份显示副本，不改源顺序、ID、计数或存储。 〔2026-12-27 改·事实〕
 - **窄屏与拥挤时让位**：标题栏空间不足时，黑猪只缩小自己的入口（先变状态圆点，再在会挡住原生按钮时把自己的入口移到底部「子代理」菜单里的「会话面板」动作）；空间恢复自动回到标题栏，不隐藏或挪动其他按钮。展开面板后尺寸变化会重算位置，不重复挂载。
 
-### 现行口径（1.2.32，2026-12-31）
+### 现行口径（1.2.33，2026-12-31）
 
+- **1.2.33：非黑猪模式名册/注入隔离修复、全部模型可见文本审计修正、能力账本白盒补测**：preset 判定优先宿主投影并记录已提交的 `agent-preset/selected`（读不到投影时优先于 header 创建元数据）；切模式事件立即撤下/补装 `[MSG-STATE]` / `[CTX-HIGH]` / 名册索引 / 开场影子与提示，名册索引请求时复查黑猪树并在切走时注销清状态；runtime-context 的 CLEARED 空快照不再被误判为历史名册/开场提示不可见（不每步重投）；统一复用、BUDGET-WAKE / budget_add、OUT 三选一与预算软停文案，补齐 coverage-gate 的 `blackpig_requirement` 入口与名册派活回执矛盾句；`verify.ps1` 新增能力账本白盒用例（旧模型样本与空行保留、TTL 90 天、65 身份留 64、4096 样本上限、n<3 与 counts 自检、同 bucket 全局 delivered 中位数基线）。
 - 工具面：`blackpig_start_task` 是新建任务与首次派活的唯一入口（`blackpig_new_task_list` 的正式改名），`blackpig_subagent_preset` 已删除；新增 `blackpig_requirement`（需求 R 台账）；`blackpig_query` / `blackpig_send_to_subagent` / `blackpig_progress_update` / `blackpig_stop_subagent` 保留。协调者不再放行 `timeline_*`（1.2.16 已移除）；`todo_write` 指令已移除。
 - 需求 R 与归属：用户消息先 `blackpig_requirement({ text })` 建 `r<n>`（内存 + 台账已有最大值 +1 续号，跨重启），`blackpig_start_task` 的 `requirement` 必填（未传拒 `requirement-required`、未知 `requirement-unknown`、已结 `requirement-closed`，均零副作用）；子任务 `q<n>` 自动编号并挂到该 R 的 `children`；`blackpig_requirement({ id, status, note? })` 改状态 `open | working | done | blocked`。
 - 派活：一次只派一个 worker；`blackpig_start_task` 的 brief 必含 `TASK` / `INPUT` / `OUT`；**删掉 `match` 门禁**——没有 grant / fingerprint / `match-need-changed`，直接按 `tools.indices` 当场选最小覆盖模式；`reuse_worker`（childSessionId 或 id8 前缀）复用既有 worker，上一件事未结拒 `worker-has-open-task`、仍在运行拒 `worker-busy`，复用时旧 worker 保持冻结模式、`tools` / `skills` 可省略；补证走 `blackpig_send_to_subagent`，只能跟进未完成任务（无 `task` 入参，自动解析该 worker 唯一未完成任务，否则拒 `task-not-active`）；`blackpig_progress_update` 只用 `q<n>` 条目 id；无可见 `close`。`report_limit:{ max_lines, max_chars }` 必填（新派活），worker 的 brief 末尾追加 `REPORT LIMIT` 行；超限只事后记账并标注 `over-limit`，不再发返工消息（1.2.29）。
@@ -60,9 +61,9 @@
 - **file-guard A/B/C（1.2.31）**：工具面连续 3 次读不到才放行本次调用，同时发 `[SCOPE-GUARD]` 通知协调者提醒用户（按根会话 60 秒限流）；本闸自拒或下游抛错时退回扣掉的 `uses`（按调用幂等）；tree 判定缓存对 composedPreset/工具面来源只保留 15 秒，按会话精确清理，树判回黑猪时先恢复被摘掉的 `blackpig_scope`，恢复不了保持 fail-closed。
 - 下文 `已发布的能力` 中 1.2.13 及更早段落与各历史版本小节是发布时点的记录，旧参数名只在历史语境出现；本节是现行契约。 〔2026-12-31 改·事实〕
 
-### 已发布的能力与 1.2.32 当前版本
+### 已发布的能力与 1.2.33 当前版本
 
-当前版本为 **1.2.32**：1.2.32 模型池面板每次打开按最新共享模型目录重塑列表（目录外旧模型移除、新增模型自动出现、已勾选在前未勾选沉底、保存清理目录外旧条目引用）并修复标签截断；1.2.31 修 A/B/C 三隐患（工具面读不到重试 3 次后放行并通知协调者提醒用户、失败调用退 uses + 墓碑清理、tree 判定缓存短 TTL/精确清理/恢复被摘工具 fail-closed）、名册按当前可见面只投一次、提示/提醒/沟通最短化 + 文件接力 + 临时文件送回收站、新增本地模型能力卡、非黑猪树四模块隔离、`reuse_worker` 哨兵前置拒绝与派发失败回滚；1.2.30 冷恢复成本提示、`budget_add` 发送前预留与失败回滚、60 秒 ALERT 定时器清理、删除 `markWorkerBudgetStopped`；1.2.29 BUDGET-ALERT 误取消修复与 report_limit 事后只记账；1.2.27 提醒卡片化、file-info 空 `paths` 容忍、`blackpig_start_task` 校验拒绝 `isError=true`、`blackpig_query` detail 冷却；1.2.26 超限计数按会话树隔离；1.2.25 单一 `q<n>` 任务身份、一次报全必填项、`blackpig_requirement` 两模式；1.2.24 单 worker 写操作全免；1.2.20 起 section-mute 白名单，1.2.21 soft 发言提示，1.2.22 / 1.2.23 预算提醒重做；1.2.16 的需求 R、`reuse_worker`、面板 v2、模型池、`effective` 预算折算与 Speech gate 均保留；细节见各节与 `CHANGELOG.md`。 〔2026-12-31 改·事实〕
+当前版本为 **1.2.33**：1.2.33 非黑猪模式名册/注入隔离修复（preset 判定优先宿主投影并记录已提交的 `agent-preset/selected`、切模式立即撤下/补装各注入快照与名册索引、名册索引请求时复查黑猪树并注销清状态、CLEARED 空快照不再误判历史提示不可见）、全部模型可见文本审计修正（复用/BUDGET-WAKE/budget_add/OUT 三选一/软停/coverage-gate/派活回执）、能力账本白盒补测；1.2.32 模型池面板每次打开按最新共享模型目录重塑列表（目录外旧模型移除、新增模型自动出现、已勾选在前未勾选沉底、保存清理目录外旧条目引用）并修复标签截断；1.2.31 修 A/B/C 三隐患（工具面读不到重试 3 次后放行并通知协调者提醒用户、失败调用退 uses + 墓碑清理、tree 判定缓存短 TTL/精确清理/恢复被摘工具 fail-closed）、名册按当前可见面只投一次、提示/提醒/沟通最短化 + 文件接力 + 临时文件送回收站、新增本地模型能力卡、非黑猪树四模块隔离、`reuse_worker` 哨兵前置拒绝与派发失败回滚；1.2.30 冷恢复成本提示、`budget_add` 发送前预留与失败回滚、60 秒 ALERT 定时器清理、删除 `markWorkerBudgetStopped`；1.2.29 BUDGET-ALERT 误取消修复与 report_limit 事后只记账；1.2.27 提醒卡片化、file-info 空 `paths` 容忍、`blackpig_start_task` 校验拒绝 `isError=true`、`blackpig_query` detail 冷却；1.2.26 超限计数按会话树隔离；1.2.25 单一 `q<n>` 任务身份、一次报全必填项、`blackpig_requirement` 两模式；1.2.24 单 worker 写操作全免；1.2.20 起 section-mute 白名单，1.2.21 soft 发言提示，1.2.22 / 1.2.23 预算提醒重做；1.2.16 的需求 R、`reuse_worker`、面板 v2、模型池、`effective` 预算折算与 Speech gate 均保留；细节见各节与 `CHANGELOG.md`。 〔2026-12-31 改·事实〕
 
 ### 亮点（为什么用黑猪）
 
@@ -165,13 +166,13 @@ o-mode-covers`。
 
 ## 开始使用
 
-环境：DeepSeek Harness（DSH）桌面版，已验证 0.4.0-rc.1；版本号 `1.2.32`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
+环境：DeepSeek Harness（DSH）桌面版，已验证 0.4.0-rc.1；版本号 `1.2.33`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
 
 ```powershell
 # 主源（npm）
-dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.32
-# 备用（GitHub Release v1.2.32）
-dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.32/dsh-blackpig-mode-1.2.32.tgz
+dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.33
+# 备用（GitHub Release v1.2.33）
+dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.33/dsh-blackpig-mode-1.2.33.tgz
 ```
 
 安装后从 DSH 窗口选择「黑猪模式」根会话。第一次使用建议先问一个普通问题确认对话正常，再让它派一个只读核对任务，观察面板中的任务状态、worker 状态和报告。更新包后通常需要关闭并重开 DSH 窗口；重启由用户自行决定，升级前先备份 profile 与旧包。

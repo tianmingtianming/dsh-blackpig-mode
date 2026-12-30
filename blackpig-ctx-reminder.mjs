@@ -340,15 +340,42 @@ function sessionIdOfAgent(agent) {
   return undefined
 }
 
-/** preset 判定：agentPresets → header → 工具面，selectedDefault 不参与。 */
+// 已提交的切模式记录（agent-preset/selected 是宿主投影的推进源）：投影服务不可用时它比
+// header.agentPreset（创建元数据）新，读它可避免切走后仍按旧 header 判成黑猪。
+const SELECTED_PRESET_BY_SESSION = new Map()
+const SELECTED_PRESET_MAX = 4096
+
+function noteSelectedPreset(sessionId, presetId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  if (typeof presetId !== 'string' || presetId === '') return
+  SELECTED_PRESET_BY_SESSION.delete(sessionId)
+  SELECTED_PRESET_BY_SESSION.set(sessionId, presetId)
+  if (SELECTED_PRESET_BY_SESSION.size > SELECTED_PRESET_MAX) {
+    const oldest = SELECTED_PRESET_BY_SESSION.keys().next().value
+    if (oldest !== undefined) SELECTED_PRESET_BY_SESSION.delete(oldest)
+  }
+}
+
+/** preset 判定：agentPresets → 已提交选择 → header，selectedDefault 不参与；投影可用时绝不回落 header。 */
 function presetAllows(ctx, agent) {
   if (agent === undefined || agent === null) return false
+  let sessionId = ''
+  try {
+    sessionId = typeof agent?.session?.id === 'string' && agent.session.id !== ''
+      ? agent.session.id
+      : (typeof agent?.id === 'string' ? agent.id : '')
+  } catch { sessionId = '' }
   try {
     const presets = typeof ctx.get === 'function' ? ctx.get('agentPresets') : undefined
     if (presets !== undefined && typeof presets.presetForSession === 'function') {
-      return presets.presetForSession(agent.session) === 'blackpigmodel'
+      const id = presets.presetForSession(agent.session)
+      if (typeof id === 'string' && id !== '') return id === 'blackpigmodel'
     }
-  } catch { /* fall through */ }
+  } catch { /* 投影读失败：看已提交记录 */ }
+  if (sessionId !== '') {
+    const committed = SELECTED_PRESET_BY_SESSION.get(sessionId)
+    if (typeof committed === 'string' && committed !== '') return committed === 'blackpigmodel'
+  }
   try {
     const header = agent?.session?.header
     if (typeof header?.agentPreset === 'string') return header.agentPreset === 'blackpigmodel'
@@ -535,6 +562,12 @@ export function apply(ctx, config) {
   try {
     ctx.on('session/event', async (session, event) => {
       try {
+        if (event?.type === 'agent-preset/selected') {
+          const sid = typeof session?.id === 'string' && session.id !== '' ? session.id : ''
+          const preset = typeof event.data?.agentPreset === 'string' ? event.data.agentPreset : ''
+          if (sid !== '' && preset !== '') noteSelectedPreset(sid, preset)
+          return
+        }
         if (event?.type !== 'compaction/summary') return
         const id = session?.id
         if (typeof id !== 'string' || id === '') return

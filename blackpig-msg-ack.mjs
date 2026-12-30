@@ -688,6 +688,7 @@ export function apply(ctx, config) {
 
   // ③ 给每个 agent 装可撤回快照（只有「作为发送方有未确认消息」时才出文本）。
   const fibers = new Map()
+  const BLACKPIG_TREE_IDS = new Set(['blackpigmodel', 'blackpig-worker'])
   const install = (agent) => {
     if (agent === undefined || agent === null || fibers.has(agent)) return
     // 黑猪树守卫：只有黑猪树内会话才装 [MSG-STATE] 快照（非黑猪零注入）。
@@ -719,6 +720,37 @@ export function apply(ctx, config) {
     ctx.on('agent/disposed', ({ agent }) => {
       try { fibers.get(agent)?.() } catch { /* ignore */ }
       fibers.delete(agent)
+    })
+    // 切模式事件：立刻撤下该会话的 [MSG-STATE] 快照（text() 本身已复查黑猪树）。
+    ctx.on('agent-preset/selected', (payload) => {
+      try {
+        const selected = typeof payload === 'string'
+          ? ''
+          : (typeof payload?.agentPreset === 'string' ? payload.agentPreset
+            : (typeof payload?.data?.agentPreset === 'string' ? payload.data.agentPreset : ''))
+        const shouldDispose = selected === '' || !BLACKPIG_TREE_IDS.has(selected)
+        const sid = typeof payload === 'string'
+          ? payload
+          : (typeof payload?.sessionId === 'string' ? payload.sessionId
+            : (typeof payload?.id === 'string' ? payload.id
+              : (typeof payload?.session?.id === 'string' ? payload.session.id : '')))
+        if (sid === '') return
+        for (const agent of [...fibers.keys()]) {
+          let id
+          try { id = sessionIdOf(agent) } catch { id = undefined }
+          if (id === sid && shouldDispose) {
+            try { fibers.get(agent)?.() } catch { /* ignore */ }
+            fibers.delete(agent)
+          }
+        }
+        // 切回黑猪：下一次安装入口可能不再来（无 pre-step），这里补装。
+        if (selected !== '' && BLACKPIG_TREE_IDS.has(selected)) {
+          try {
+            const live = typeof ctx.get === 'function' ? ctx.get('agents')?.get?.(sid) : undefined
+            if (live !== undefined && live !== null) install(live)
+          } catch { /* ignore */ }
+        }
+      } catch { /* ignore */ }
     })
   } catch (error) {
     warnOn('snapshot-install', `could not install runtime-context snapshot: ${error instanceof Error ? error.message : String(error)}`)

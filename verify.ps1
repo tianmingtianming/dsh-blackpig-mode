@@ -121,39 +121,39 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-31 对齐 1.2.32）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
+    # 覆盖口径（2026-12-31 对齐 1.2.33）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
     # **全部**在这张表里；表内共 31 项（files[] 30 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    = 56094  # 2026-12-31 实测（1.2.31 提示面盲测修正：update_goal 错括号/OUT 绑定 report_limit.max_lines/限流与复用注释；skipSizeCheck）
+    'cordis.patch.yml'    = 56112  # 2026-12-31 实测（1.2.32：复用/BUDGET-WAKE 口径统一；skipSizeCheck）
     'blackpig-subagent-model.mjs' = 56813  # 2026-12-29 实测（1.2.30：删除 markWorkerBudgetStopped import）
     'client.js'           = 125245  # 2026-12-31 实测（1.2.32：模型池按最新目录重塑/已勾选在前未勾选沉底 + 保存剔除目录外旧条目 + 行标签换行/短 ref）
     'guard-v10.mjs'       = 216833  # 2026-12-29 实测（1.2.27：failedStepDenialReason 文案）
-    'blackpig-roster.mjs' = 293655  # 2026-12-30 实测（名册只投一次：匹配节点后 CLEARED 失效重投）
+    'blackpig-roster.mjs' = 298665  # 2026-12-31 实测（1.2.32：派活回执删“告诉用户/写他人文件”矛盾；仅自己不能改文件且保持安静）
     'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
     'blackpig-effort-ceiling.mjs' = 11469  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 34617  # 2026-12-30 实测（1.2.31：非黑猪树隔离守卫）
-    'blackpig-ctx-reminder.mjs' =  30830  # 2026-12-30 实测（1.2.31：CONTEXT-STATE 文案缩短；skipSizeCheck）
+    'blackpig-ctx-reminder.mjs' =  32507  # 2026-12-31 实测（preset 判定读已提交选择、投影可用时不回落 header；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 3079  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 197745  # 2026-12-31 实测（1.2.31：brief 描述 OUT 绑定 report_limit.max_lines；reuse_worker 哨兵前置拒绝 + 失败回滚 + isError）
-    'blackpig-budget.mjs' = 53909  # 2026-12-30 实测（1.2.31：能力卡接线 + 预算提醒短文案）
-    'blackpig-coverage-gate.mjs' = 14536  # 2026-12-30 实测（1.2.31：GATE_MESSAGE 短文案）
-    'blackpig-msg-ack.mjs' =  36006  # 2026-12-30 实测（1.2.31：非黑猪树隔离 + 短文案）
+    'blackpig-task-list.mjs' = 197844  # 2026-12-31 实测（1.2.32：软停说明与 OUT 校验文案对齐）
+    'blackpig-budget.mjs' = 53900  # 2026-12-31 实测（1.2.32：注释删“1/37”）
+    'blackpig-coverage-gate.mjs' = 14583  # 2026-12-31 实测（1.2.32：missing 提示补 requirement 与三入口）
+    'blackpig-msg-ack.mjs' =  37621  # 2026-12-31 实测（切模式注销 [MSG-STATE] 快照 + 切回补装）
     'blackpig-crash-reconcile.mjs' = 60037  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
-    'blackpig-file-guard.mjs' = 226803  # 2026-12-30 实测（SHELL_OPENING_HINT 每 worker 只投一次：可见副本+无后续 CLEARED 才静默）
+    'blackpig-file-guard.mjs' = 227686  # 2026-12-31 实测（开场提示 CLEARED 不再判不可见 + 切模式注销影子/提示）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
-    'blackpig-watchdog.mjs'   = 150027  # 2026-12-30 实测（1.2.31：非黑猪树隔离守卫）
-    'subtalk.mjs'         = 88512  # 2026-12-30 实测（1.2.31：能力卡接线/改档身份更新）
+    'blackpig-watchdog.mjs'   = 151059  # 2026-12-31 实测（[CTX-HIGH] text 复查黑猪树 + 切模式注销）
+    'subtalk.mjs'         = 88619  # 2026-12-31 实测（1.2.32：budget_add/OUT 口径与 persona 对齐）
     'file-info.mjs'       = 40436  # 2026-12-29 实测（1.2.27：list+paths:[] 容忍与示例文案）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
     'blackpig-capabilities.mjs' = 27747  # 2026-12-30 新增（1.2.31：本地模型能力卡纯叶子账本）
-    'package.json'        = 1935  # 2026-12-31 实测（1.2.32：version=1.2.32）；files[] 30 项；无 BOM
-    'README.md'           = 53993  # 2026-12-31 实测（1.2.32：模型池面板按目录重塑/勾选排前沉底/保存清理口径；skipSizeCheck）
-    'CHANGELOG.md'        = 220060  # 2026-12-31 实测（1.2.32：模型池面板按目录重塑/勾选排前沉底/保存清理条目；skipSizeCheck）
+    'package.json'        = 1935  # 2026-12-31 实测（1.2.33：version=1.2.33）；files[] 30 项；无 BOM
+    'README.md'           = 55361  # 2026-12-31 实测（1.2.33：现行版本与 1.2.33 内容；skipSizeCheck）
+    'CHANGELOG.md'        = 222269  # 2026-12-31 实测（1.2.33：1.2.33 条目；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -764,23 +764,23 @@ $personaNeedles = @(
     # 2026-12-23 FAIL P7：这句（"只报子代理实际给出的内容、不把未核实说法升级成事实"）删后真请求里无承载，
     # 已从 git 还原到人格 L82 —— 正向 needle 锁住不许再删（含分号与后半句的小写 never）。
     'Report only what a subagent actually gave you and never upgrade an unverified claim into a fact you state to the user; never call a subagent stalled without evidence'
-    # 2026-12-27 1.2.11：协调者 BUDGET-WAKE 后先向 worker 要 BUDGET CHECK，再决定追加额度。
-    'On [BUDGET-WAKE]: review the worker''s report; add only up to its justified NEED (NEED +n: reason), and when granting state the must-finish items and what to cut.'
+    # 2026-12-31 1.2.32：BUDGET-WAKE 统一口径——有 NEED 按需追加，否则按剩余工作决定。
+    'On [BUDGET-WAKE]: review the last report; if it has a NEED, add only up to it (NEED +n: reason); otherwise decide from the remaining work; when granting state the must-finish items and what to cut.'
     # 2026-12-30 1.2.21 / q94：发言阀门改 soft 提示（不强制禁言；等待/汇报不必要，0 text is fine）。
     '**Speech gate**: on internal turns (subagent reports, plugin notices such as [BUDGET-WAKE]/[BUDGET-ALERT]/[IDLE-CHECK]/[TIMEOUT]), waiting for subagents, relaying progress or writing confirmations is not necessary — 0 text is fine; call tools and end.'
     # 2026-12-30 1.2.17 / q52：仅整体请求完成（单个子任务 answered 不算）/ 需用户决定 / 用户发消息时说话。
     "Speak only when: the user's overall request is complete (final result, not one subtask answered), a decision is needed (ask_user_question / needs_user), or the user sent a message."
     '**Requirements**: `blackpig_requirement` has two exclusive forms — create with `{ text }` (returns `r<n>`, status `open`; no id/status), update with `{ id: "r<n>", status }` (`status` required, `note` optional); mixing them is refused with a template.'
     'On every new user message create an `r<n>`, then call `blackpig_start_task` with that `requirement`'
-    # 2026-12-29 1.2.30：复用判断与冷恢复重读全历史；交接落盘。
-    'Reuse only if the task needs its context (if its report is enough, start a new worker); a cold resume re-reads the whole history.'
+    # 2026-12-31 1.2.32：复用统一口径（只在任务需要其上下文时复用；报告够用就新派）。
+    'for structural causes, a mode change, independent verification, or when the report is enough; a cold resume re-reads the whole history.'
     'If the findings should outlive the worker, have it write the full report to a file and cite the path in OUT; remove the file when the task ends.'
     # 2026-12-30 1.2.31：brief 的 OUT 三选一 / 接力临时区 / 最后一跳送回收站 / report_limit 按任务自定。
     'the next hop reads them, not you'
     'OUT:` pick one before dispatch — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary)'
     'On the last hop, have the temp files sent to the Recycle Bin and report whether recycled; formal artifacts go to the formal directory.'
     '`report_limit` is yours per task — relay e.g. 5–10 lines/600–1000 chars (example only).'
-    '**Reuse by default.** Start a new worker'
+    '**Reuse only if the task needs its context.** Start a new worker'
     'After five bounces, or two on the same gap, it has FAILED: stop and say which gap stayed open'
     'malformed sections are refused (`brief-not-structured` / `input-paths-unparseable`) with a copyable template.'
     '**A subagent cannot ask the user**: `ask_user_question` rejects a delegated child (`DELEGATED_CALLER`); its questions ride in its report.'
@@ -826,6 +826,8 @@ $personaBanned = @(
     '**Then pick the reasoning effort and report shape for THIS dispatch'
     # 2026-12-30 1.2.31：旧 brief/复用/失败口径已改写，不得回灌。
     '**Reuse by default, with a hard context cutoff.**'
+    '**Reuse by default.** Start a new worker'
+    'review the worker''s report; add only up to its justified NEED'
     '**A finished target is not a failed send.**'
     'A subagent cannot ask the user itself'
     'It has FAILED after five bounces'
@@ -1951,7 +1953,7 @@ process.exit(failures === 0 ? 0 : 1)
             'token_limit: { type: ''integer'', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX }',
             'Optional ADDITIONAL token limit (',
             'adds to the current limit, never resets used tokens',
-'Use only after the worker asked for more budget (NEED +n: reason); amount ≤ its NEED; the message must state the remaining items and what to cut.',
+'Use after the worker asked for more budget (NEED +n: reason), or after a [BUDGET-WAKE]/[BUDGET-ALERT] when the work is still needed; amount ≤ justified need; the message must state the remaining items and what to cut.',
             'A grant clears the stop and checkpoint state but never resets used tokens or the 3/10 soft-stop review counts.',
             # 2026-12-29 1.2.30：冷恢复成本提示（subtalk 回执 / budget_add 描述）+ 发送前预留/失败回滚。
             # 冷恢复文案本体在 blackpig-budget.mjs（coldResumeHintText），subtalk 只断言接线点。
@@ -3479,16 +3481,22 @@ console.log('RESULT: PASS (sentinels=8 reuse=UUID+id8 new=ok rollback=clean)')
             'function rosterTextVisibleInSession(agent, text)',
             "if (nodes === undefined || nodes === null || typeof session?.eventAt !== 'function') return false",
             'section?.name === ROSTER_INDEX_SECTION_NAME && section?.text === text',
-            'function rosterEventIsRuntimeContextCleared(event)',
-            "if (rosterEventIsRuntimeContextCleared(event)) {",
-            'visible = false',
             'return visible',
             "if (event.type === 'user/message') {",
             'function rosterIndexDeliveryOf(agent, currentText, deliveredRecord)',
             "if (rosterTextVisibleInSession(agent, currentText)) return { decision: 'skip', record: previous }",
             'function rosterIndexVisibleForQuery(agent, currentText)',
             'export const __testRosterIndexDeliveryOf = rosterIndexDeliveryOf',
+            'export const __testIsBlackpigTreeAgent = isBlackpigTreeAgent',
+            'export const __testTreePresetOfAgent = treePresetOfAgent',
             'const rosterIndexDelivered = new Map()',
+            'const rosterIndexDisposers = new Map()',
+            'const disposeRosterIndex = (agent) => {',
+            'rosterIndexDisposers.set(keyOfAgent, {',
+            "if (!isBlackpigTreeAgent(ctx, agent)) return ''",
+            "if (event.type === 'agent-preset/selected') {",
+            'noteCommittedPreset(sid, selected)',
+            'const COMMITTED_PRESET_BY_SESSION = new Map()',
             'rosterIndexDelivered.set(key, delivery.record)',
             'rosterIndexDelivered.delete(key)',
             "if (delivery.decision === 'skip') return ''",
@@ -3501,7 +3509,9 @@ console.log('RESULT: PASS (sentinels=8 reuse=UUID+id8 new=ok rollback=clean)')
         foreach ($legacy in @(
             "return typeof cached === 'string' && cached !== ''",
             "storeRosterIndexText(exec.agent, String(roster?.message ?? ''))",
-            'if (wantsRefresh && exec?.agent !== undefined && exec?.agent !== null) {'
+            'if (wantsRefresh && exec?.agent !== undefined && exec?.agent !== null) {',
+            'function rosterEventIsRuntimeContextCleared(event)',
+            'if (rosterEventIsRuntimeContextCleared(event)) {'
         )) {
             if ($rosterOnceText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含 1.2.31 已删名册投递旧实现: $legacy") }
         }
@@ -3596,10 +3606,11 @@ console.log('RESULT: PASS (sentinels=8 reuse=UUID+id8 new=ok rollback=clean)')
         )),
         @('blackpig-roster.mjs', @(
             "const BLACKPIG_TREE_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])",
-            'function isBlackpigTreeAgent(ctx, agent)',
+            'function isBlackpigTreeAgent(ctx, agent, selfPreset = undefined)',
             'const worklogOwner = isBlackpigTreeAgent(ctx, payload?.agent) || dispatchCallersState().has(id)',
             'if (!dispatchCallersState().has(sessionId)) return',
-            "if (!isBlackpigTreeAgent(ctx, agent)) return typeof next === 'function' ? next() : undefined"
+            'disposeRosterIndex(agent)',
+            '// 守卫失败：注销并清状态，切模式立即失效（不等 agent/disposed）。'
         ))
     )
     foreach ($entry in $treeGuard) {
@@ -3658,7 +3669,11 @@ console.log('RESULT: PASS (sentinels=8 reuse=UUID+id8 new=ok rollback=clean)')
         @('blackpig-msg-ack.mjs', '(more unclaimed)', '(more unclaimed, not listed)'),
         @('blackpig-msg-ack.mjs', 'unclaimed = target has not started; "alert" = overdue', 'target has not started on your message'),
         @('blackpig-ctx-reminder.mjs', '[CONTEXT-STATE] Context compacted / nearly full — memory may be unreliable. ', 'Context was compacted'),
-        @('blackpig-coverage-gate.mjs', '[TASK-LIST-STATE] missing: no task list this turn; ', 'task list not assembled this turn.')
+        @('blackpig-coverage-gate.mjs', 'call blackpig_requirement (new user request), blackpig_start_task (new task), or blackpig_progress_update (continuing) first.', 'call blackpig_start_task (new) or blackpig_progress_update (continuing) first.')
+        @('blackpig-roster.mjs', 'you cannot edit those files yourself; stay quiet', 'Tell the user what you dispatched')
+        @('blackpig-task-list.mjs', 'soft limit: at 100% the next tool call is blocked (never interrupts/truncates; alert after 60s).', 'soft limit, never auto-stops.')
+        @('subtalk.mjs', 'OUT:` action only / conclusion only / relay (as in blackpig_start_task)', 'OUT:` (result + verifiable evidence)')
+        @('blackpig-task-list.mjs', 'OUT:` action only / conclusion only / relay (as in blackpig_start_task)', 'OUT:` deliverable + verifiable evidence')
     )
     foreach ($row in $shortPairs) {
         $rp = Join-Path $pkgDir $row[0]
@@ -3724,6 +3739,65 @@ try {
   ok(cap.capabilityLineFor({ sessionId: 's1', provider: 'p', model: 'm', effort: 'high', bucket: 'mid', now: now + 10, file }) === '', 'same session/identity only once')
   cap.cleanupCapabilitySession('s1')
   ok(cap.capabilityLineFor({ sessionId: 's1', provider: 'p', model: 'm', effort: 'high', bucket: 'mid', now: now + 10, file }) === rendered.line, 'after session cleanup line returns again')
+  // 1.2.32 能力账本补测（q62）：样本保留 / TTL / 上限 / 渲染自检 / 同 bucket 全局基线。
+  const DAY = 86400000
+  const fileA = join(dir, 'ledger-a.json')
+  for (let i = 1; i <= 3; i += 1) {
+    cap.noteCapabilityDispatch({ childId: 'old1', sessionId: 's-old-a', taskId: 'q' + i, roundId: 'r' + i, provider: 'p', model: 'oldmodel', effort: 'high', tokenLimit: 100000 })
+    cap.settleCapability({ childId: 'old1', roundId: 'r' + i, taskId: 'q' + i, outcome: 'reported', at: now - 5000 + i, file: fileA, stats: { budgetLimit: 100000, steps: 4, toolCalls: 6, modelCalls: 5, tokens: { effective: 150 } } })
+  }
+  const missingLine = cap.capabilityLineFor({ sessionId: 's-new-a', provider: 'p', model: 'newmodel', effort: 'high', bucket: 'mid', now: now + 10, file: fileA })
+  ok(missingLine === '' && !missingLine.includes('oldmodel'), 'a: new model gets empty line, no oldmodel leak')
+  const oldLine = cap.capabilityLineFor({ sessionId: 's-old-a', provider: 'p', model: 'oldmodel', effort: 'high', bucket: 'mid', now: now + 10, file: fileA })
+  ok(oldLine.startsWith('[cap] p/oldmodel/high | bucket=mid | n=3'), 'a: oldmodel same identity renders line')
+  for (let i = 1; i <= 3; i += 1) {
+    cap.noteCapabilityDispatch({ childId: 'other1', sessionId: 's-other-a', taskId: 'q' + i, roundId: 'r' + i, provider: 'p', model: 'newmodel', effort: 'high', tokenLimit: 100000 })
+    cap.settleCapability({ childId: 'other1', roundId: 'r' + i, taskId: 'q' + i, outcome: 'reported', at: now + 100 + i, file: fileA, stats: { budgetLimit: 100000, steps: 4, toolCalls: 6, modelCalls: 5, tokens: { effective: 150 } } })
+  }
+  const ledgerAB = cap.readCapabilityLedger(fileA)
+  ok(ledgerAB.samples.filter((s) => s.provider === 'p' && s.model === 'oldmodel' && s.effort === 'high').length === 3, 'b: oldmodel samples kept after settling another model')
+  ok(ledgerAB.samples.filter((s) => s.provider === 'p' && s.model === 'newmodel' && s.effort === 'high').length === 3, 'b: other model samples written')
+  const ttlLedger = { samples: [{ key: 'stale1', at: now, provider: 'p', model: 'm', effort: '', bucket: 'mid', outcome: 'delivered', tokens: {}, speed: {} }] }
+  ok(cap.pruneCapabilityLedger(ttlLedger, now + 91 * DAY).samples.length === 0, 'c: prune drops all samples 91d later')
+  const boundary = { samples: [
+    { key: 'edge-old', at: now - 90 * DAY - 1, provider: 'p', model: 'm', effort: '', bucket: 'mid', outcome: 'delivered', tokens: {}, speed: {} },
+    { key: 'edge-new', at: now - 90 * DAY, provider: 'p', model: 'm', effort: '', bucket: 'mid', outcome: 'delivered', tokens: {}, speed: {} },
+  ] }
+  const boundaryPruned = cap.pruneCapabilityLedger(boundary, now)
+  ok(boundaryPruned.samples.length === 1 && boundaryPruned.samples[0].key === 'edge-new', 'c: prune TTL keeps exact 90d boundary')
+  const identSamples = []
+  for (let i = 0; i < 65; i += 1) identSamples.push({ key: 'id' + i, at: now - i, provider: 'p', model: 'id' + i, effort: '', bucket: 'mid', outcome: 'delivered', tokens: {}, speed: {} })
+  const identPruned = cap.pruneCapabilityLedger({ samples: identSamples }, now)
+  ok(identPruned.samples.length === 64 && identPruned.samples.every((s) => s.model !== 'id64'), 'c: prune keeps newest 64 of 65 identities')
+  const manySamples = []
+  for (let i = 0; i < 4100; i += 1) manySamples.push({ key: 'k' + i, at: now - i, provider: 'p', model: 'm', effort: '', bucket: 'mid', outcome: 'delivered', tokens: {}, speed: {} })
+  const manyPruned = cap.pruneCapabilityLedger({ samples: manySamples }, now)
+  ok(manyPruned.samples.length === 4096 && manyPruned.samples.every((s) => s.key !== 'k4096' && s.key !== 'k4099'), 'c: prune caps samples at 4096 newest')
+  const badN2 = cap.renderCapabilityLine({ ...summary, n: 2, deliveredPct: 100, counts: { 'delivered': 2, 'empty-report': 0, timeout: 0, failed: 0, 'read-error': 0 } })
+  ok(badN2.ok === false && badN2.error === 'n<3', 'd: render rejects n=2')
+  const badSum = cap.renderCapabilityLine({ ...summary, counts: { ...summary.counts, delivered: 2 } })
+  ok(badSum.ok === false && badSum.error === 'outcome counts sum != n', 'd: render rejects counts sum != n')
+  const fileB = join(dir, 'ledger-b.json')
+  for (let i = 1; i <= 2; i += 1) {
+    cap.noteCapabilityDispatch({ childId: 'short1', sessionId: 's-short', taskId: 'q' + i, roundId: 'r' + i, provider: 'p', model: 'shortmodel', effort: 'high', tokenLimit: 100000 })
+    cap.settleCapability({ childId: 'short1', roundId: 'r' + i, taskId: 'q' + i, outcome: 'reported', at: now + 200 + i, file: fileB, stats: { budgetLimit: 100000, steps: 4, toolCalls: 6, modelCalls: 5, tokens: { effective: 150 } } })
+  }
+  const shortWarns = []
+  const shortLine = cap.capabilityLineFor({ sessionId: 's-short-b', provider: 'p', model: 'shortmodel', effort: 'high', bucket: 'mid', now: now + 300, file: fileB, warn: (m) => shortWarns.push(String(m)) })
+  ok(shortLine === '', 'd: capabilityLineFor hides n=2 line')
+  ok(shortWarns.some((m) => m.includes('pre-display self-check')), 'd: capabilityLineFor warns on hidden line')
+  const mkS = (model, i, steps) => ({ key: model + '|' + i, at: now - 2000 + i, provider: 'p', model, effort: '', bucket: 'mid', outcome: 'delivered', steps, toolCalls: 0, modelCalls: steps, tokens: { effective: 100 }, budgetLimit: 100000, speed: {}, softStop: 0, budgetAdds: 0 })
+  const eLedger = { samples: [
+    mkS('mA', 1, 2), mkS('mA', 2, 4), mkS('mA', 3, 6),
+    mkS('mB', 1, 10), mkS('mB', 2, 20), mkS('mB', 3, 30),
+    mkS('mC', 1, 100), mkS('mC', 2, 100), mkS('mC', 3, 100),
+  ] }
+  const sumA = cap.capabilitySummaryOf(eLedger, { provider: 'p', model: 'mA', effort: '', bucket: 'mid', now: now + 10 })
+  const sumB = cap.capabilitySummaryOf(eLedger, { provider: 'p', model: 'mB', effort: '', bucket: 'mid', now: now + 10 })
+  ok(sumA !== null && sumA.n === 3 && sumA.counts.delivered === 3 && sumA.counts['empty-report'] === 0, 'e: model A n/counts')
+  ok(sumB !== null && sumB.n === 3 && sumB.counts.delivered === 3, 'e: model B n/counts')
+  ok(sumA !== null && Math.abs(sumA.stepsMult - 0.2) < 1e-9, 'e: model A baseline uses global same-bucket median (0.2)')
+  ok(sumB !== null && Math.abs(sumB.stepsMult - 1) < 1e-9, 'e: model B baseline uses global same-bucket median (1)')
   const delivery = roster.__testRosterIndexDeliveryOf
   const visible = roster.__testRosterIndexVisibleForQuery
   const mk = (events) => ({ session: { surface: { nodes: events.map((_, i) => i + 1) }, eventAt: (seq) => events[seq - 1] } })
@@ -3736,7 +3810,75 @@ try {
   ok(delivery(mk([runtimeEvent]), '', first.record).decision === 'none', 'empty text -> none')
   ok(visible(mk([runtimeEvent]), 'ROSTER-TEXT') === true, 'query visible true')
   ok(visible(mk([]), 'ROSTER-TEXT') === false, 'query visible false')
-  console.log('RESULT: PASS (capabilities + roster once delivery, checks=' + checks + ')')
+  // T1/T5：CLEARED 空快照不把仍在 surface 的名册判成不可见；连续多轮 CLEARED 不重复投。
+  const clearedEvent = { type: 'user/message', data: { source: { kind: 'runtime-context', form: 'snapshot', sections: [] } } }
+  ok(delivery(mk([runtimeEvent, clearedEvent]), 'ROSTER-TEXT', first.record).decision === 'skip', 'T1 same hash + roster then CLEARED -> skip')
+  ok(delivery(mk([clearedEvent]), 'ROSTER-TEXT', first.record).decision === 'full', 'T1 same hash + no roster -> full')
+  ok(delivery(mk([runtimeEvent, clearedEvent]), 'ROSTER-TEXT-2', first.record).decision === 'full', 'T1 changed hash + CLEARED -> full')
+  ok(visible(mk([runtimeEvent, clearedEvent, clearedEvent, clearedEvent]), 'ROSTER-TEXT') === true, 'T5 multi-round CLEARED keeps roster visible')
+  ok(delivery(mk([runtimeEvent, clearedEvent, clearedEvent, clearedEvent]), 'ROSTER-TEXT', first.record).decision === 'skip', 'T5 multi-round CLEARED -> skip')
+  // T2/T4：树判定——投影服务可用返回非黑猪 id 时禁止回落 header；黑猪子会话仍算黑猪树。
+  const treeAgent = (id, headerPreset, parentId) => ({
+    id,
+    session: { id, header: { id, agentPreset: headerPreset, ...(parentId ? { parentSession: parentId } : {}) }, surface: { nodes: [] }, eventAt: () => null },
+  })
+  const treeCtx = (presetForSession) => ({
+    get(name) {
+      if (name === 'agentPresets') return presetForSession === undefined ? undefined : { presetForSession }
+      if (name === 'agents') return { get: () => undefined, list: () => [] }
+      return undefined
+    },
+    reflect: { get: () => undefined },
+  })
+  const t2Agent = treeAgent('t2', 'blackpigmodel')
+  ok(roster.__testTreePresetOfAgent(treeCtx(() => 'chat'), t2Agent) === 'chat', 'T2 projection chat wins over header blackpigmodel')
+  ok(roster.__testIsBlackpigTreeAgent(treeCtx(() => 'chat'), t2Agent) === false, 'T2 header blackpigmodel + projection chat -> no injection')
+  ok(roster.__testIsBlackpigTreeAgent(treeCtx(() => 'blackpig-worker'), treeAgent('t4c', 'blackpig-worker')) === true, 'T4 blackpig-worker child still injected')
+  ok(roster.__testIsBlackpigTreeAgent(treeCtx(() => 'standard'), treeAgent('t4o', 'standard')) === false, 'T4 unrelated standard session not injected')
+  ok(roster.__testTreePresetOfAgent(treeCtx(undefined), treeAgent('t4n', 'chat')) === 'chat' && roster.__testIsBlackpigTreeAgent(treeCtx(undefined), treeAgent('t4n', 'chat')) === false, 'T4 agentPresets missing + header chat -> no injection')
+  // T2/T3：假 ctx 驱动 apply——黑猪安装→text() 可用；投影切 chat 后 text()=''；事件切 chat 触发 disposer；切回可重装。
+  const mkScope = () => {
+    const s = { defs: [], disposed: 0, systemPrompt: { context(def) { s.defs.push(def) } }, inject(_deps, cb) { cb(s); return { dispose() { s.disposed += 1 } } } }
+    return s
+  }
+  const mkAgent = (id, headerPreset, scope) => ({ id, session: { id, header: { id, agentPreset: headerPreset }, surface: { nodes: [] }, eventAt: () => null }, ctx: scope })
+  const applyCtx = (agents, selected, withPresets = true) => {
+    const handlers = new Map()
+    const ctx = {
+      get(name) {
+        if (name === 'agents') return { list: () => agents, get: (id) => agents.find((a) => a.session.id === id) }
+        if (name === 'agentPresets') return withPresets ? { presetForSession: (session) => selected.get(session.id) ?? null } : undefined
+        if (name === 'tools') return { register() {}, getAll: () => [] }
+        return undefined
+      },
+      reflect: { get: (name) => (name === 'agents' ? { list: () => agents, get: (id) => agents.find((a) => a.session.id === id) } : undefined) },
+      on(name, fn) { if (!handlers.has(name)) handlers.set(name, []); handlers.get(name).push(fn) },
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      tools: { register() {} },
+      effect() {},
+    }
+    roster.apply(ctx, {})
+    return handlers
+  }
+  const t3Scope = mkScope()
+  const t3Agent = mkAgent('t3', 'blackpigmodel', t3Scope)
+  const t3Sel = new Map([['t3', 'blackpigmodel']])
+  const t3Handlers = applyCtx([t3Agent], t3Sel)
+  ok(t3Scope.defs.length === 1 && t3Scope.defs[0].name === 'blackpig-roster-index', 'T3 blackpig agent installs roster index')
+  const t3Text = t3Scope.defs[0].text
+  t3Sel.set('t3', 'chat')
+  ok(t3Text() === '', 'T3 projection switched to chat -> text() empty')
+  const t3OnEvent = (t3Handlers.get('session/event') ?? [])[0]
+  ok(typeof t3OnEvent === 'function', 'T3 session/event handler registered')
+  t3OnEvent(t3Agent.session, { type: 'agent-preset/selected', data: { agentPreset: 'chat' } })
+  ok(t3Scope.disposed === 1, 'T3 agent-preset/selected=chat disposes injected context')
+  t3Sel.set('t3', 'blackpigmodel')
+  t3OnEvent(t3Agent.session, { type: 'agent-preset/selected', data: { agentPreset: 'blackpigmodel' } })
+  ok(t3Scope.defs.length === 2, 'T3 switch back to blackpig re-installs roster index')
+  const t2Scope = mkScope()
+  applyCtx([mkAgent('t2b', 'blackpigmodel', t2Scope)], new Map([['t2b', 'chat']]))
+  ok(t2Scope.defs.length === 0, 'T2 fresh apply header=blackpigmodel + projection chat injects nothing')
+  console.log('RESULT: PASS (capabilities + roster isolation, checks=' + checks + ')')
 } finally {
   try { rmSync(dir, { recursive: true, force: true }) } catch {}
 }

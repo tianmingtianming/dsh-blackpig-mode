@@ -2809,7 +2809,7 @@ export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
   const brief = typeof args?.brief === 'string' ? args.brief : ''
   if (brief.trim() === '') {
     add('brief-not-structured',
-      '`brief` is required: three sections — `TASK:` what to do; `INPUT:` one absolute path per line, or `none`; `OUT:` deliverable + verifiable evidence. Nothing was created or dispatched.')
+      '`brief` is required: three sections — `TASK:` what to do; `INPUT:` one absolute path per line, or `none`; `OUT:` action only / conclusion only / relay (as in blackpig_start_task). Nothing was created or dispatched.')
   } else {
     const missing = briefGaps(brief)
     if (missing.length > 0) {
@@ -3048,7 +3048,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             type: 'object',
             additionalProperties: false,
             required: ['token_limit'],
-            description: 'REQUIRED: `{ token_limit }` positive integer (no default); soft limit, never auto-stops.',
+            description: 'REQUIRED: `{ token_limit }` positive integer (no default); soft limit: at 100% the next tool call is blocked (never interrupts/truncates; alert after 60s).',
             properties: {
               token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },
             },

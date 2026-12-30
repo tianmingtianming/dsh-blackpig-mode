@@ -521,6 +521,8 @@ function installCtxHighSnapshot(ctx, agent) {
       required: true,
       interpolate: false,
       text: () => {
+        // 请求时复查：切走 preset 后即使注销还没跑到也绝不再注入。
+        if (!isBlackpigTreeAgent(ctx, agent)) return ''
         const id = sessionIdOf(agent)
         if (id === undefined) return ''
         return ctxHighSnapshotText(id)
@@ -2982,6 +2984,27 @@ export function apply(ctx, config) {
     })
   } catch (error) {
     warn(`could not subscribe to agent/disposed: ${messageOf(error)}`)
+  }
+
+  // ── 切模式：立刻撤下该会话的 [CTX-HIGH] 快照（切回黑猪由 tick/agent/created 的 install 补装）──
+  try {
+    ctx.on('agent-preset/selected', (payload) => {
+      try {
+        const sid = typeof payload === 'string'
+          ? payload
+          : (typeof payload?.sessionId === 'string' ? payload.sessionId
+            : (typeof payload?.id === 'string' ? payload.id
+              : (typeof payload?.session?.id === 'string' ? payload.session.id : '')))
+        if (sid === '') return
+        for (const agent of [...fibers.keys()]) {
+          let id
+          try { id = sessionIdOf(agent) } catch { id = undefined }
+          if (id === sid) { try { uninstall(agent) } catch { /* ignore */ } }
+        }
+      } catch { /* ignore */ }
+    })
+  } catch (error) {
+    warn(`could not subscribe to agent-preset/selected: ${messageOf(error)}`)
   }
 
   // ── 计时 ──

@@ -2,6 +2,13 @@
 
 本卡最近全文复核：2026-12-31
 
+## 2026-12-31（1.2.33：非黑猪模式名册/注入隔离修复 / 全部模型可见文本审计修正 / 能力账本白盒补测）
+
+- **非黑猪模式名册 / 注入隔离修复**：preset 判定以宿主投影（`agentPresets`）最权威（读到非黑猪 id 不回落 header），投影读不到时用已提交的 `agent-preset/selected` 记录优先于 `composedPreset` 与 header（header 只是创建元数据）；`blackpig-roster.mjs` / `blackpig-msg-ack.mjs` / `blackpig-watchdog.mjs` / `blackpig-file-guard.mjs` / `blackpig-ctx-reminder.mjs` 监听 `agent-preset/selected`，切走非黑猪立即撤下/注销 `[MSG-STATE]`、`[CTX-HIGH]`、名册索引、影子描述/开场提示并清缓存、投递与预热状态，切回黑猪立即补装；名册索引在请求时复查黑猪树，`pre-step` 守卫失败即注销清理；runtime-context 的 CLEARED 空快照不再被当作历史名册/开场提示被清掉（名册索引与 file-guard 开场提示按 surface 可见性判定，不每步重投）；`roster` 导出 `__testIsBlackpigTreeAgent` / `__testTreePresetOfAgent` / `__testNoteCommittedPreset`。
+- **全部模型可见文本审计修正**：统一复用口径（仅任务需要其上下文才复用；报告够用就新派）、BUDGET-WAKE / budget_add 按 NEED 或剩余工作、OUT 三选一（action/conclusion/relay）校验文案、`budget` 软停描述（100% 拒下一次工具调用、60 秒告警、绝不中断/截断）；名册派活回执删去「告诉用户 / 写他人文件」矛盾句，保留「自己不能改文件且保持安静」；coverage-gate missing 提示补 `blackpig_requirement` 入口。
+- **能力账本白盒补测**：`verify.ps1` 新增能力账本白盒用例（旧模型样本与空行保留、TTL 90 天、65 身份留 64、4096 样本上限、n<3 与 counts 自检、同 bucket 全局 delivered 中位数基线）。
+- **版本/文档/校验**：`package.json` version=1.2.33（`files[]` 仍 30 项、字节表 31 项）；README 现行版本与本版内容同步；`verify.ps1` 字节表（package.json / README / CHANGELOG）同步（BOM 保留）；离线 livetest 两轮 FAIL0/WARN0、check READY；未安装、未重启生产。
+
 ## 2026-12-31（1.2.32：模型池面板按最新目录重塑列表 / 已勾选在前未勾选沉底 / 保存清理目录外旧条目）
 
 - **模型池面板**：每次打开强制刷新共享模型目录并按最新目录重塑列表：只显示目录内现存模型（目录外旧模型移除、新增模型自动出现）；已勾选模型排前、未勾选沉底（组内保持稳定顺序）；保存只写目录内模型并清理已删模型的会话选择/覆盖引用，仍存在的勾选与备注按 provider+model 保留；修复标签截断。

@@ -3614,9 +3614,10 @@ function isRuntimeContextClearedEvent(event) {
 }
 
 /**
- * 开场提示「只投一次」判定：当前可见面里已有同名 section 且 text 精确等于当前文案，
- * 且该节点之后没有 CLEARED（否则视为被清掉，需重投）。按 surface 顺序扫描，
- * 不要求「最新快照包含它」——兄弟 section 变化产生新快照时旧节点仍在、无 CLEARED，
+ * 开场提示「只投一次」判定：当前可见面里已有同名 section 且 text 精确等于当前文案。
+ * runtime-context 的 CLEARED 空快照只说明「当前快照为空」，历史提示节点仍在 surface 上可见，
+ * 不得据此判为被清掉（否则每步重投）；只有节点真的被压缩/替换移走才重投。
+ * 按 surface 顺序扫描，不要求「最新快照包含它」——兄弟 section 变化产生新快照时旧节点仍在，
  * 仍视为可见，避免每两步重投振荡。
  */
 function shellOpeningHintVisible(agent, text) {
@@ -3632,10 +3633,7 @@ function shellOpeningHintVisible(agent, text) {
     let event
     try { event = session.eventAt(seq) } catch { continue }
     if (event === null || typeof event !== 'object') continue
-    if (isRuntimeContextClearedEvent(event)) {
-      visible = false
-      continue
-    }
+    if (isRuntimeContextClearedEvent(event)) continue
     if (event.type !== 'user/message') continue
     const source = event.data?.source
     if (source?.kind !== 'runtime-context' || !Array.isArray(source.sections)) continue
@@ -3754,6 +3752,22 @@ function installWorkerShellHints(ctx, warn) {
   try {
     ctx.on('agent/disposed', (payload) => {
       try { uninstall(payload?.agent) } catch { /* ignore */ }
+    })
+  } catch { /* 订阅失败不影响 */ }
+  try {
+    // 切模式事件：立刻撤下该会话的影子描述/开场提示（切回黑猪由 pre-step 重装）。
+    ctx.on('agent-preset/selected', (payload) => {
+      const sessionId = typeof payload === 'string'
+        ? payload
+        : (typeof payload?.sessionId === 'string' ? payload.sessionId
+          : (typeof payload?.id === 'string' ? payload.id
+            : (typeof payload?.session?.id === 'string' ? payload.session.id : '')))
+      if (sessionId === '') return
+      for (const agent of [...disposers.keys()]) {
+        let id = ''
+        try { id = agent?.session?.id ?? agent?.id ?? '' } catch { id = '' }
+        if (id === sessionId) { try { uninstall(agent) } catch { /* ignore */ } }
+      }
     })
   } catch { /* 订阅失败不影响 */ }
 }
