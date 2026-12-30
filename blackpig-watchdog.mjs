@@ -852,6 +852,74 @@ function agentById(ctx, id) {
   }
 }
 
+// ── 黑猪树守卫（2027-01 越界修复）────────────────────────────────────────────
+// 本模块挂在 blackpigmodel preset 上，`{ global: true }` 监听会收到**别的树**的
+// subagent/end 与 session/event。只处理「确证属于黑猪树」的会话：自身或沿
+// header.parentSession 上溯的任一祖先 preset 是 blackpigmodel / blackpig-worker。
+// 读不到 preset（含父会话已不在注册表）一律当「不是」⇒ 非黑猪树不写 settle-ledger、
+// 不 followup、不进 watched/spawned。
+const BLACKPIG_TREE_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])
+
+/** 读一个 agent 的 preset id（活绑定优先，读不到退 header.agentPreset）。 */
+function treePresetOf(ctx, agent) {
+  let presets
+  try { presets = serviceNoInject(ctx, 'agentPresets') } catch { presets = undefined }
+  if (presets === undefined || presets === null) {
+    try { presets = agent?.ctx?.get?.('agentPresets') } catch { presets = undefined }
+  }
+  if (presets !== undefined && presets !== null) {
+    try {
+      if (typeof presets.presetForSession === 'function') {
+        const id = presets.presetForSession(agent?.session)
+        if (typeof id === 'string' && id !== '') return id
+      }
+    } catch { /* header 兜底 */ }
+    try {
+      if (typeof presets.composedPreset === 'function') {
+        const id = presets.composedPreset(agent?.ctx)
+        if (typeof id === 'string' && id !== '') return id
+      }
+    } catch { /* header 兜底 */ }
+  }
+  try {
+    const id = agent?.session?.header?.agentPreset
+    if (typeof id === 'string' && id !== '') return id
+  } catch { /* 读不到 */ }
+  return undefined
+}
+
+/** 该 agent 是否在黑猪树内（自身或任一祖先 preset ∈ 黑猪）。 */
+function isBlackpigTreeAgent(ctx, agent) {
+  if (agent === undefined || agent === null || typeof agent !== 'object') return false
+  const agents = serviceNoInject(ctx, 'agents')
+  let current = agent
+  const seen = new Set()
+  for (let depth = 0; depth < 64; depth += 1) {
+    let id
+    try { id = sessionIdOf(current) } catch { id = undefined }
+    if (typeof id === 'string' && id !== '') {
+      if (seen.has(id)) break
+      seen.add(id)
+    }
+    if (BLACKPIG_TREE_PRESET_IDS.has(treePresetOf(ctx, current))) return true
+    const parentId = parentIdOf(current)
+    if (parentId === undefined) break
+    let next
+    try { next = agents?.get?.(parentId) } catch { next = undefined }
+    if (next === undefined || next === null) break
+    current = next
+  }
+  return false
+}
+
+/** 按父会话 id 判定黑猪树：父存活时看它（或它的祖先）的 preset；取不到父一律当不是。 */
+function isBlackpigTreeParent(ctx, parentId) {
+  if (typeof parentId !== 'string' || parentId === '') return false
+  const resolved = agentById(ctx, parentId)
+  if (resolved.ok !== true || resolved.agent === undefined || resolved.agent === null) return false
+  return isBlackpigTreeAgent(ctx, resolved.agent)
+}
+
 /** 四证状态的一行摘要（写进第一级日志，便于事后复盘为什么没杀 / 为什么杀）。 */
 function evidenceText(entry, jobs, approval) {
   const jobsText = jobs.ok === true ? (jobs.running > 0 ? `running:${jobs.running}` : 'none') : 'unavailable'
@@ -916,6 +984,8 @@ function retire(warn, childId, reason, at) {
 function watch(ctx, warn, agent, at) {
   if (agent === undefined || agent === null) return
   if (!isDelegatedChild(agent)) return
+  // 黑猪树守卫：非黑猪树的子会话不进 watched / spawned。
+  if (!isBlackpigTreeAgent(ctx, agent)) return
   const childId = sessionIdOf(agent)
   if (childId === undefined) return
 
@@ -1092,6 +1162,11 @@ function notifyParent(ctx, warn, childId, entry, silentMs, evidence, at) {
   }
   if (typeof parent.followup !== 'function') {
     retire(warn, childId, 'the parent agent exposes no followup(), so a stalled worker cannot be surfaced', at)
+    return false
+  }
+  // 黑猪树守卫：非黑猪树的父会话绝不 followup（tick 通知入口）。
+  if (!isBlackpigTreeAgent(ctx, parent)) {
+    retire(warn, childId, 'the parent session is not part of a blackpig tree, so no notice is sent', at)
     return false
   }
 
@@ -1360,8 +1435,10 @@ function sweepSettleRecords(warn) {
  * 同时写进程内表与磁盘台账：内存表用于本进程立刻判差集，磁盘台账用于 B 部分
  * （重启后父的 fiber 早没了，只有磁盘记得这件事）。
  */
-function recordReceivable(warn, parentId, childId, stopReason, at) {
+function recordReceivable(ctx, warn, parentId, childId, stopReason, at) {
   if (typeof parentId !== 'string' || parentId === '' || typeof childId !== 'string' || childId === '') return
+  // 黑猪树守卫：非黑猪树的应收不记（内存表与磁盘 settle-ledger 都不写）。
+  if (!isBlackpigTreeParent(ctx, parentId)) return
   let bag
   try {
     bag = state()
@@ -1475,6 +1552,8 @@ function handleChildTurnEnd(ctx, warn, session, event, at) {
     return
   }
   if (typeof childId !== 'string' || childId === '') return
+  // 黑猪树守卫：非黑猪树的 child turn/end 不记问题、不记应收（不写台账）。
+  if (!isBlackpigTreeParent(ctx, parentId)) return
   // 问题维度：`turn/end` 以非 completed 结束 ⇒ 该 worker 标 `failed` 并从 pending 移除。
   // 放在「收件箱」判断之前：宿主要不要重试是结算账的事，问题这边的失败已经是事实；
   // 失败/超时都只降级（不再拦 answered），但必须让协调者在提醒里看见。
@@ -1482,7 +1561,7 @@ function handleChildTurnEnd(ctx, warn, session, event, at) {
   if (failedSettlement.ok === true) pushPendingQuestionReminder(parentId, at, warn)
   // 宿主卡死的唯一前提：收件箱还有没被领取的消息（见 inboxPendingOf 注释）。
   if (inboxPendingOf(ctx, childId) === 'empty') return
-  recordReceivable(warn, parentId, childId, kind, at)
+  recordReceivable(ctx, warn, parentId, childId, kind, at)
   warn(
     `turn/end kind=${kind} on child=${childId} with unclaimed inbox messages: `
       + `recorded a receivable for parent=${parentId} (the host will keep waiting, so subagent/end may never fire)`,
@@ -2017,6 +2096,10 @@ function parentWakeability(ctx, parentId) {
  * @param agent - 父 agent（活对象）；取不到时用 `agents.get` 再取一次。
  */
 async function reconcileParent(ctx, warn, parentId, agent, now) {
+  // 黑猪树守卫：父存活且不是黑猪树 ⇒ 不读账、不补发、不写台账。
+  // 父 agent 缺失（重启后尚未 resume）不拦：B 部分重启恢复行为保持不变，且非黑猪树
+  // 不会再产生新台账（recordReceivable 已过滤）。
+  if (agent !== undefined && agent !== null && !isBlackpigTreeAgent(ctx, agent)) return
   let bag
   try {
     bag = state()
@@ -2308,6 +2391,8 @@ function harvestSpawnedFromAgents(ctx, bag, now) {
     for (const agent of agents.list()) {
       try {
         if (!isDelegatedChild(agent)) continue
+        // 黑猪树守卫：只登记黑猪树的工人（非黑猪树不进 spawned）。
+        if (!isBlackpigTreeAgent(ctx, agent)) continue
         const childId = sessionIdOf(agent)
         if (childId === undefined) continue
         if (bag.spawned.has(childId)) continue
@@ -2648,6 +2733,8 @@ export function apply(ctx, config) {
   instance.ctxHighSlots = () => fibers.size
   const install = (agent) => {
     if (agent === undefined || agent === null || fibers.has(agent)) return
+    // 黑猪树守卫：非黑猪树会话不装 [CTX-HIGH] 快照（零注入）。
+    if (!isBlackpigTreeAgent(ctx, agent)) return
     let disposer
     try {
       disposer = installCtxHighSnapshot(ctx, agent)
@@ -2686,6 +2773,8 @@ export function apply(ctx, config) {
     ctx.on('agent/created', (payload) => {
       try {
         const agent = payload?.agent
+        // 黑猪树守卫：非黑猪树会话不纳入监控、不回填 settle 台账。
+        if (!isBlackpigTreeAgent(ctx, agent)) return
         watch(ctx, warn, agent, clock())
         // 父会话装 runtime-context snapshot（高占用工人清单；非父会话 text 恒空）。
         // 已装过的 agent 由 `install()` 里的 `fibers.has()` 去重（`agent/created`
@@ -2732,9 +2821,11 @@ export function apply(ctx, config) {
         const childId = info?.id
         if (typeof parentId !== 'string' || parentId === '') return
         if (typeof childId !== 'string' || childId === '') return
+        // 黑猪树守卫：非黑猪树的 subagent/end 不写台账、不 followup。
+        if (!isBlackpigTreeParent(ctx, parentId)) return
         const stopReason = typeof info?.stopReason === 'string' ? info.stopReason : ''
         const at = clock()
-        recordReceivable(warn, parentId, childId, stopReason, at)
+        recordReceivable(ctx, warn, parentId, childId, stopReason, at)
         // 旁路：不 await，失败只 warn；不动上面的结算台账写入。
         // 同一趟里按报告文本结算该 child 所属问题，并刷新待齐提醒（全部回来即撤下）。
         void settleQuestionFromReport(ctx, warn, parentId, childId, stopReason, at, typeof info?.runId === 'string' ? info.runId : undefined)

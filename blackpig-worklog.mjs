@@ -231,6 +231,83 @@ function isSubagentSession(session) {
   return false
 }
 
+// ── 黑猪树守卫（2027-01 越界修复）────────────────────────────────────────────
+// 本模块挂在 profile 层，`session/event` 会收到**所有** preset 的子会话事件。
+// 只记「确证属于黑猪树」的工人：① 在派发台账里（黑猪 roster 派过的 childId 白名单）；
+// ② 或沿 session.header.parentSession 上溯，自身/任一祖先的 preset 是
+// blackpigmodel / blackpig-worker。两者都不成立（含读不到）⇒ 不写 ~/.dsh/blackpig-worklog。
+const BLACKPIG_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])
+
+/** 不用 inject 的服务读取（profile 层用 ctx.get，退 ctx.reflect.get）。 */
+function guardServiceOf(ctx, name) {
+  try {
+    const service = ctx?.get?.(name)
+    if (service !== undefined && service !== null) return service
+  } catch { /* 换 reflect */ }
+  try {
+    const service = ctx?.reflect?.get?.(name, false)
+    if (service !== undefined && service !== null) return service
+  } catch { /* 读不到 */ }
+  return undefined
+}
+
+/** 读一个会话（session/agent 形状均可）的 preset id。 */
+function guardPresetOfSession(ctx, session) {
+  try {
+    const presets = guardServiceOf(ctx, 'agentPresets')
+    if (presets !== undefined && typeof presets.presetForSession === 'function') {
+      const id = presets.presetForSession(session)
+      if (typeof id === 'string' && id !== '') return id
+    }
+  } catch { /* header 兜底 */ }
+  try {
+    const id = session?.header?.agentPreset
+    if (typeof id === 'string' && id !== '') return id
+  } catch { /* 读不到 */ }
+  return undefined
+}
+
+/**
+ * 这条子会话事件是否属于黑猪树。
+ * @param ctx - 插件上下文。
+ * @param session - `session/event` 的第一个参数。
+ * @param childId - 已取出的子会话 id。
+ * @returns {boolean} 只有确证黑猪树才为 true。
+ */
+function isBlackpigTreeSession(ctx, session, childId) {
+  // ① childId 白名单：黑猪 roster 派发时写入的派发台账（含任务名），agent/disposed 才释放。
+  try {
+    if (dispatchTaskState().has(childId)) return true
+  } catch { /* 继续走 preset 判据 */ }
+  // ② preset 判据：子会话自己或沿 parentSession 上溯的任一祖先。
+  const agents = guardServiceOf(ctx, 'agents')
+  let current = session
+  const seen = new Set()
+  for (let depth = 0; depth < 64; depth += 1) {
+    let id = ''
+    try {
+      const raw = current?.id ?? current?.header?.id
+      id = typeof raw === 'string' ? raw : ''
+    } catch { id = '' }
+    if (id !== '') {
+      if (seen.has(id)) break
+      seen.add(id)
+    }
+    if (BLACKPIG_PRESET_IDS.has(guardPresetOfSession(ctx, current))) return true
+    let parentId = ''
+    try {
+      const p = current?.header?.parentSession
+      parentId = typeof p === 'string' ? p : ''
+    } catch { parentId = '' }
+    if (parentId === '') break
+    let parent
+    try { parent = agents?.get?.(parentId) } catch { parent = undefined }
+    if (parent === undefined || parent === null) break
+    current = parent?.session ?? parent
+  }
+  return false
+}
+
 /**
  * 取会话 id（`session.id`，兜 `session.header.id`）。
  *
@@ -634,12 +711,14 @@ export function sweepWorklogDir(dir, now, warn) {
  * @param warn - 一次性的 warn。
  * @param state - `{ dir: string, lastSweepAt: number }`（模块内的可变小状态）。
  */
-function handleSessionEvent(session, event, warn, state) {
+function handleSessionEvent(ctx, session, event, warn, state) {
   if (event === null || typeof event !== 'object') return
   if (event.type !== 'tool/call') return
   if (!isSubagentSession(session)) return
   const childId = sessionIdOf(session)
   if (childId === '') return
+  // 黑猪树守卫：非黑猪子代理不写 ~/.dsh/blackpig-worklog（零写盘）。
+  if (!isBlackpigTreeSession(ctx, session, childId)) return
   const fileName = worklogFileName(childId)
   if (fileName === '') return
   const data = event.data
@@ -693,7 +772,7 @@ export function apply(ctx, config) {
   try {
     ctx.on('session/event', (session, event) => {
       try {
-        handleSessionEvent(session, event, warn, state)
+        handleSessionEvent(ctx, session, event, warn, state)
       } catch (error) {
         warn(
           'the worklog recorder threw; the tool call is unaffected. Underlying error: ' +

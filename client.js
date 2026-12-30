@@ -48,6 +48,8 @@ window.__ModuleLoader__.load({
       `.${SLUG}-selected{background:transparent}`,
       `.${SLUG}-optionCopy{display:flex;flex:1;flex-direction:column;min-width:0}`,
       `.${SLUG}-modelName{overflow:hidden;color:inherit;font-size:13px;line-height:18px;font-weight:400;text-overflow:ellipsis;white-space:nowrap}`,
+      // Pool rows show complete provider/model labels; long ids wrap instead of being clipped.
+      `.${SLUG}-poolMain .${SLUG}-modelName{flex:0 1 auto;max-width:100%;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}`,
       `.${SLUG}-check{display:grid;place-items:center;flex:0 0 14px;width:14px;color:var(--dsw-alias-label-primary)}`,
       `.${SLUG}-cell{box-sizing:border-box;display:flex;align-items:center;gap:6px;width:auto;min-width:100%;height:34px;padding:0 8px;border:0;border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px;cursor:pointer;text-align:left;outline:none}`,
       `.${SLUG}-cell:focus-visible, .${SLUG}-cell:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
@@ -65,7 +67,7 @@ window.__ModuleLoader__.load({
       `.${SLUG}-help{margin:0;padding:3px 8px 6px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}`,
       `.${SLUG}-poolRow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;padding:4px 7px;border-radius:var(--dsw-radius-md)}`,
       `.${SLUG}-poolRow:hover{background:var(--dsw-alias-interactive-bg-hover)}`,
-      `.${SLUG}-poolMain{display:flex;flex:1 1 130px;align-items:center;gap:6px;min-width:0}`,
+      `.${SLUG}-poolMain{display:flex;flex:1 1 130px;flex-wrap:wrap;align-items:center;gap:2px 6px;min-width:0}`,
       `.${SLUG}-poolCheck{flex:0 0 auto;margin:0}`,
       `.${SLUG}-poolEffort{flex:0 0 auto;max-width:92px;height:22px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
       `.${SLUG}-poolNote{box-sizing:border-box;flex:1 1 100%;min-width:0;height:24px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
@@ -1221,6 +1223,20 @@ window.__ModuleLoader__.load({
           });
         }, []);
 
+        // The shared modelDirectories store caches its ready catalog until a
+        // host invalidation event or an explicit refreshCatalog(). Reopening
+        // this panel must re-read the host catalog, otherwise the shared store
+        // keeps supplying stale groups and the local direct fetch is ignored.
+        const refreshSharedCatalog = useCallback(() => {
+          try {
+            const directories = ctx.get?.('modelDirectories');
+            if (typeof directories?.refreshCatalog === 'function') {
+              return Promise.resolve(directories.refreshCatalog()).catch(() => {});
+            }
+          } catch { /* service absent: the direct catalog fetch below is the fallback */ }
+          return undefined;
+        }, []);
+
         useEffect(() => {
           if (!sessionId) return undefined;
           readOverride();
@@ -1659,7 +1675,10 @@ window.__ModuleLoader__.load({
             const savedEntry = poolByKey.get(listed.key);
             const selectedEntry = draftByKey.get(listed.key);
             const checked = selectedEntry !== undefined;
-            const name = choice ? choice.name : ref;
+            // Saved entries may outlive the host catalog. Keep them visible
+            // and readable: model id first, provider as the short reference,
+            // and the explicit not-listed state only when catalog is ready.
+            const name = choice ? choice.name : listed.model;
             const levels = effortOptionsOf(choice, selectedEntry, savedEntry);
             const toggleListed = () => setDraft(current => current.some(item => pathOf(item.provider, item.model) === listed.key)
               ? current.filter(item => pathOf(item.provider, item.model) !== listed.key)
@@ -1671,7 +1690,7 @@ window.__ModuleLoader__.load({
               h('label', { className: `${SLUG}-poolMain`, title: choice ? `${name} (${ref})` : ref },
                 h('input', { type: 'checkbox', className: `${SLUG}-poolCheck`, checked, disabled: busy, 'aria-label': `选择 ${name}`, onChange: toggleListed }),
                 h('span', { className: `${SLUG}-modelName` }, name),
-                choice !== undefined && choice.name !== ref && h('span', { key: 'ref', className: `${SLUG}-poolRef` }, ref),
+                h('span', { key: 'ref', className: `${SLUG}-poolRef` }, listed.provider),
                 choice === undefined && catalogShownReady && h('span', { key: 'state', className: `${SLUG}-poolState` }, '目录未列出')),
               h('select', {
                 className: `${SLUG}-poolEffort`, 'aria-label': `${name} 推理等级`,
@@ -1841,6 +1860,7 @@ window.__ModuleLoader__.load({
               if (!open && !overrideLoaded && error) { void readOverride(); return; }
               if (!open) {
                 closeForeignPopovers();
+                void refreshSharedCatalog();
                 refreshCatalog(false);
                 setDraft(sessionPool.map(entry => ({ ...entry })));
                 setNoteDraft(Object.fromEntries(pool.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : ''])));

@@ -2,7 +2,7 @@
 场景:改名册/派活/复用判据,或查 worker 为何算「碰过」某 INPUT 路径、工具面与模型档位从哪来;历史见 records/blackpig-roster-dispatch-criteria-台账-2026.md.
 
 # 黑猪名册与派活判据（dsh-blackpig-mode）
-本卡最近全文复核：2026-12-29（按工作区源码+1.2.30 现行契约复核;数量/版本/路径按 `package.json`、`preset-tools-cache.json`、`cordis.patch.yml`、`blackpig-*.mjs` 现查）。〔2026-12-29 改·事实〕
+本卡最近全文复核：2026-12-30（按工作区源码+1.2.31 现行契约复核;数量/版本/路径按 `package.json`、`preset-tools-cache.json`、`cordis.patch.yml`、`blackpig-*.mjs` 现查）。〔2026-12-30 改·事实〕
 分工:硬闸/清单/预算/模型/面板=《黑猪派活硬闸》;live 取数/白名单=《preset 运行时名册与 live 判据》;用量数字=《黑猪 worker 用量可见》;发版=《黑猪模式发布纪律》。
 
 ## 名册与选人
@@ -11,13 +11,16 @@
 - `blackpig-worker` 只执行 brief、只回报证据;工具面由 worker 模式包内置 restrict 收窄(历史 33→31→15),数量按 `preset-tools-cache.json` 现查。
 - 不给 mode 行加名字/用途(用户否决);不按工具数挑;`— [unknown]` 三源见 live 卡。
 
-## 复用（`reuse_worker`,1.2.30 现行）
-- `tools` 与 `reuse_worker` 二选一;`reuse_worker` 只收空闲/已结束 worker,保持冻结模式(`tools`/`skills` 省略且忽略),按本次 `budget.token_limit` 重设预算。硬拒码见硬闸卡。
+## 复用（`reuse_worker`,1.2.31 现行）
+- `tools` 与 `reuse_worker` 二选一;`reuse_worker` 只收空闲/已结束 worker,且只收合法 worker id(完整 UUID 或 8 位 id8;哨兵拒 `reuse-worker-invalid`),保持冻结模式(`tools`/`skills` 省略且忽略),按本次 `budget.token_limit` 重设预算;派发失败回滚已建 `q`。硬拒码见硬闸卡。
 - INPUT 路径相关性只作软提示,不再逼二选一(旧 `reuseId`/`fresh` 闸作废):新建且真有 worker 碰过 INPUT → 回执追 `[REUSE-MISSED?] <id8> touched this brief's INPUT (<kind> x<n>) … prefer reuse_worker`;`reuse_worker` 未碰 INPUT → `degraded:['reuse-path-unrelated']` 不拦;无 INPUT 路径不判。`freshReason`/`fresh-needs-reason` 仅内部 delegate 路径。
 - 相关判据(方向敏感+归一化):记录路径=INPUT 本身或其子路径才算,祖先目录不算;`/`≡`\`、去尾分隔符、大小写不敏感;`search` 要命中形似具体文件(末段带扩展名;grep 单文件算、glob 目录不算);只搜过父目录→弱信号,只提示不拦;复用闸与 `blackpig_query({near})` 共用 `recordHitsInput()`。强 read/shell-read/search、弱 write/shell-write(标 may not have read);near 汇总 `hits: read×2, write×1`。数据源 worklog(`~/.dsh/blackpig-worklog/`)。
 - INPUT 段有内容却无绝对路径 → 拒 `input-paths-unparseable`;空段/`none` 放行。记账子会话:`origin==='subagent'` 或 `delegationDepth>0`,`isSeeded:true` 的 fork/种子根不算,前两项不成立才用 `parentSession` 兜底。
 - 复用两道闸:闸一发送前 `llm.listProviders`,只明确无 adapter 才拦、不发送;闸二投递后 900ms/40ms 回读同一轮新 `turn/end`,仅 `kind==='error'` 才 ok→false 报 `reuse-turn-failed`(其余 ok:true、提前退出、不改 steer 语义)。
 - 冷恢复成本与复用判断（1.2.30）：机制在插件本体，回执 / `budget_add` 描述 / `[BUDGET-WAKE]` 运行时自提示，本卡不复述；只留设计结论——仅当任务需要其上下文才复用，只需要报告就新派。 〔2026-12-29 改·事实〕
+- 名册只投一次（1.2.31）：`rosterIndexDeliveryOf` 按当前可见面判定（`session.surface.nodes` + `eventAt(seq)`；runtime-context section `blackpig-roster-index` 或文本兜底）。哈希一致且当前可见→skip 不注入；哈希变化或旧名册已被压缩/摘除→full 重投；`blackpig_query({})` 的 already-in-context 只在当前名册可见时提示；`rosterIndexDelivered` 每会话记录，`agent/disposed` 清理。 〔2026-12-30 改·事实〕
+- 本地模型能力卡（1.2.31）：`blackpig-capabilities.mjs` 按模型身份（provider/model/effort）× 预算档记 30 天事实样本，`blackpig_start_task` 回执附 `[cap]`，同会话同身份只附一次；纯本地账本，不注册工具、不写 runtime-context。 〔2026-12-30 改·事实〕
+- 非黑猪树隔离（1.2.31）：roster 的 worklog/名册安装与 agent 事件先判 tree（自身或祖先 preset 为 `blackpigmodel` / `blackpig-worker`），读不到即不是；派发台账里的 childId 仍算黑猪。 〔2026-12-30 改·事实〕
 
 ## 模型与档位（1.2.30 现行）
 - provider/model 是 opaque 值:非空字符串即可,不 trim/不归一/不设厂商白名单。`model_index`/模型池/必填口径见硬闸卡。

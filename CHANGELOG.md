@@ -1,6 +1,19 @@
 # Changelog — dsh-blackpig-mode
 
-本卡最近全文复核：2026-12-29
+本卡最近全文复核：2026-12-30
+
+## 2026-12-30（1.2.31：A/B/C 三隐患修复 / 名册只投一次 / 提示与接力规则 / 本地模型能力卡 / 非黑猪树隔离）
+
+- **A（工具面读不到不再静默 / 不拒绝）**：`blackpig-file-guard.mjs` 的 `scopeToolReachable` 改为有界重试 `SCOPE_SURFACE_READ_ATTEMPTS = 3`；仍读不到工具面时**放行本次调用**（不拒绝，保持 fail-open 语义），同时通过 `[SCOPE-GUARD]` 通知（`followup`）协调者提醒用户；按根会话 60s 限流去重，通知失败不影响放行；`selfHidden`（本模块自摘 `blackpig_scope`）保持加闸 fail-closed。
+- **B（失败调用退 uses + 墓碑清理）**：`takeScopeDeclaration` 耗尽票保留墓碑（`remaining=0`）至在飞调用结束；新增 `refundScopeUse`（按 use ticket 幂等退 +1）与 `pruneExhaustedScopeDeclarations`；本闸自拒 / 下游 `tools/pre-execute` 抛错 / `tools/post-execute` 抛错均退款，成功结束才清理无在飞使用的墓碑（`declarationId` 贯穿 active call 记录）。
+- **C（tree 判定缓存）**：`treeVerdictCache` 改存 `{ verdict, source, at }`；header/root 稳定来源整会话缓存，composedPreset/工具面来源只缓存 `TREE_VERDICT_SOFT_TTL_MS = 15000`；上限 `TREE_VERDICT_CACHE_MAX = 1024` 逐条淘汰最旧；`agent/disposed` 改按会话精确清理 `clearTreeVerdictForSession`；树判据变回黑猪时 `restoreHidden` 先撤限制，撤不掉按 fail-closed 加闸。
+- **名册只投一次**：`blackpig-roster.mjs` 新增 `rosterIndexHashOf` / `rosterTextVisibleInSession` / `rosterIndexDeliveryOf` / `rosterIndexVisibleForQuery`（`ROSTER_INDEX_SECTION_NAME = 'blackpig-roster-index'`）；按「当前可见面」（`session.surface.nodes` + `eventAt(seq)`，runtime-context section 或文本兜底）判定：哈希一致且当前可见→跳过注入；哈希变化或已不可见（压缩/摘除）→重投全文；`blackpig_query({})` 的 already-in-context 只在当前名册确实可见时提示；`rosterIndexDelivered` 按会话记录并在 `agent/disposed` 清理；导出 `__testRosterIndexDeliveryOf` 供离线探针。
+- **提示 / 提醒 / 沟通最短化 + 文件接力 + 用完即清**：协调者 persona 与 `blackpig_start_task` 的 brief 说明改为 OUT 三选一（action ≤3 行 / conclusion ≤N 行+证据 / relay 写自有临时区，只报路径 + ≤5 行摘要）；INPUT 由下一跳读取；最后一跳临时文件送 Recycle Bin 并回报是否回收；正式产物放正式目录；`report_limit` 按任务自定（示例 relay 5–10 行/600–1000 字）；复用/失败/DELEGATED_CALLER/artifact 句同步收紧。提醒文案更新：`[BUDGET]` 100%/80%/checkpoint、`[BUDGET-ALERT]`、`[MSG-ACK-WAKE]`、`[MSG-STATE]` legend、`[CONTEXT-STATE]`、`[GATE]`、`[TIMEOUT]`、`REPORT LIMIT` 行与 idle 短唤醒均缩短为同义最短文本（锚点/错误码/字段不变）。
+- **本地模型能力卡（纯本地账本）**：新增 `blackpig-capabilities.mjs`（656 行；`~/.dsh/blackpig-capabilities.json`，原子写，30 天窗口、90 天过期、64 身份键/4096 样本上限，坏文件当空账本）；`budget` 记录 soft stop / step 起点 / assistant 输出 token 与耗时；`roster` 派活与 `subtalk` 续派/改档时记身份与预算档；`task-list` 结算（reported/timeout 等）写样本；`blackpig_start_task` 回执附 `[cap]` 行（同一会话同一模型身份只附一次，渲染前自检失败则隐藏并 warn）；不注册工具、不写 runtime-context、不存 brief/报告原文。
+- **`reuse_worker` 前置校验与派发失败回滚**：`blackpig-task-list.mjs` 的 `validateStartTaskArgs` 只接受合法 worker id（完整小写 UUID 或 8 位 id8 前缀，`isValidWorkerId`/`WORKER_ID_RE`），`"no"/"false"/"none"/"yes"/"0"/"null"/"undefined"/"new"` 等哨兵/乱串前置拒 `reuse-worker-invalid`（isError=true、零副作用，文案：新 worker 请省略 `reuse_worker` 并传 `tools`，复用才传有效 worker id）；schema `reuse_worker` 加同形 `pattern` 与说明，`START_TOOL_DESCRIPTION` 同步；`start_task` 校验错误直接抛给宿主（不再被 catch 吞成普通 `tool-failed`）；新增 `rollbackNewTask`，派发抛错或返回非 `ok:true`（如 `reuse-mode-unknown`/`worker-busy`/`reuse-send-failed`）时撤销已建 `q<n>`、`R.children` 与 report limit 后抛出（isError=true）；正常成功路径不变。
+- **非黑猪树隔离**：`blackpig-msg-ack.mjs` / `blackpig-watchdog.mjs` / `blackpig-worklog.mjs` / `blackpig-roster.mjs` 各自加 tree 守卫（自身或沿 `header.parentSession` 上溯任一祖先 preset 为 `blackpigmodel`/`blackpig-worker` 才处理；读不到一律当不是）；非黑猪会话零 `[MSG-STATE]` 注入/零登记、零 settle-ledger/零 followup、零 worklog 写盘、零名册注入/缓存；watchdog `recordReceivable` / `handleSessionEvent` 改为带 `ctx` 版本。
+- **模型池面板**：打开时强制刷新共享模型目录；修复标签截断。
+- **版本/文档/校验**：`package.json` version=1.2.31，`files[]` 加入 `blackpig-capabilities.mjs`（30 项）；README / docs 现行章节同步（含 `reuse_worker` 合法 id 前置拒绝与派发失败回滚）；`verify.ps1` 字节表、files[] 计数（30/31）、A/B/C、名册只投一次、能力卡、隔离、OUT/接力/回收/短文案正向与反向断言，新增 `reuse-worker-invalid`/`rollbackNewTask` 正反断言与隔离 HOME 白盒探针，能力卡+名册纯函数白色盒探针同步（BOM 保留）；`check.ps1` 无 files/import 列表，无需同步。未安装、未重启生产。
 
 ## 2026-12-29（1.2.30：冷恢复成本提示 / budget_add 预留与回滚 / 60s ALERT 定时器清理 / 死代码删除）
 

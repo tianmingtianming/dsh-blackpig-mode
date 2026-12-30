@@ -29,6 +29,8 @@
  * 只依赖 Cordis 的公开事件与 `systemPrompt.context()`；不读写任何磁盘文件，不改宿主。
  */
 
+import { noteCapabilityModelOutput, noteCapabilitySoftStop, noteCapabilityStepStart } from './blackpig-capabilities.mjs'
+
 /** Cordis 插件名。 */
 export const name = 'blackpig-budget'
 
@@ -667,13 +669,13 @@ export function budgetContractText(record) {
 /** 严格 100% 软停时拒绝后续工具调用的明确文案（不打断正在执行的那一次工具）。 */
 export function budgetStopToolRefusal(record) {
   const figures = budgetFiguresOf(record)
-  return `[BUDGET] 100%: ${figures.text} — budget exhausted. Stop work; do not call more tools; reply DONE or NEED +n: reason.`
+  return `[BUDGET] 100%: ${figures.text} — exhausted. Stop; no more tools; reply DONE or NEED +n: reason.`
 }
 
 /** 严格 100% 软停时给 worker 的下一步提示（允许纯文本汇报，不再调工具）。 */
 export function budgetStopStepText(record) {
   const figures = budgetFiguresOf(record)
-  return `[BUDGET] 100%: ${figures.text} — stop work; reply DONE or NEED +n: reason (no more tools).`
+  return `[BUDGET] 100%: ${figures.text} — stop; reply DONE or NEED +n: reason (no more tools).`
 }
 
 /** 100% 软停后 60 秒仍未汇报时的协调者兜底告警（每 worker 一次）。 */
@@ -681,7 +683,7 @@ export function budgetStopAlertText(record) {
   if (record === undefined || record === null) return ''
   const id8 = String(record.childId ?? '').slice(0, 8)
   const figures = budgetFiguresOf(record)
-  return `[BUDGET-ALERT] ${id8} over limit ${figures.used}/${figures.limit}: 100% soft stop, no DONE/NEED report within 60s — review, add budget, or decide.`
+  return `[BUDGET-ALERT] ${id8} over limit ${figures.used}/${figures.limit}: 100% soft stop, no DONE/NEED report in 60s — review, add budget, or decide.`
 }
 
 /** 把预算提示以空行接在正文末尾（原文逐字不改；空提示时原样返回）。 */
@@ -712,20 +714,20 @@ export function budgetReminderText(record, milestone) {
   const checkLine = ' Stop anytime with `NEED +n: reason` if more budget is needed.'
   if (pct >= 100) {
     return (
-      `[BUDGET] 100%: ${figures.text} (${balance}). Stop work; no more tools; reply DONE or ` +
+      `[BUDGET] 100%: ${figures.text} (${balance}). Stop; no more tools; reply DONE or ` +
       `NEED +n: reason.`
     )
   }
   if (pct >= 80) {
     return (
-      `[BUDGET] ${pct}% checkpoint: ${figures.text} (${rem} left). Last 20% of this segment; ` +
+      `[BUDGET] ${pct}% checkpoint: ${figures.text} (${rem} left). Last 20%; ` +
       `deliver what OUT requires now — file: current usable version; conclusion: conclusions + evidence + open items — ` +
-      `and stop expanding scope. Without budget_add you will be hard-stopped at 100%; ` +
+      `stop expanding scope. Without budget_add you are hard-stopped at 100%; ` +
       `else stop and report NEED +n: reason.${checkLine}`
     )
   }
   return (
-    `[BUDGET] ${pct}% checkpoint: ${figures.text} (${rem} left). Pace the work; ${checkLine.trim()}`
+    `[BUDGET] ${pct}% checkpoint: ${figures.text} (${rem} left). Pace; ${checkLine.trim()}`
   )
 }
 
@@ -864,6 +866,7 @@ export function apply(ctx, config) {
     // 1.2.23: count this first transition into 100% soft stop; 3 per worker / 10 process-wide
     // triggers one coordinator review reminder and clears the reached counter.
     noteOverLimitStop(record)
+    try { noteCapabilitySoftStop(String(record.childId ?? '')) } catch { /* 能力账本旁路，失败不影响软停 */ }
     // Pre-step equivalent for the stop notice: the existing required worker
     // snapshot carries the stop text into the worker's next request. The
     // agent.steer below wakes a live worker; the snapshot covers the case
@@ -1086,6 +1089,12 @@ export function apply(ctx, config) {
         if (record === undefined) return
         const childId = typeof record.childId === 'string' ? record.childId : ''
         if (childId === '') return
+        if (type === 'assistant/message') {
+          try {
+            const parts = tokenPartsOfUsage(event?.data?.usage)
+            noteCapabilityModelOutput(childId, parts?.output ?? 0, Date.now())
+          } catch { /* 速度旁路失败不影响预算 */ }
+        }
         const agent = liveAgentOf(childId)
         // 先在 worker scope 上把（文本为空的）快照位装好：越过阈值时只需翻转文本，
         // 不用赌「当时能不能拿到 agent」；文本仍只在越过那一刻冻结，不会每轮变化。
@@ -1183,7 +1192,10 @@ export function apply(ctx, config) {
         const childId = sessionIdOfAgent(agent)
         if (childId !== '') {
           const record = budgetOf(childId)
-          if (record !== undefined) noteBudgetStep(childId)
+          if (record !== undefined) {
+            noteBudgetStep(childId)
+            try { noteCapabilityStepStart(childId, Date.now()) } catch { /* 速度旁路 */ }
+          }
           retryForAgent(agent)
         }
       } catch { /* ignore */ }

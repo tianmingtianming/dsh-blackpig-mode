@@ -27,7 +27,8 @@ import { MISSIONS_ITEMS_MAX, REQUIREMENT_STATUSES, REQUIREMENT_TEXT_MAX, closeMi
 // 待齐提醒的写入口（与 watchdog 同一个纯函数 / 同一份 globalThis 状态）：
 // `answered` / `dropped` 之后必须立刻重算，否则「0 running, 1 timeout」会留在快照里。
 import { clearIdleCheckReminder, setIdleCheckReminder, setPendingReminder } from './blackpig-ctx-reminder.mjs'
-import { BUDGET_TOKEN_LIMIT_MAX, budgetDisplayLineFor, budgetSummaryOf } from './blackpig-budget.mjs'
+import { BUDGET_TOKEN_LIMIT_MAX, budgetDisplayLineFor, budgetOf, budgetSummaryOf } from './blackpig-budget.mjs'
+import { outcomeOfStatus, settleCapability } from './blackpig-capabilities.mjs'
 // 首次派活的安全 helper（内部按 tools.indices 选最小模式 / delegate）；模型不可见。
 // 另复用 roster 的 brief 三段 / INPUT 路径判据（两处工具共用同一份判据）。
 import {
@@ -256,6 +257,44 @@ export function clearReportFormat(childId) {
   } catch { /* ignore */ }
 }
 
+/**
+ * 模型能力卡旁路：把一次 worker 结算写成账本样本（唯一键 childId+roundId/taskId 覆盖写）。
+ * 任何异常都吞掉：能力账本失败绝不能影响结算主流程。
+ */
+function recordCapabilityOutcome({ childId, status, roundId, taskId, at, warn } = {}) {
+  try {
+    const outcome = outcomeOfStatus(status)
+    if (outcome === '') return
+    const record = budgetOf(childId)
+    const tokens = record === undefined
+      ? { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, effective: 0 }
+      : {
+          input: Number.isFinite(record.tokensInput) ? record.tokensInput : 0,
+          cacheRead: Number.isFinite(record.tokensCacheRead) ? record.tokensCacheRead : 0,
+          cacheWrite: Number.isFinite(record.tokensCacheWrite) ? record.tokensCacheWrite : 0,
+          output: Number.isFinite(record.tokensOutput) ? record.tokensOutput : 0,
+          effective: Number.isFinite(record.tokens) ? record.tokens : 0,
+        }
+    settleCapability({
+      childId,
+      roundId: typeof roundId === 'string' ? roundId : '',
+      taskId: typeof taskId === 'string' ? taskId : '',
+      outcome,
+      reportFormat: outcome === 'delivered' ? reportFormatOf(childId, typeof roundId === 'string' ? roundId : '') : '',
+      at: Number.isFinite(at) ? at : Date.now(),
+      warn,
+      stats: {
+        budgetLimit: record === undefined ? 0 : (Number.isInteger(record.tokenLimit) ? record.tokenLimit : 0),
+        steps: record === undefined ? 0 : (Number.isFinite(record.stepUsed) ? record.stepUsed : 0),
+        toolCalls: record === undefined ? 0 : (Number.isFinite(record.toolUsed) ? record.toolUsed : 0),
+        modelCalls: record === undefined ? 0 : (Number.isFinite(record.modelUsed) ? record.modelUsed : 0),
+        usageMissing: record === undefined || record.usageMissing > 0 || record.usageCalls === 0,
+        tokens,
+      },
+    })
+  } catch { /* 旁路失败不影响结算 */ }
+}
+
 /** 问题清单表的进程内键（与 `DISPATCH_CLAIMS_KEY` 同型：`Symbol.for` 不进 JSON、不与别家撞键）。 */
 export const TASK_LIST_KEY = Symbol.for('dsh-blackpig-mode:task-list:v1')
 
@@ -314,7 +353,7 @@ export const QUESTION_SWEEP_ENV = 'DSH_BLACKPIG_QUESTION_SWEEP_MS'
 // ── 2026-12-28 report_limit（用户批准）：协调者每次派活给出的报告上限 ─────────────
 /** worker 任务文本里自动追加的一行（逐字）。 */
 export function reportLimitLine(limit) {
-  return `REPORT LIMIT: ≤ ${limit.max_lines} lines, ≤ ${limit.max_chars} chars. Lead RESULT; one line/item; evidence = key numbers/file:line only; no raw logs/whole-file dumps; details stay with you.`
+  return `REPORT LIMIT: ≤ ${limit.max_lines} lines, ≤ ${limit.max_chars} chars. Lead RESULT; one line/item; evidence = key numbers/file:line only; no raw logs/dumps; details yours.`
 }
 /** 校验 `{ max_lines, max_chars }` 均为正整数。 */
 export function parseReportLimit(raw) {
@@ -1412,6 +1451,16 @@ export function settleQuestionWorker(sessionId, childSessionId, status, options 
     (typeof settled[0].entry.roundId === 'string' && settled[0].entry.roundId !== '' ? settled[0].entry.roundId : '')
   markLedger(ledgerRound)
   const questionIds = [...new Set(settled.map((match) => String(match.item.id)))]
+  try {
+    recordCapabilityOutcome({
+      childId,
+      status,
+      roundId: ledgerRound,
+      taskId: questionIds[0],
+      at: now,
+      ...(typeof options.warn === 'function' ? { warn: options.warn } : {}),
+    })
+  } catch { /* 旁路失败不影响结算 */ }
   return {
     ok: true,
     questionId: questionIds[0],
@@ -1563,7 +1612,7 @@ export function questionWorkerLine(item, now) {
   }
   const timeoutDisabledRunning = running.filter((worker) => isQuestionWorkerTimeoutDisabled(worker)).length
   if (timeoutDisabledRunning > 0) {
-    parts.push(`${timeoutDisabledRunning} timeout-disabled (no stored deadline; still running, not stopped)`)
+    parts.push(`${timeoutDisabledRunning} timeout-disabled (no deadline; still running, not stopped)`)
   }
   if (failed > 0) parts.push(`${failed} failed`)
   if (emptyReport > 0) parts.push(`${emptyReport} empty-report`)
@@ -1705,6 +1754,15 @@ export function sweepQuestionTimeouts(now) {
               worker.settledAt = at
               changed = true
               try {
+                recordCapabilityOutcome({
+                  childId: String(worker.childSessionId ?? ''),
+                  status: QUESTION_WORKER_TIMEOUT,
+                  roundId: typeof worker.roundId === 'string' ? worker.roundId : '',
+                  taskId: String(item.id),
+                  at,
+                })
+              } catch { /* 旁路失败不影响超时标记 */ }
+              try {
                 settleMissionWorker({
                   callerSessionId: sessionId,
                   childId: String(worker.childSessionId ?? ''),
@@ -1742,7 +1800,7 @@ export function timeoutNoticeText(hit) {
   const q = String(hit?.questionId ?? '').trim()
   const child = String(hit?.childSessionId ?? '')
   const id8 = child.slice(0, 8)
-  return `[TIMEOUT] ${q} worker ${id8} deadline passed; worker NOT stopped — its status is timeout. Check its work with blackpig_query({near:"*"}) and follow up or mark progress with blackpig_progress_update.`
+  return `[TIMEOUT] ${q} worker ${id8} deadline passed; NOT stopped, status timeout. Check with blackpig_query({near:"*"}); follow up or update via blackpig_progress_update.`
 }
 
 /** 超时通知已送达去重表（key = session + q + child，同一 q/worker 只通知一次）。 */
@@ -2698,8 +2756,9 @@ const UPDATE_TOOL_DESCRIPTION =
 /** 首次任务派活工具（`blackpig_start_task`）的模型可见说明。 */
 const START_TOOL_DESCRIPTION =
   'Start ONE new worker for ONE new task (one call per task); for follow-ups on an existing open task use `blackpig_send_to_subagent`. ' +
-  'Required every call: `items` (exactly one `{ text }`; the system assigns and returns `q<n>`), `brief` (three sections: `TASK:` what to do, `INPUT:` absolute path(s) one per line or `none`, `OUT:` deliverable + evidence), `requirement` (open/working `r<n>`), `report_limit`, `budget.token_limit`, `deadlineMs`, `model_index`. ' +
+  'Required every call: `items` (exactly one `{ text }`; the system assigns and returns `q<n>`), `brief`, `requirement` (open/working `r<n>`), `report_limit`, `budget.token_limit`, `deadlineMs`, `model_index`. ' +
   'Plus exactly one of: `tools` (non-empty indices/names; new worker — the plugin picks the minimal mode; never pass a preset/mode code) or `reuse_worker` (existing idle/finished childSessionId or unique id8; omit `tools`/`skills` — the worker keeps its frozen mode). ' +
+  '`reuse_worker` accepts only a valid worker id (full UUID or 8-char id8); for a NEW worker omit it and pass `tools`; sentinels like "no"/"false"/"none"/"new"/"null" are refused with `reuse-worker-invalid`. ' +
   '`skills` is optional for a new worker. `reasoning_effort` is required when the chosen model exposes several efforts and must stay within its `ceiling=`; there are no defaults for model, budget, deadline, report_limit, or effort. ' +
   'Validation collects every missing/invalid field at once, returns a copyable `template`, and creates nothing. ' +
   'A receipt without `childSessionId` means nothing was dispatched.'
@@ -2718,6 +2777,14 @@ function hasSelection(part) {
   )))
 }
 
+/** Worker id 形态：完整 childSessionId（UUID）或其 8 位 id8 前缀（均为小写十六进制，与宿主 randomUUID/回执 id8 一致）。 */
+const WORKER_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})$/
+
+/** 是否是合法 worker id（`reuse_worker` 只接受这两种形态）。 */
+export function isValidWorkerId(raw) {
+  return typeof raw === 'string' && WORKER_ID_RE.test(raw.trim())
+}
+
 /**
  * 一次收集 `blackpig_start_task` 的全部缺失 / 非法项（纯校验，零副作用）。
  *
@@ -2729,8 +2796,11 @@ function hasSelection(part) {
 export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
   const issues = []
   const add = (code, message) => issues.push({ code, message })
-  const reuse = typeof args?.reuse_worker === 'string' ? args.reuse_worker.trim() : ''
-  const template = reuse !== '' ? START_TASK_TEMPLATE_REUSE : START_TASK_TEMPLATE_NEW
+  const reuseGiven = args?.reuse_worker !== undefined
+  const reuseRaw = typeof args?.reuse_worker === 'string' ? args.reuse_worker.trim() : ''
+  const reuseValid = reuseGiven && isValidWorkerId(reuseRaw)
+  const reuse = reuseValid ? reuseRaw : ''
+  const template = reuseValid ? START_TASK_TEMPLATE_REUSE : START_TASK_TEMPLATE_NEW
   if (typeof sessionId !== 'string' || sessionId === '') {
     add('no-session', 'This tool needs a calling Agent (exec.agent was undefined), so nothing can be stored or dispatched.')
   }
@@ -2790,12 +2860,18 @@ export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
   }
   const hasToolsSel = hasSelection(args?.tools)
   const hasSkillsSel = hasSelection(args?.skills)
-  if (reuse !== '') {
+  if (reuseGiven && !reuseValid) {
+    add('reuse-worker-invalid',
+      '`reuse_worker` must be an existing worker id: the full childSessionId (UUID) or its 8-char id8 prefix. ' +
+      'For a NEW worker omit `reuse_worker` and pass `tools`; pass `reuse_worker` only to reuse a valid worker id. ' +
+      'Sentinels such as "no"/"false"/"none"/"yes"/"0"/"null"/"undefined"/"new" are refused. Nothing was created or dispatched.')
+  }
+  if (reuseValid) {
     if (hasToolsSel || hasSkillsSel) {
       add('dispatch-choice-conflict',
         'Pass either `reuse_worker` or `tools`/`skills`, not both: with `reuse_worker` omit `tools`/`skills` (the reused worker keeps its frozen mode). Nothing was created or dispatched.')
     }
-  } else if (!hasToolsSel) {
+  } else if (!reuseGiven && !hasToolsSel) {
     add('tool-selection-required',
       '`tools` is required for a new worker: pass non-empty `tools.indices` from the numbered roster (or pass `reuse_worker` to reuse an idle/finished worker). `skills` is optional. Nothing was created or dispatched.')
   }
@@ -2812,6 +2888,45 @@ export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
       reuse,
     },
   }
+}
+
+/**
+ * 失败回滚：撤销 `blackpig_start_task` 在派发前建出的任务条目、需求子项与报告上限。
+ * 只回滚本次建出的登记，不碰 worker（失败的派发路径不新建 worker）。
+ *
+ * @param sessionId - 调用方会话 id。
+ * @param taskId - 本次创建的 `q<n>`。
+ * @param requirementId - 本次挂接的 `r<n>`。
+ * @returns 被回滚的 taskId。
+ */
+export function rollbackNewTask(sessionId, taskId, requirementId = '') {
+  const task = typeof taskId === 'string' ? taskId : ''
+  if (typeof sessionId !== 'string' || sessionId === '' || task === '') return task
+  try {
+    const bucket = taskListOf(sessionId)
+    if (bucket !== undefined && Array.isArray(bucket.items)) {
+      const index = bucket.items.findIndex((item) => String(item?.id ?? '') === task)
+      if (index !== -1) bucket.items.splice(index, 1)
+    }
+    clearIdleCheckReminder(sessionId)
+  } catch { /* 回滚失败不掩盖原始派发错误 */ }
+  try {
+    reportLimitsState().delete(sessionId + '\n' + task)
+  } catch { /* ignore */ }
+  try {
+    const rows = requirementsOf(sessionId)
+    const rid = typeof requirementId === 'string' ? requirementId : ''
+    const index = rows.findIndex((row) => String(row?.id ?? '') === rid)
+    if (index !== -1 && Array.isArray(rows[index].children) && rows[index].children.includes(task)) {
+      const updated = {
+        ...rows[index],
+        children: rows[index].children.filter((id) => id !== task),
+        updatedAt: Date.now(),
+      }
+      saveRequirements(sessionId, [...rows.slice(0, index), updated, ...rows.slice(index + 1)])
+    }
+  } catch { /* ignore */ }
+  return task
 }
 
 /** Normalize task text for duplicate detection (case/whitespace-insensitive). */
@@ -2917,13 +3032,13 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           brief: {
             type: 'string',
-            description: 'REQUIRED self-contained brief with three sections: `TASK:` what to do; `INPUT:` one absolute path per line, or the word `none`; `OUT:` deliverable + verifiable evidence (path:line, byte counts, exact counts). The worker cannot see this conversation. Missing sections → `brief-not-structured`; unparsable INPUT → `input-paths-unparseable`; both errors include a copyable template.',
+            description: 'REQUIRED self-contained brief with three sections: `TASK:` what to do; `INPUT:` one absolute path per line, or `none` — the worker reads them, not you; `OUT:` pick one before dispatch — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary); precise and verifiable, ask for no more. On the last hop, have the temp files sent to the Recycle Bin and report whether recycled; formal artifacts go to the formal directory. The worker cannot see this conversation. Missing sections → `brief-not-structured`; unparsable INPUT → `input-paths-unparseable`; both errors include a copyable template.',
           },
           report_limit: {
             type: 'object',
             additionalProperties: false,
             required: ['max_lines', 'max_chars'],
-            description: 'REQUIRED: `{ max_lines, max_chars }` positive integers (no default); the worker gets a REPORT LIMIT line in its task text.',
+            description: 'REQUIRED: `{ max_lines, max_chars }` positive integers (no default); set it per task — e.g. relay 5–10 lines/600–1000 chars (example only); the worker gets a REPORT LIMIT line in its task text.',
             properties: {
               max_lines: { type: 'integer', minimum: 1 },
               max_chars: { type: 'integer', minimum: 1 },
@@ -2958,7 +3073,8 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           reuse_worker: {
             type: 'string',
-            description: 'Alternative to `tools`: reuse an idle/finished worker (childSessionId or unique id8 prefix) for this new task. A live running worker is refused with `worker-busy`, a worker with an unfinished task with `worker-has-open-task`; both have zero side effects. Omit `tools`/`skills`; passing both `tools` and `reuse_worker` is refused. The reused worker keeps its frozen mode.',
+            pattern: '^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})$',
+            description: 'Alternative to `tools`: reuse an idle/finished worker (childSessionId or unique id8 prefix) for this new task. A live running worker is refused with `worker-busy`, a worker with an unfinished task with `worker-has-open-task`; both have zero side effects. Omit `tools`/`skills`; passing both `tools` and `reuse_worker` is refused. The reused worker keeps its frozen mode. Accepts ONLY a valid worker id: the full childSessionId (UUID) or its 8-char id8 prefix; for a NEW worker omit `reuse_worker` and pass `tools`; sentinels such as "no"/"false"/"none"/"yes"/"0"/"null"/"undefined"/"new" are refused with `reuse-worker-invalid` and zero side effects.',
           },
         },
         required: ['items', 'brief', 'requirement', 'report_limit', 'budget', 'deadlineMs', 'model_index'],
@@ -2969,25 +3085,27 @@ export function registerTaskListTools(ctx, warn = () => {}) {
       },
       isConcurrencySafe: () => true,
       async execute(args, exec) {
+        const sessionId = sessionIdOfAgent(exec?.agent)
+        // 一次收集全部缺失 / 非法项；校验失败直接抛出（宿主收成 isError=true），此时零副作用。
+        const check = validateStartTaskArgs(args, sessionId, warn)
+        if (check.ok !== true) {
+          const detail = check.issues.map((issue) => `- [${issue.code}] ${issue.message}`).join('\n')
+          throw new Error(
+            `${check.issues[0].code}: Nothing was created or dispatched. Fix every item below and resend:\n${detail}\n` +
+              `Template (copy, fill every field): ${check.template}`,
+          )
+        }
+        const { item, brief, requirementRow, reportLimit, reuse } = check.values
+        const priorItems = (taskListOf(sessionId)?.items ?? [])
+          .filter((candidate) => candidate !== null && typeof candidate === 'object' && candidate.parent === requirementRow.id)
+        // 系统分配唯一任务编号 q<n>（会话内自增）；它是条目 id、台账 task 键、后续 send 绑定的唯一身份。
+        const taskId = nextQuestionId(sessionId)
+        let listReceipt
+        let dispatch
         try {
-          const sessionId = sessionIdOfAgent(exec?.agent)
-          // 一次收集全部缺失 / 非法项；任何校验失败都在任何副作用（建条目 / 台账 / 派发）之前返回。
-          const check = validateStartTaskArgs(args, sessionId, warn)
-          if (check.ok !== true) {
-            const detail = check.issues.map((issue) => `- [${issue.code}] ${issue.message}`).join('\n')
-            throw new Error(
-              `${check.issues[0].code}: Nothing was created or dispatched. Fix every item below and resend:\n${detail}\n` +
-                `Template (copy, fill every field): ${check.template}`,
-            )
-          }
-          const { item, brief, requirementRow, reportLimit, reuse } = check.values
-          const priorItems = (taskListOf(sessionId)?.items ?? [])
-            .filter((candidate) => candidate !== null && typeof candidate === 'object' && candidate.parent === requirementRow.id)
-          // 系统分配唯一任务编号 q<n>（会话内自增）；它是条目 id、台账 task 键、后续 send 绑定的唯一身份。
-          const taskId = nextQuestionId(sessionId)
           const itemsToApply = [{ id: taskId, task: taskId, text: item.text }]
           const originRequest = latestHumanRequestOf(exec)
-          const listReceipt = applyNewItems(sessionId, itemsToApply, currentTurnOf(exec), { request: originRequest, warn })
+          listReceipt = applyNewItems(sessionId, itemsToApply, currentTurnOf(exec), { request: originRequest, warn })
           // 归属：R.children + 任务项 parent 字段（面板现算子任务列表用 parent）。
           try {
             const bucketAfter = taskListOf(sessionId)
@@ -2998,7 +3116,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             attachRequirementChild(sessionId, requirementRow.id, taskId, { warn })
           } catch { /* 归属写失败不影响派活 */ }
           setTaskReportLimit(sessionId, taskId, reportLimit)
-          const dispatch = await startTaskThroughRoster({
+          dispatch = await startTaskThroughRoster({
             tools: args?.tools,
             skills: args?.skills,
             brief: `${brief}\n\n${reportLimitLine(reportLimit)}`,
@@ -3012,28 +3130,38 @@ export function registerTaskListTools(ctx, warn = () => {}) {
             // q55：需求归属随派活台账持久化（重启后恢复 parent，不丢归属）。
             requirement: requirementRow.id,
           }, exec)
-          const dispatchOut = dispatch !== null && typeof dispatch === 'object' ? { ...dispatch } : {}
-          if (typeof dispatchOut.childSessionId === 'string' && dispatchOut.childSessionId !== '') {
-            setChildReportLimit(dispatchOut.childSessionId, reportLimit)
-          }
-          delete dispatchOut.presetId
-          delete dispatchOut.control
-          const lines = []
-          if (listReceipt?.message !== undefined) lines.push(String(listReceipt.message))
-          lines.push(`Task ${taskId} created.`)
-          if (dispatchOut.message !== undefined) lines.push(String(dispatchOut.message))
-          if (dispatchOut.ok === true && listReceipt?.ok !== false) {
-            for (const reminder of startTaskReuseReminders(priorItems, requirementRow.id, item.text)) lines.push(reminder)
-          }
-          return {
-            ...(listReceipt ?? {}),
-            ...dispatchOut,
-            ok: dispatchOut.ok === true && listReceipt?.ok !== false,
-            message: lines.join('\n'),
-            ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
-          }
         } catch (error) {
-          return refuse('tool-failed', `${NEW_TASK_LIST_TOOL} failed: ${error instanceof Error ? error.message : String(error)}`)
+          // 建条目之后才抛的错：先撤销 q / R.children / report limit，再把错误抛给宿主（isError=true）。
+          rollbackNewTask(sessionId, taskId, requirementRow.id)
+          throw error instanceof Error ? error : new Error(String(error))
+        }
+        if (dispatch === null || typeof dispatch !== 'object' || dispatch.ok !== true) {
+          // 后期派发失败（如 reuse-mode-unknown / worker-busy / reuse-send-failed）：q 不留痕，按校验失败风格抛出。
+          rollbackNewTask(sessionId, taskId, requirementRow.id)
+          const reason = typeof dispatch?.reason === 'string' && dispatch.reason !== '' ? dispatch.reason : 'dispatch-failed'
+          const message = typeof dispatch?.message === 'string' && dispatch.message !== '' ? dispatch.message : 'Nothing was dispatched.'
+          const nextAction = typeof dispatch?.nextAction === 'string' && dispatch.nextAction !== '' ? `\nNext: ${dispatch.nextAction}` : ''
+          throw new Error(`${reason}: ${message}${nextAction}`)
+        }
+        const dispatchOut = { ...dispatch }
+        if (typeof dispatchOut.childSessionId === 'string' && dispatchOut.childSessionId !== '') {
+          setChildReportLimit(dispatchOut.childSessionId, reportLimit)
+        }
+        delete dispatchOut.presetId
+        delete dispatchOut.control
+        const lines = []
+        if (listReceipt?.message !== undefined) lines.push(String(listReceipt.message))
+        lines.push(`Task ${taskId} created.`)
+        if (dispatchOut.message !== undefined) lines.push(String(dispatchOut.message))
+        if (dispatchOut.ok === true && listReceipt?.ok !== false) {
+          for (const reminder of startTaskReuseReminders(priorItems, requirementRow.id, item.text)) lines.push(reminder)
+        }
+        return {
+          ...(listReceipt ?? {}),
+          ...dispatchOut,
+          ok: dispatchOut.ok === true && listReceipt?.ok !== false,
+          message: lines.join('\n'),
+          ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
         }
       },
     })

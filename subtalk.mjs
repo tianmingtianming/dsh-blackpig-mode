@@ -146,6 +146,7 @@ import {
   restoreWorkerBudget,
   snapshotWorkerBudget,
 } from './blackpig-budget.mjs'
+import { noteCapabilityBudgetAdd, noteCapabilityIdentityUpdate } from './blackpig-capabilities.mjs'
 
 export const name = 'blackpig-subtalk'
 
@@ -968,6 +969,7 @@ export function apply(ctx, config) {
         let switchApplied = false
         let switchChosen
         let switchBefore
+        let targetSingleEffort
           const targetModelState = await inspectChildModel(ctx, targetId, exec?.signal)
           if (targetModelState.ok !== true) {
             return {
@@ -1056,6 +1058,7 @@ export function apply(ctx, config) {
               }
             }
             const before = effectiveEffortOf(targetModelState.selection, effortCatalog)
+            targetSingleEffort = effortCatalog.efforts.length === 1 ? effortCatalog.efforts[0].id : undefined
             switchChosen = choice.effort
             switchBefore = before
             if (!effortIsSame(effortCatalog, targetModelState.selection.reasoningEffort, choice.effort)) {
@@ -1274,6 +1277,24 @@ export function apply(ctx, config) {
         if (addToken > 0) {
           try { clearStopAlertTimerFor(targetId) } catch { /* 清定时器失败不影响回执 */ }
         }
+        try {
+          if (addToken > 0) noteCapabilityBudgetAdd(targetId)
+          if (targetModelState.selection !== null) {
+            const capEffort = switchApplied
+              ? (typeof switchChosen === 'string' ? switchChosen : '')
+              : (typeof switchBefore === 'string'
+                ? switchBefore
+                : (typeof targetModelState.selection.reasoningEffort === 'string'
+                  ? targetModelState.selection.reasoningEffort
+                  : (typeof targetSingleEffort === 'string' ? targetSingleEffort : '')))
+            noteCapabilityIdentityUpdate({
+              childId: targetId,
+              provider: targetModelState.selection.provider,
+              model: targetModelState.selection.model,
+              effort: capEffort,
+            })
+          }
+        } catch { /* 能力账本旁路失败不影响投递回执 */ }
         const sentBudgetLine = budgetDisplayLine(sentBudgetRecord ?? budgetPreview)
 
         // ── 问题维度：accepted 投递以后，把这个 child 的 worker 重新登记为 running ───────

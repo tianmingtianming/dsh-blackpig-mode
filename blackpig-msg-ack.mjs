@@ -97,6 +97,67 @@ export function sessionIdOf(agent) {
   return undefined
 }
 
+// ── 黑猪树守卫（2027-01 越界修复）────────────────────────────────────────────
+// 本模块挂在 profile 层，会收到**所有**会话的 agent/inbox/*。只有确证在黑猪树内
+// （自身或沿 parentSession 上溯的任一祖先 preset 是 blackpigmodel / blackpig-worker）
+// 的会话才登记 / 安装快照 / 输出 [MSG-STATE]；读不到 preset 一律当「不是」，所以
+// 非黑猪会话零登记、零注入。全进程 sweep 只改内部状态，不向任何会话注入。
+const BLACKPIG_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])
+
+/** 读 agent 的 preset id（agentPresets 活绑定优先，读不到退 header.agentPreset）。 */
+function guardPresetOf(ctx, agent) {
+  let presets
+  try { presets = agent?.ctx?.get?.('agentPresets') ?? ctx?.get?.('agentPresets') } catch { presets = undefined }
+  if (presets !== undefined && presets !== null) {
+    try {
+      if (typeof presets.presetForSession === 'function') {
+        const id = presets.presetForSession(agent?.session)
+        if (typeof id === 'string' && id !== '') return id
+      }
+    } catch { /* header 兜底 */ }
+    try {
+      if (typeof presets.composedPreset === 'function') {
+        const id = presets.composedPreset(agent?.ctx)
+        if (typeof id === 'string' && id !== '') return id
+      }
+    } catch { /* header 兜底 */ }
+  }
+  try {
+    const id = agent?.session?.header?.agentPreset
+    if (typeof id === 'string' && id !== '') return id
+  } catch { /* 读不到 */ }
+  return undefined
+}
+
+/** 该 agent 是否在黑猪树内（自身或任一祖先 preset ∈ 黑猪）。 */
+function isBlackpigTreeAgent(ctx, agent) {
+  if (agent === undefined || agent === null || typeof agent !== 'object') return false
+  let agents
+  try { agents = ctx?.get?.('agents') } catch { agents = undefined }
+  let current = agent
+  const seen = new Set()
+  for (let depth = 0; depth < 64; depth += 1) {
+    let id
+    try { id = current?.session?.id ?? current?.id } catch { id = undefined }
+    if (typeof id === 'string' && id !== '') {
+      if (seen.has(id)) break
+      seen.add(id)
+    }
+    if (BLACKPIG_PRESET_IDS.has(guardPresetOf(ctx, current))) return true
+    let parentId
+    try {
+      const p = current?.session?.header?.parentSession
+      parentId = typeof p === 'string' && p !== '' ? p : undefined
+    } catch { parentId = undefined }
+    if (parentId === undefined) break
+    let next
+    try { next = agents?.get?.(parentId) } catch { next = undefined }
+    if (next === undefined || next === null) break
+    current = next
+  }
+  return false
+}
+
 /**
  * 登记一条「已发出、未确认」的消息。发送成功后调，**永不抛错**（不能因为记账失败
  * 把一次成功的发送变成工具异常）。
@@ -187,8 +248,8 @@ export const MSG_ACK_WAKE_MARKER = '[MSG-ACK-WAKE]'
  */
 export function wakeTextOf(label, timeoutMs) {
   const minutes = Math.max(1, Math.round((Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 60_000))
-  return `${MSG_ACK_WAKE_MARKER} message ${label} unclaimed for over ${minutes} min.`
-    + 'Hint, not a failure; **do not resend**; state is in the runtime-context snapshot, or blackpig_query({near:"*"}).'
+  return `${MSG_ACK_WAKE_MARKER} message ${label} unclaimed >${minutes} min.`
+    + 'Hint, not a failure; **do not resend**; state: runtime-context snapshot or blackpig_query({near:"*"}).'
     + ''
 }
 
@@ -386,7 +447,7 @@ export function renderSenderText(bucket, now, opts = {}) {
   // N = rows.length - maxListed 会随桶长度抖动 ⇒ 每变一次就新增一条快照；写成
   // `前 5 条` 也一样（maxListed 可配）。这一行不带 [MSG-STATE] 前缀：它不是某条消息的状态，
   // 带上会被探针/正则当成一条消息计数。
-  if (rows.length > maxListed) listed.push(' (more unclaimed, not listed)')
+  if (rows.length > maxListed) listed.push(' (more unclaimed)')
   // 一块文本、`\n` 分隔：快照只会「整体替换」，永远不会累积成 1/2/3 块。
   // legend 也必须是**固定字节**：旧版把 `alert after ${timeoutMs/1000}s` 写进来，虽然只在
   // 配置变化时才变，但它把「阈值」这件会变的事钉进了文案；现在阈值只由状态词体现。
@@ -394,7 +455,7 @@ export function renderSenderText(bucket, now, opts = {}) {
   // `text.includes('超时告警')` 判「这一条是不是告警」，legend 里带同一个词会让每一次
   // 请求都被判成告警（2026-12-04 实测踩到）。
   const legend = rows.some((r) => r.state === 'pending' || r.state === 'timeout')
-    ? `\n${MSG_ACK_MARKER} legend: unclaimed = target has not started on your message; "alert" = overdue; others need no action.`
+    ? `\n${MSG_ACK_MARKER} legend: unclaimed = target has not started; "alert" = overdue; others need no action.`
     : ''
   return listed.join('\n') + legend
 }
@@ -530,6 +591,8 @@ export function apply(ctx, config) {
     if (trackInserted) {
       ctx.on('agent/inbox/inserted', (payload) => {
         try {
+          // 黑猪树守卫：非黑猪会话投进箱的消息不登记（零登记）。
+          if (!isBlackpigTreeAgent(ctx, payload?.agent)) return
           const { messages } = classifyInboxEvent('agent/inbox/inserted', payload)
           for (const message of messages) {
             if (locate(state, message.id) !== undefined) continue
@@ -627,6 +690,8 @@ export function apply(ctx, config) {
   const fibers = new Map()
   const install = (agent) => {
     if (agent === undefined || agent === null || fibers.has(agent)) return
+    // 黑猪树守卫：只有黑猪树内会话才装 [MSG-STATE] 快照（非黑猪零注入）。
+    if (!isBlackpigTreeAgent(ctx, agent)) return
     const scope = agent?.ctx
     if (scope === undefined || scope === null || typeof scope.inject !== 'function') return
     const senderId = sessionIdOf(agent)
@@ -638,6 +703,7 @@ export function apply(ctx, config) {
         required: true,
         interpolate: false,
         text: () => {
+          if (!isBlackpigTreeAgent(ctx, agent)) return ''
           const bucket = state.bySender.get(senderId)
           if (!(bucket instanceof Map)) return ''
           return renderSenderText(bucket, Date.now(), renderOpts)

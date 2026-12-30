@@ -121,38 +121,39 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-26 对齐 1.2.7）：package.json 的 files[] 共 29 项（含 blackpig-budget.mjs），
-    # **全部**在这张表里；表内共 30 项（files[] 29 + package.json）。
+    # 覆盖口径（2026-12-30 对齐 1.2.31）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
+    # **全部**在这张表里；表内共 31 项（files[] 30 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    = 55917  # 2026-12-29 实测（1.2.30：复用判断/冷恢复与报告落盘清理句；skipSizeCheck）
+    'cordis.patch.yml'    = 56094  # 2026-12-31 实测（1.2.31 提示面盲测修正：update_goal 错括号/OUT 绑定 report_limit.max_lines/限流与复用注释；skipSizeCheck）
     'blackpig-subagent-model.mjs' = 56813  # 2026-12-29 实测（1.2.30：删除 markWorkerBudgetStopped import）
-    'client.js'           = 122837  # 2026-12-30 实测（q68 / 1.2.19：R 卡芯片显示实际在跑子任务数）
+    'client.js'           = 124111  # 2026-12-30 实测（模型池每次打开刷新共享目录 + 行标签换行/短 ref）
     'guard-v10.mjs'       = 216833  # 2026-12-29 实测（1.2.27：failedStepDenialReason 文案）
-    'blackpig-roster.mjs' = 281503  # 2026-12-29 实测（1.2.30：reuse 回执冷恢复提示 + 清旧告警定时器）
+    'blackpig-roster.mjs' = 293655  # 2026-12-30 实测（名册只投一次：匹配节点后 CLEARED 失效重投）
     'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
     'blackpig-effort-ceiling.mjs' = 11469  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
-    'blackpig-worklog.mjs' = 31292  # 2026-12-16 实测（isSeeded fork 根不算工人足迹）
-    'blackpig-ctx-reminder.mjs' =  30842  # 2026-12-30 实测（q103 / 1.2.22：CONTEXT-STATE 文案压缩；skipSizeCheck）
+    'blackpig-worklog.mjs' = 34617  # 2026-12-30 实测（1.2.31：非黑猪树隔离守卫）
+    'blackpig-ctx-reminder.mjs' =  30830  # 2026-12-30 实测（1.2.31：CONTEXT-STATE 文案缩短；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 3079  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 190699  # 2026-12-29 实测（1.2.30：删除死代码 markWorkerBudgetStopped）
-    'blackpig-budget.mjs' = 53336  # 2026-12-29 实测（1.2.30：冷恢复提示/预留快照回滚/清旧告警定时器）
-    'blackpig-coverage-gate.mjs' = 14547  # 2026-12-30 实测（q103 / 1.2.22：GATE_MESSAGE 压缩）
-    'blackpig-msg-ack.mjs' =  33001  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
+    'blackpig-task-list.mjs' = 197745  # 2026-12-31 实测（1.2.31：brief 描述 OUT 绑定 report_limit.max_lines；reuse_worker 哨兵前置拒绝 + 失败回滚 + isError）
+    'blackpig-budget.mjs' = 53909  # 2026-12-30 实测（1.2.31：能力卡接线 + 预算提醒短文案）
+    'blackpig-coverage-gate.mjs' = 14536  # 2026-12-30 实测（1.2.31：GATE_MESSAGE 短文案）
+    'blackpig-msg-ack.mjs' =  36006  # 2026-12-30 实测（1.2.31：非黑猪树隔离 + 短文案）
     'blackpig-crash-reconcile.mjs' = 60037  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
-    'blackpig-file-guard.mjs' = 213307  # 2026-12-29 实测（1.2.27：notice source 自定义 kind/form）
+    'blackpig-file-guard.mjs' = 226803  # 2026-12-30 实测（SHELL_OPENING_HINT 每 worker 只投一次：可见副本+无后续 CLEARED 才静默）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
-    'blackpig-watchdog.mjs'   = 145323  # 2026-12-30 实测（1.2.29：删除报告后返工 followup/sendMessage）
-    'subtalk.mjs'         = 87388  # 2026-12-29 实测（1.2.30：冷恢复回执/budget_add 描述/发送前预留与回滚）
+    'blackpig-watchdog.mjs'   = 150027  # 2026-12-30 实测（1.2.31：非黑猪树隔离守卫）
+    'subtalk.mjs'         = 88512  # 2026-12-30 实测（1.2.31：能力卡接线/改档身份更新）
     'file-info.mjs'       = 40436  # 2026-12-29 实测（1.2.27：list+paths:[] 容忍与示例文案）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'package.json'        = 1902  # 2026-12-29 实测（1.2.30：version=1.2.30）；files[] 29 项；无 BOM
-    'README.md'           = 50845  # 2026-12-29 实测（1.2.30：现行口径与版本号；skipSizeCheck）
-    'CHANGELOG.md'        = 213683  # 2026-12-29 实测（1.2.30 变更说明；skipSizeCheck）
+    'blackpig-capabilities.mjs' = 27747  # 2026-12-30 新增（1.2.31：本地模型能力卡纯叶子账本）
+    'package.json'        = 1935  # 2026-12-30 实测（1.2.31：version=1.2.31）；files[] 30 项；无 BOM
+    'README.md'           = 53130  # 2026-12-31 实测（1.2.31：模型池面板打开刷新共享目录口径；skipSizeCheck）
+    'CHANGELOG.md'        = 219318  # 2026-12-31 实测（1.2.31：模型池面板打开刷新共享目录条目；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -752,7 +753,7 @@ $personaNeedles = @(
     'At 80% the worker must deliver the OUT items — file: current usable version; conclusion: existing conclusions + evidence + open items — and stop expanding scope.'
     'if the same worker reports NEED twice with no product, stop adding and cut scope.'
     'A task dropped for budget: reuse that worker first (reuse_worker); if a new worker is needed, the brief must name what already exists and must not redo it.'
-    '`update_goal` complete/blocked is allowed only in a direct human turn or the current goal round (you have no such tool here).'
+    '`update_goal` complete/blocked is allowed only in a direct human turn or the current goal round.'
     # 2026-12-30：人格末尾补"brief 要清晰且范围收紧，预算是范围上限不是消费目标"。
     '**Write a clear, tightly scoped brief** — vague or broad briefs let workers wander and burn the budget. The budget is a scope cap, not a target to spend: keep the brief to the task at hand.'
     'Money and confusion go to the user.'
@@ -774,6 +775,16 @@ $personaNeedles = @(
     # 2026-12-29 1.2.30：复用判断与冷恢复重读全历史；交接落盘。
     'Reuse only if the task needs its context (if its report is enough, start a new worker); a cold resume re-reads the whole history.'
     'If the findings should outlive the worker, have it write the full report to a file and cite the path in OUT; remove the file when the task ends.'
+    # 2026-12-30 1.2.31：brief 的 OUT 三选一 / 接力临时区 / 最后一跳送回收站 / report_limit 按任务自定。
+    'the next hop reads them, not you'
+    'OUT:` pick one before dispatch — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary)'
+    'On the last hop, have the temp files sent to the Recycle Bin and report whether recycled; formal artifacts go to the formal directory.'
+    '`report_limit` is yours per task — relay e.g. 5–10 lines/600–1000 chars (example only).'
+    '**Reuse by default.** Start a new worker'
+    'After five bounces, or two on the same gap, it has FAILED: stop and say which gap stayed open'
+    'malformed sections are refused (`brief-not-structured` / `input-paths-unparseable`) with a copyable template.'
+    '**A subagent cannot ask the user**: `ask_user_question` rejects a delegated child (`DELEGATED_CALLER`); its questions ride in its report.'
+    '**A claim of action requires an artifact**: `childSessionId`, write receipt, or command output; no artifact, no claim.'
 )
 $personaBanned = @(
     'roster, not a liveness probe'
@@ -813,6 +824,16 @@ $personaBanned = @(
     '**Budget figures count raw tokens**'
     'ask `blackpig_query` what exists'
     '**Then pick the reasoning effort and report shape for THIS dispatch'
+    # 2026-12-30 1.2.31：旧 brief/复用/失败口径已改写，不得回灌。
+    '**Reuse by default, with a hard context cutoff.**'
+    '**A finished target is not a failed send.**'
+    'A subagent cannot ask the user itself'
+    'It has FAILED after five bounces'
+    '`INPUT:` one absolute path per line (or `none`), `OUT:` deliverable + verifiable evidence'
+    '**A claim of action requires an artifact** — a delegation needs'
+    # 2026-12-31 1.2.31 提示面盲测修正：错误括号（allow 实际含 goal 三工具）与未绑定 report_limit.max_lines 的旧句不得回灌。
+    'you have no such tool here'
+    'conclusion only (≤N lines + evidence)'
 )
 # <<< PERSONA_ASSERTIONS
 $personaProblems = New-Object System.Collections.ArrayList
@@ -2153,6 +2174,11 @@ process.exit(failures === 0 ? 0 : 1)
             'const SHELL_DESC_PREFIX = ''With 1 worker pwsh needs no declaration. When 2+ workers are active: blackpig_scope first for non-exempt shell: readOnly:true for reads, paths/dirs for writes; omitted uses = unlimited; re-declare next turn or when uses run out. ''',
             'const SHELL_OPENING_HINT = ''With 1 worker pwsh needs no declaration. When 2+ workers are active: call blackpig_scope before a non-exempt pwsh call (omitted uses = unlimited; re-declare next turn or when uses run out).''',
             'if (isBlackpigTree(ctx, { agent }) !== true) return false',
+            'function isRuntimeContextClearedEvent(event)',
+            "source.form === 'snapshot'",
+            'source.sections.length === 0',
+            'function shellOpeningHintVisible(agent, text)',
+            '!shellOpeningHintVisible(agent, SHELL_OPENING_HINT)',
             'const shadow = { ...original, description: SHELL_DESC_PREFIX + original.description }',
             'agentTools.register(shadow)',
             'name: SHELL_OPENING_CONTEXT_NAME',
@@ -2397,6 +2423,15 @@ process.exit(failures === 0 ? 0 : 1)
             'export function nextQuestionId(sessionId)',
             'export function openTasksOfWorker(sessionId, childSessionId)',
             'dispatch-choice-conflict',
+            'reuse-worker-invalid',
+            'export function isValidWorkerId',
+            'const WORKER_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})$/',
+            'reuse_worker` accepts only a valid worker id (full UUID or 8-char id8); for a NEW worker omit it and pass `tools`',
+            'For a NEW worker omit `reuse_worker` and pass `tools`; pass `reuse_worker` only to reuse a valid worker id.',
+            "pattern: '^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})$'",
+            'export function rollbackNewTask',
+            'rollbackNewTask(sessionId, taskId, requirementRow.id)',
+            "if (dispatch === null || typeof dispatch !== 'object' || dispatch.ok !== true) {",
             'Task ${taskId} created.',
             'deadlineMs is required (a positive number of milliseconds) and has no default; nothing was registered.',
             'deadline-required',
@@ -2498,6 +2533,11 @@ process.exit(failures === 0 ? 0 : 1)
             'for (const bucket of taskListState().sessions.values())',
             'for (const rows of requirementState().bySession.values())',
             'Task-list entry id answered (e.g. `q3`); defaults to the only item id when this call creates one.'
+            # 1.2.31：reuse_worker 不再接受空/哨兵；旧 trim-only 与失败后不回滚、catch 吞错路径不得回灌。
+            "const reuse = typeof args?.reuse_worker === 'string' ? args.reuse_worker.trim() : ''",
+            "const template = reuse !== '' ? START_TASK_TEMPLATE_REUSE : START_TASK_TEMPLATE_NEW",
+            "if (reuse !== '') {",
+            'return refuse(''tool-failed'', `${NEW_TASK_LIST_TOOL} failed: ${error instanceof Error ? error.message : String(error)}`)'
         )) {
             if ($taskListText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 仍含已删除旧串: $legacy") }
         }
@@ -2869,11 +2909,14 @@ process.exit(failures === 0 ? 0 : 1)
             if ($filesList -notcontains 'blackpig-budget.mjs') {
                 [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-budget.mjs')
             }
-            if ($filesList.Count -ne 29) {
-                [void]$worklogProblems.Add("包 package.json 的 files[] 应为 29 项，实际 $($filesList.Count) 项")
+            if ($filesList -notcontains 'blackpig-capabilities.mjs') {
+                [void]$worklogProblems.Add('包 package.json 的 files[] 缺 blackpig-capabilities.mjs')
             }
-            if ($expected.Count -ne 30) {
-                [void]$worklogProblems.Add("verify.ps1 字节表应为 30 项（files[] 29 + package.json），实际 $($expected.Count) 项")
+            if ($filesList.Count -ne 30) {
+                [void]$worklogProblems.Add("包 package.json 的 files[] 应为 30 项，实际 $($filesList.Count) 项")
+            }
+            if ($expected.Count -ne 31) {
+                [void]$worklogProblems.Add("verify.ps1 字节表应为 31 项（files[] 30 + package.json），实际 $($expected.Count) 项")
             }
             $occPath = Join-Path $pkgDir 'blackpig-task-occupancy.mjs'
             if (-not (Test-Path -LiteralPath $occPath -PathType Leaf)) {
@@ -3275,11 +3318,445 @@ console.log('RESULT: PASS (' + checks + ' assertions)')
         }
     }
 
+    # 1.2.31：reuse_worker 哨兵前置拒绝 + 派发失败回滚白盒探针（隔离 HOME，临时目录跑完即删）。
+    $reuseProbe = @'
+import assert from 'node:assert/strict'
+import os from 'node:os'
+import { pathToFileURL } from 'node:url'
+const [taskListPath, rosterPath] = process.argv.slice(2)
+const tl = await import(pathToFileURL(taskListPath).href)
+const roster = await import(pathToFileURL(rosterPath).href)
+const { registerTaskListTools, validateStartTaskArgs, createRequirement, isValidWorkerId, taskListOf, requirementsOf, taskReportLimitOf } = tl
+assert.ok(process.env.PROBE_HOME && os.homedir().toLowerCase().startsWith(process.env.PROBE_HOME.toLowerCase()), 'isolated HOME')
+const tools = []
+registerTaskListTools({ tools: { register(t) { tools.push(t) } } }, () => {})
+const startTool = tools.find((t) => t.name === 'blackpig_start_task')
+const UUID = '123e4567-e89b-12d3-a456-426614174000'
+const exec = { agent: { session: { id: '', seq: 0, header: {} } } }
+const base = (requirement) => ({ items: [{ text: 'probe task' }], brief: 'TASK: probe\nINPUT: none\nOUT: ok', requirement, report_limit: { max_lines: 20, max_chars: 2000 }, budget: { token_limit: 50000 }, deadlineMs: 600000, model_index: 1 })
+const run = (sessionId, args) => { exec.agent.session.id = sessionId; return startTool.execute(args, exec) }
+createRequirement('probe-sentinel', 'sentinel probe')
+assert.equal(isValidWorkerId(UUID), true); assert.equal(isValidWorkerId(UUID.slice(0, 8)), true)
+for (const sentinel of ['No', 'false', 'none', 'yes', '0', 'null', 'undefined', 'new']) {
+  assert.equal(isValidWorkerId(sentinel), false, sentinel)
+  const check = validateStartTaskArgs({ ...base('r1'), reuse_worker: sentinel, tools: { indices: [1] } }, 'probe-sentinel')
+  assert.equal(check.ok, false); assert.ok(check.issues.some((i) => i.code === 'reuse-worker-invalid'), sentinel)
+  let threw = false
+  try { await run('probe-sentinel', { ...base('r1'), reuse_worker: sentinel }) } catch { threw = true }
+  assert.equal(threw, true, sentinel + ' must throw/isError')
+  assert.equal((taskListOf('probe-sentinel')?.items ?? []).length, 0, sentinel + ' creates no q')
+}
+assert.deepEqual(requirementsOf('probe-sentinel')[0].children, [])
+let dispatched = null
+roster.installStartTaskDispatcher(async (args) => { dispatched = args; return { ok: true, childSessionId: UUID, message: 'stub reused.', presetId: 'mode-x' } })
+for (const [sessionId, worker] of [['probe-reuse-uuid', UUID], ['probe-reuse-id8', UUID.slice(0, 8)]]) {
+  createRequirement(sessionId, 'reuse probe'); dispatched = null
+  const result = await run(sessionId, { ...base('r1'), reuse_worker: worker })
+  assert.equal(result.ok, true); assert.equal(dispatched.reuse_worker, worker)
+  const items = taskListOf(sessionId)?.items ?? []
+  assert.equal(items.length, 1); assert.equal(items[0].id, 'q1')
+}
+createRequirement('probe-new', 'new probe'); dispatched = null
+const newResult = await run('probe-new', { ...base('r1'), tools: { indices: [1] } })
+assert.equal(newResult.ok, true); assert.equal(dispatched.reuse_worker, ''); assert.deepEqual(dispatched.tools, { indices: [1] })
+assert.equal(taskListOf('probe-new')?.items?.length, 1)
+roster.installStartTaskDispatcher(async () => ({ ok: false, reason: 'reuse-mode-unknown', stop: false, message: 'cannot read mode; nothing dispatched.', nextAction: 'list workers' }))
+createRequirement('probe-fail', 'fail probe')
+let msg = ''
+try { await run('probe-fail', { ...base('r1'), reuse_worker: UUID }) } catch (e) { msg = e instanceof Error ? e.message : String(e) }
+assert.ok(msg.includes('reuse-mode-unknown'), msg)
+assert.equal((taskListOf('probe-fail')?.items ?? []).length, 0)
+assert.deepEqual(requirementsOf('probe-fail')[0].children, [])
+assert.equal(taskReportLimitOf('probe-fail', 'q1'), undefined)
+console.log('RESULT: PASS (sentinels=8 reuse=UUID+id8 new=ok rollback=clean)')
+'@
+    $reuseNode = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $reuseNode) {
+        [void]$worklogProblems.Add('blackpig-task-list.mjs reuse_worker 白盒探针无法执行：找不到 node')
+    } else {
+        $reuseTlPath = Join-Path $pkgDir 'blackpig-task-list.mjs'
+        $reuseRosterPath = Join-Path $pkgDir 'blackpig-roster.mjs'
+        $reuseHome = Join-Path ([System.IO.Path]::GetTempPath()) ('bp-reuse-' + [guid]::NewGuid().ToString('N'))
+        $reuseOut = New-Object System.Collections.ArrayList
+        $reuseExit = -1
+        $oldHome = $env:HOME; $oldProfile = $env:USERPROFILE; $oldProbeHome = $env:PROBE_HOME
+        $oldEap = $ErrorActionPreference; $oldEnc = $OutputEncoding
+        try {
+            New-Item -ItemType Directory -Path $reuseHome -Force | Out-Null
+            $env:HOME = $reuseHome; $env:USERPROFILE = $reuseHome; $env:PROBE_HOME = $reuseHome
+            $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+            $ErrorActionPreference = 'Continue'
+            $reuseProbe | & $reuseNode.Source --input-type=module - $reuseTlPath $reuseRosterPath 2>&1 | ForEach-Object {
+                if ($null -eq $_) { return }
+                if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$reuseOut.Add([string]$_.Exception.Message) }
+                else { [void]$reuseOut.Add([string]$_) }
+            }
+            $reuseExit = $LASTEXITCODE
+        } catch {
+            [void]$reuseOut.Add('调用异常: ' + $_.Exception.Message)
+        } finally {
+            $ErrorActionPreference = $oldEap; $OutputEncoding = $oldEnc
+            $env:HOME = $oldHome; $env:USERPROFILE = $oldProfile; $env:PROBE_HOME = $oldProbeHome
+            try { Remove-Item -LiteralPath $reuseHome -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+        }
+        $reusePass = @($reuseOut | Where-Object { $_ -match '^RESULT: PASS' }).Count
+        if ($reuseExit -ne 0 -or $reusePass -eq 0) {
+            $reuseTail = (@($reuseOut | Select-Object -Last 3) -join ' | ')
+            [void]$worklogProblems.Add("blackpig-task-list.mjs reuse_worker 白盒探针失败（node exit $reuseExit）: $reuseTail")
+        }
+    }
+
+    # (h) 1.2.31：A/B/C 三隐患修复 + 名册只投一次 + 本地模型能力卡 + 非黑猪树隔离
+    # A) file-guard：工具面有界重试后放行并通知协调者（不拒绝、不静默）；
+    # B) 自拒/下游抛错退 uses + 墓碑清理；C) tree 判定缓存短 TTL/上限/精确清理 + restoreHidden fail-closed。
+    $fgA = Join-Path $pkgDir 'blackpig-file-guard.mjs'
+    if (Test-Path -LiteralPath $fgA -PathType Leaf) {
+        $fgAText = Get-Content -LiteralPath $fgA -Raw -Encoding UTF8
+        foreach ($needle in @(
+            'const SCOPE_SURFACE_READ_ATTEMPTS = 3',
+            'const TREE_VERDICT_CACHE_MAX = 1024',
+            'const TREE_VERDICT_SOFT_TTL_MS = 15000',
+            'function scopeToolReachable(agent, warn = () => {}, options = {})',
+            'for (let attempt = 0; attempt < SCOPE_SURFACE_READ_ATTEMPTS; attempt += 1) {',
+            'options?.onUnreadable?.()',
+            'if (options?.selfHidden === true) {',
+            'function refundScopeUse(bag, sessionId, useTicketId, declarationId)',
+            'function pruneExhaustedScopeDeclarations(bag, sessionId)',
+            'function clearTreeVerdictForSession(sessionId)',
+            "const stable = cached.source === 'header' || cached.source === 'root'",
+            'const restoreHidden = (agent) => {',
+            'const SCOPE_SURFACE_NOTICE_COOLDOWN_MS = 60000',
+            '[SCOPE-GUARD] 工具面不可读（重试后仍失败），scope 闸本次跳过放行；请提醒用户。',
+            'if (hides.has(exec?.agent)) restoreHidden(exec?.agent)',
+            'selfHidden: hides.has(exec?.agent)',
+            'onUnreadable: () => notifySurfaceUnreadable(exec)',
+            "declarationId: typeof decl.declarationId === 'string' ? decl.declarationId : decl.ticketId",
+            'refundScopeUse(bag, consumed.sessionId, consumed.ticketId, consumed.declarationId)',
+            'refundScopeUse(bag, entry.sessionId, entry.ticketId, entry.declarationId)',
+            'pruneExhaustedScopeDeclarations(bag, entry.sessionId)',
+            'clearTreeVerdictForSession(id)'
+        )) {
+            if (-not $fgAText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 缺 1.2.31 断言 $needle") }
+        }
+        if (-not $fgAText.Contains('SKIPPED for this call (the call is allowed) and the coordinator is notified.')) {
+            [void]$worklogProblems.Add('blackpig-file-guard.mjs 缺 1.2.31 工具面不可读放行+通知文案')
+        }
+        foreach ($legacy in @(
+            'so the declaration gate is SKIPPED for it.',
+            "could not read this session's tool surface (the host's public getAll read"
+        )) {
+            if ($fgAText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-file-guard.mjs 仍含 1.2.31 已删旧文案: $legacy") }
+        }
+    }
+
+    # 名册只投一次：新函数/哈希/表面可见判定/query 判定/去重记录清理。
+    $rosterOncePath = Join-Path $pkgDir 'blackpig-roster.mjs'
+    if (Test-Path -LiteralPath $rosterOncePath -PathType Leaf) {
+        $rosterOnceText = Get-Content -LiteralPath $rosterOncePath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            "const ROSTER_INDEX_SECTION_NAME = 'blackpig-roster-index'",
+            'function rosterIndexHashOf(text)',
+            'function rosterTextInValue(value, text, depth = 0)',
+            'function rosterTextVisibleInSession(agent, text)',
+            "if (nodes === undefined || nodes === null || typeof session?.eventAt !== 'function') return false",
+            'section?.name === ROSTER_INDEX_SECTION_NAME && section?.text === text',
+            'function rosterEventIsRuntimeContextCleared(event)',
+            "if (rosterEventIsRuntimeContextCleared(event)) {",
+            'visible = false',
+            'return visible',
+            "if (event.type === 'user/message') {",
+            'function rosterIndexDeliveryOf(agent, currentText, deliveredRecord)',
+            "if (rosterTextVisibleInSession(agent, currentText)) return { decision: 'skip', record: previous }",
+            'function rosterIndexVisibleForQuery(agent, currentText)',
+            'export const __testRosterIndexDeliveryOf = rosterIndexDeliveryOf',
+            'const rosterIndexDelivered = new Map()',
+            'rosterIndexDelivered.set(key, delivery.record)',
+            'rosterIndexDelivered.delete(key)',
+            "if (delivery.decision === 'skip') return ''",
+            'const sender = exec?.agent ?? null',
+            'rosterIndexDelivered.set(rosterIndexKeyOf(sender), { hash: rosterIndexHashOf(currentText), text: currentText })',
+            'return rosterIndexVisibleForQuery(sender, cached)'
+        )) {
+            if (-not $rosterOnceText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-roster.mjs 缺 1.2.31 名册只投一次断言 $needle") }
+        }
+        foreach ($legacy in @(
+            "return typeof cached === 'string' && cached !== ''",
+            "storeRosterIndexText(exec.agent, String(roster?.message ?? ''))",
+            'if (wantsRefresh && exec?.agent !== undefined && exec?.agent !== null) {'
+        )) {
+            if ($rosterOnceText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-roster.mjs 仍含 1.2.31 已删名册投递旧实现: $legacy") }
+        }
+    }
+
+    # 本地模型能力卡：新模块 + 导入 + 账本/回执相关 + 纯叶子（不写 runtime-context、不注册工具）。
+    $capAssertPath = Join-Path $pkgDir 'blackpig-capabilities.mjs'
+    if (-not (Test-Path -LiteralPath $capAssertPath -PathType Leaf)) {
+        [void]$worklogProblems.Add('缺 blackpig-capabilities.mjs（本地模型能力卡）')
+    } else {
+        $capAssertText = Get-Content -LiteralPath $capAssertPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            "export const CAPABILITIES_FILE = 'blackpig-capabilities.json'",
+            "export const CAPABILITY_BUCKETS = Object.freeze(['small', 'mid', 'large'])",
+            'export function bucketOfTokenLimit(limit)',
+            'export function outcomeOfStatus(status)',
+            'export function capabilityFilePath()',
+            'export function noteCapabilityDispatch({',
+            'export function noteCapabilityIdentityUpdate({',
+            'export function noteCapabilitySoftStop(childId)',
+            'export function noteCapabilityBudgetAdd(childId)',
+            'export function noteCapabilityStepStart(childId, at)',
+            'export function noteCapabilityModelOutput(childId, outputTokens, at)',
+            'export function settleCapability({',
+            'export function capabilitySummaryOf(ledger,',
+            'export function renderCapabilityLine(summary)',
+            'export function capabilityLineFor({',
+            'export function cleanupCapabilitySession(sessionId)',
+            'export function readCapabilityLedger(file)',
+            'export function pruneCapabilityLedger(ledger, now = Date.now())',
+            'export function writeCapabilityLedger(ledger, file)',
+            'delivered=report received, not quality-verified',
+            '~/.dsh/blackpig-capabilities.json'
+        )) {
+            if (-not $capAssertText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-capabilities.mjs 缺 $needle") }
+        }
+        foreach ($banned in @('systemPrompt.context', 'ctx.on(', 'ctx.tools', 'fetch(', 'https://', 'http://', 'child_process', 'require(')) {
+            if ($capAssertText.Contains($banned)) { [void]$worklogProblems.Add("blackpig-capabilities.mjs 不应含 $banned（纯本地账本旁路，不写 runtime-context/不注册工具）") }
+        }
+        if ($capAssertText.Contains('C:\Users\')) { [void]$worklogProblems.Add('blackpig-capabilities.mjs 硬编码了 C:\Users\ 路径') }
+        foreach ($pair in @(
+            @('blackpig-budget.mjs', "import { noteCapabilityModelOutput, noteCapabilitySoftStop, noteCapabilityStepStart } from './blackpig-capabilities.mjs'"),
+            @('blackpig-budget.mjs', 'noteCapabilityModelOutput(childId, parts?.output ?? 0, Date.now())'),
+            @('blackpig-budget.mjs', 'noteCapabilitySoftStop(String(record.childId'),
+            @('blackpig-budget.mjs', 'noteCapabilityStepStart(childId, Date.now())'),
+            @('blackpig-roster.mjs', "from './blackpig-capabilities.mjs'"),
+            @('blackpig-roster.mjs', 'noteCapabilityDispatch({'),
+            @('blackpig-roster.mjs', 'capabilityLineFor({'),
+            @('blackpig-roster.mjs', 'cleanupCapabilitySession(id)'),
+            @('blackpig-task-list.mjs', "import { outcomeOfStatus, settleCapability } from './blackpig-capabilities.mjs'"),
+            @('blackpig-task-list.mjs', 'recordCapabilityOutcome({'),
+            @('blackpig-task-list.mjs', 'settleCapability({'),
+            @('subtalk.mjs', "import { noteCapabilityBudgetAdd, noteCapabilityIdentityUpdate } from './blackpig-capabilities.mjs'"),
+            @('subtalk.mjs', 'noteCapabilityBudgetAdd(targetId)'),
+            @('subtalk.mjs', 'noteCapabilityIdentityUpdate({')
+        )) {
+            $ip = Join-Path $pkgDir $pair[0]
+            if (-not (Test-Path -LiteralPath $ip -PathType Leaf)) { continue }
+            $it = Get-Content -LiteralPath $ip -Raw -Encoding UTF8
+            if (-not $it.Contains($pair[1])) { [void]$worklogProblems.Add("$($pair[0]) 缺 1.2.31 能力卡接线断言 $($pair[1])") }
+        }
+    }
+
+    # 非黑猪树隔离：四个模块各自带 tree 守卫（读不到 preset 一律当不是）。
+    $treeGuard = @(
+        @('blackpig-msg-ack.mjs', @(
+            "const BLACKPIG_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])",
+            'function guardPresetOf(ctx, agent)',
+            'function isBlackpigTreeAgent(ctx, agent)',
+            'if (!isBlackpigTreeAgent(ctx, payload?.agent)) return',
+            "if (!isBlackpigTreeAgent(ctx, agent)) return ''"
+        )),
+        @('blackpig-watchdog.mjs', @(
+            "const BLACKPIG_TREE_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])",
+            'function treePresetOf(ctx, agent)',
+            'function isBlackpigTreeAgent(ctx, agent)',
+            'function isBlackpigTreeParent(ctx, parentId)',
+            'function recordReceivable(ctx, warn, parentId, childId, stopReason, at)',
+            'if (!isBlackpigTreeAgent(ctx, agent)) return',
+            'if (!isBlackpigTreeParent(ctx, parentId)) return',
+            'if (!isBlackpigTreeAgent(ctx, parent)) {',
+            'if (!isBlackpigTreeAgent(ctx, agent)) continue'
+        )),
+        @('blackpig-worklog.mjs', @(
+            "const BLACKPIG_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])",
+            'function guardPresetOfSession(ctx, session)',
+            'function isBlackpigTreeSession(ctx, session, childId)',
+            'if (dispatchTaskState().has(childId)) return true',
+            'if (!isBlackpigTreeSession(ctx, session, childId)) return',
+            'function handleSessionEvent(ctx, session, event, warn, state)',
+            'handleSessionEvent(ctx, session, event, warn, state)'
+        )),
+        @('blackpig-roster.mjs', @(
+            "const BLACKPIG_TREE_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])",
+            'function isBlackpigTreeAgent(ctx, agent)',
+            'const worklogOwner = isBlackpigTreeAgent(ctx, payload?.agent) || dispatchCallersState().has(id)',
+            'if (!dispatchCallersState().has(sessionId)) return',
+            "if (!isBlackpigTreeAgent(ctx, agent)) return typeof next === 'function' ? next() : undefined"
+        ))
+    )
+    foreach ($entry in $treeGuard) {
+        $tp = Join-Path $pkgDir $entry[0]
+        if (-not (Test-Path -LiteralPath $tp -PathType Leaf)) { continue }
+        $tt = Get-Content -LiteralPath $tp -Raw -Encoding UTF8
+        foreach ($needle in $entry[1]) {
+            if (-not $tt.Contains($needle)) { [void]$worklogProblems.Add("$($entry[0]) 缺 1.2.31 非黑猪树隔离断言 $needle") }
+        }
+    }
+    foreach ($pair in @(
+        @('blackpig-watchdog.mjs', 'recordReceivable(warn, parentId, childId, kind, at)'),
+        @('blackpig-worklog.mjs', 'handleSessionEvent(session, event, warn, state)')
+    )) {
+        $tp2 = Join-Path $pkgDir $pair[0]
+        if (Test-Path -LiteralPath $tp2 -PathType Leaf) {
+            $tt2 = Get-Content -LiteralPath $tp2 -Raw -Encoding UTF8
+            if ($tt2.Contains($pair[1])) { [void]$worklogProblems.Add("$($pair[0]) 仍含 1.2.31 已删的无守卫调用 $($pair[1])") }
+        }
+    }
+
+    # 工具说明/回执文案：OUT 三选一、接力临时区、最后一跳回收、report_limit 自定。
+    $tlOutPath = Join-Path $pkgDir 'blackpig-task-list.mjs'
+    if (Test-Path -LiteralPath $tlOutPath -PathType Leaf) {
+        $tlOutText = Get-Content -LiteralPath $tlOutPath -Raw -Encoding UTF8
+        foreach ($needle in @(
+            'the worker reads them, not you',
+            'pick one before dispatch — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary)',
+            'On the last hop, have the temp files sent to the Recycle Bin and report whether recycled; formal artifacts go to the formal directory.',
+            'set it per task — e.g. relay 5–10 lines/600–1000 chars (example only)',
+            'Lead RESULT; one line/item; evidence = key numbers/file:line only; no raw logs/dumps; details yours.'
+        )) {
+            if (-not $tlOutText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺 1.2.31 工具说明/回执断言 $needle") }
+        }
+        foreach ($legacy in @(
+            'brief` (three sections: `TASK:` what to do',
+            'no raw logs/whole-file dumps; details stay with you.',
+            'no stored deadline; still running, not stopped',
+            'deadline passed; worker NOT stopped — its status is timeout.',
+            'conclusion only (≤N lines + evidence)'
+        )) {
+            if ($tlOutText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 仍含 1.2.31 已删旧文案: $legacy") }
+        }
+    }
+
+    # 1.2.31 提醒/沟通最短化：新文案必须命中，旧长文案不得回潮。
+    $shortPairs = @(
+        @('blackpig-budget.mjs', 'exhausted. Stop; no more tools; reply DONE or NEED +n: reason.', 'Stop work; no more tools'),
+        @('blackpig-budget.mjs', 'stop; reply DONE or NEED +n: reason (no more tools).', 'Stop work; no more tools'),
+        @('blackpig-budget.mjs', 'no DONE/NEED report in 60s — review, add budget, or decide.', 'no DONE/NEED report within 60s'),
+        @('blackpig-budget.mjs', 'Last 20%; ', 'Last 20% of this segment'),
+        @('blackpig-budget.mjs', 'you are hard-stopped at 100%; ', 'you will be hard-stopped at 100%;'),
+        @('blackpig-budget.mjs', '(${rem} left). Pace; ', 'Pace the work;'),
+        @('blackpig-msg-ack.mjs', 'unclaimed >${minutes} min.', 'unclaimed for over ${minutes} min.'),
+        @('blackpig-msg-ack.mjs', 'state: runtime-context snapshot or blackpig_query({near:"*"}).', 'state is in the runtime-context snapshot, or blackpig_query'),
+        @('blackpig-msg-ack.mjs', '(more unclaimed)', '(more unclaimed, not listed)'),
+        @('blackpig-msg-ack.mjs', 'unclaimed = target has not started; "alert" = overdue', 'target has not started on your message'),
+        @('blackpig-ctx-reminder.mjs', '[CONTEXT-STATE] Context compacted / nearly full — memory may be unreliable. ', 'Context was compacted'),
+        @('blackpig-coverage-gate.mjs', '[TASK-LIST-STATE] missing: no task list this turn; ', 'task list not assembled this turn.')
+    )
+    foreach ($row in $shortPairs) {
+        $rp = Join-Path $pkgDir $row[0]
+        if (-not (Test-Path -LiteralPath $rp -PathType Leaf)) { continue }
+        $rt = Get-Content -LiteralPath $rp -Raw -Encoding UTF8
+        if (-not $rt.Contains($row[1])) { [void]$worklogProblems.Add("$($row[0]) 缺 1.2.31 短文案断言 $($row[1])") }
+        if ($rt.Contains($row[2])) { [void]$worklogProblems.Add("$($row[0]) 仍含 1.2.31 已删旧文案 $($row[2])") }
+    }
+
+    # 1.2.31 能力卡 + 名册只投一次 白色盒探针（纯模块；临时账本在 %TEMP% 下，跑完删除）。
+    $capProbe = @'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [capPath, rosterPath] = process.argv.slice(2)
+const cap = await import(pathToFileURL(capPath).href)
+const roster = await import(pathToFileURL(rosterPath).href)
+let checks = 0
+const ok = (cond, label) => { assert.ok(cond, label); checks += 1 }
+ok(cap.bucketOfTokenLimit(50000) === 'small', 'bucket small')
+ok(cap.bucketOfTokenLimit(80000) === 'mid', 'bucket mid low')
+ok(cap.bucketOfTokenLimit(160000) === 'mid', 'bucket mid high')
+ok(cap.bucketOfTokenLimit(160001) === 'large', 'bucket large')
+ok(cap.bucketOfTokenLimit(0) === '', 'bucket invalid')
+ok(cap.outcomeOfStatus('reported') === 'delivered', 'status reported->delivered')
+ok(cap.outcomeOfStatus('timeout') === 'timeout', 'status timeout passes through')
+ok(cap.outcomeOfStatus('nope') === '', 'status unknown')
+const dir = mkdtempSync(join(tmpdir(), 'bp-cap-'))
+const file = join(dir, 'ledger.json')
+try {
+  for (let i = 1; i <= 3; i += 1) {
+    cap.noteCapabilityDispatch({ childId: 'c1', sessionId: 's1', taskId: 'q' + i, roundId: 'r' + i, provider: 'p', model: 'm', effort: 'high', tokenLimit: 100000 })
+    const res = cap.settleCapability({ childId: 'c1', roundId: 'r' + i, taskId: 'q' + i, outcome: 'reported', reportFormat: 'report format: ok (RESULT/EVIDENCE/FILES; evidence=verifiable)', at: 1000 * i, file, stats: { budgetLimit: 100000, steps: 4, toolCalls: 6, modelCalls: 5, tokens: { input: 100, cacheRead: 1000, cacheWrite: 10, output: 20, effective: 150 } } })
+    ok(res.ok === true, 'settle ok r' + i)
+  }
+  let ledger = cap.readCapabilityLedger(file)
+  ok(ledger.samples.length === 3, 'ledger has 3 samples')
+  ok(ledger.samples.every((s) => s.outcome === 'delivered' && s.reportFormat === 'ok' && s.tokens.effective === 150), 'sample fields')
+  cap.settleCapability({ childId: 'c1', roundId: 'r1', taskId: 'q1', outcome: 'reported', at: 9000, file, stats: { budgetLimit: 100000, steps: 5, toolCalls: 0, modelCalls: 0, tokens: { effective: 160 } } })
+  ledger = cap.readCapabilityLedger(file)
+  ok(ledger.samples.length === 3, 'same key overwrites')
+  ok(ledger.samples.find((s) => s.key === 'c1|r1').tokens.effective === 160, 'overwritten sample updated')
+  writeFileSync(file, '{not json', 'utf8')
+  ok(cap.readCapabilityLedger(file).samples.length === 0, 'bad ledger -> empty')
+  const now = Date.now()
+  const oldSample = { key: 'old', at: now - 91 * 86400000, provider: 'p', model: 'm', effort: '', bucket: 'mid', outcome: 'delivered', tokens: {}, speed: {} }
+  const many = []
+  for (let i = 0; i < 70; i += 1) many.push({ key: 'k' + i, at: now, provider: 'p', model: 'm' + i, effort: '', bucket: 'mid', outcome: 'delivered', tokens: {}, speed: {} })
+  const pruned = cap.pruneCapabilityLedger({ samples: [oldSample, ...many] }, now)
+  ok(pruned.samples.every((s) => s.at >= now - 90 * 86400000), 'prune drops >90d')
+  ok(new Set(pruned.samples.map((s) => s.provider + '|' + s.model)).size <= 64, 'prune caps 64 identities')
+  for (let i = 1; i <= 3; i += 1) cap.noteCapabilityDispatch({ childId: 'c2', sessionId: 's1', taskId: 'q' + i, roundId: 'r' + i, provider: 'p', model: 'm', effort: 'high', tokenLimit: 100000 })
+  for (let i = 1; i <= 3; i += 1) cap.settleCapability({ childId: 'c2', roundId: 'r' + i, taskId: 'q' + i, outcome: 'reported', at: now + i, file, stats: { budgetLimit: 100000, steps: 4, toolCalls: 4, modelCalls: 4, tokens: { effective: 100 } } })
+  const summary = cap.capabilitySummaryOf(cap.readCapabilityLedger(file), { provider: 'p', model: 'm', effort: 'high', bucket: 'mid', now: now + 10 })
+  ok(summary !== null && summary.n === 3 && summary.counts.delivered === 3 && summary.stepsMult === 1, 'summary of 3 delivered')
+  const rendered = cap.renderCapabilityLine(summary)
+  ok(rendered.ok === true && rendered.line.startsWith('[cap] p/m/high | bucket=mid | n=3'), 'render line ok')
+  ok(cap.renderCapabilityLine({ ...summary, counts: { ...summary.counts, delivered: 2 } }).ok === false, 'render self-check rejects count mismatch')
+  const line1 = cap.capabilityLineFor({ sessionId: 's1', provider: 'p', model: 'm', effort: 'high', bucket: 'mid', now: now + 10, file })
+  ok(line1 === rendered.line, 'capabilityLineFor first returns line')
+  ok(cap.capabilityLineFor({ sessionId: 's1', provider: 'p', model: 'm', effort: 'high', bucket: 'mid', now: now + 10, file }) === '', 'same session/identity only once')
+  cap.cleanupCapabilitySession('s1')
+  ok(cap.capabilityLineFor({ sessionId: 's1', provider: 'p', model: 'm', effort: 'high', bucket: 'mid', now: now + 10, file }) === rendered.line, 'after session cleanup line returns again')
+  const delivery = roster.__testRosterIndexDeliveryOf
+  const visible = roster.__testRosterIndexVisibleForQuery
+  const mk = (events) => ({ session: { surface: { nodes: events.map((_, i) => i + 1) }, eventAt: (seq) => events[seq - 1] } })
+  const runtimeEvent = { type: 'user/message', data: { source: { kind: 'runtime-context', sections: [{ name: 'blackpig-roster-index', text: 'ROSTER-TEXT' }] } } }
+  const first = delivery(mk([]), 'ROSTER-TEXT', null)
+  ok(first.decision === 'full' && first.record.text === 'ROSTER-TEXT' && typeof first.record.hash === 'string' && first.record.hash.length === 40, 'first roster delivery full')
+  ok(delivery(mk([runtimeEvent]), 'ROSTER-TEXT', first.record).decision === 'skip', 'same hash + visible -> skip')
+  ok(delivery(mk([{ type: 'user/message', data: { text: 'other' } }]), 'ROSTER-TEXT', first.record).decision === 'full', 'same hash but not visible -> full')
+  ok(delivery(mk([runtimeEvent]), 'ROSTER-TEXT-2', first.record).decision === 'full', 'changed hash -> full')
+  ok(delivery(mk([runtimeEvent]), '', first.record).decision === 'none', 'empty text -> none')
+  ok(visible(mk([runtimeEvent]), 'ROSTER-TEXT') === true, 'query visible true')
+  ok(visible(mk([]), 'ROSTER-TEXT') === false, 'query visible false')
+  console.log('RESULT: PASS (capabilities + roster once delivery, checks=' + checks + ')')
+} finally {
+  try { rmSync(dir, { recursive: true, force: true }) } catch {}
+}
+'@
+    $capNode = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $capNode) {
+        [void]$worklogProblems.Add('能力卡/名册只投一次探针无法执行：找不到 node')
+    } else {
+        $cpOut = New-Object System.Collections.ArrayList
+        $cpExit = -1
+        $oldCpEap = $ErrorActionPreference
+        $oldCpEnc = $OutputEncoding
+        try {
+            $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+            $ErrorActionPreference = 'Continue'
+            $capProbe | & $capNode.Source --input-type=module - $capAssertPath $rosterOncePath 2>&1 | ForEach-Object {
+                if ($null -eq $_) { return }
+                if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$cpOut.Add([string]$_.Exception.Message) }
+                else { [void]$cpOut.Add([string]$_) }
+            }
+            $cpExit = $LASTEXITCODE
+        } catch {
+            [void]$cpOut.Add('调用异常: ' + $_.Exception.Message)
+        } finally {
+            $ErrorActionPreference = $oldCpEap
+            $OutputEncoding = $oldCpEnc
+        }
+        $cpPass = @($cpOut | Where-Object { $_ -match '^RESULT: PASS' }).Count
+        if ($cpExit -ne 0 -or $cpPass -eq 0) {
+            $cpTail = (@($cpOut | Select-Object -Last 3) -join ' | ')
+            [void]$worklogProblems.Add("能力卡/名册只投一次探针失败（node exit $cpExit）: $cpTail")
+        }
+    }
+
     if ($worklogProblems.Count -gt 0) {
         Report 'FAIL' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' ($worklogProblems -join '; ')
         [void]$script:verdicts.Add('记账员/契约/瀑布/统一清理/任务台账断言未过')
     } else {
-        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ blackpig_start_task 内部匹配固定选首个模式（单 worker）先于 delegate + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树级 shell 锁整段已删除（断言随代码一并删除）+ [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加；q20 只读 shell 命令免票/影子（SCOPE_EXEMPT 六工具入表、pwsh/cmd 仍不豁免、判定在取票前、写锁/审批不变、分类器不执行命令）断言已加；2026-12-26 新契约：无 report_mode/close/basis/reason 参数（roster/subtalk/task-list 反断言）+ token_limit 必填无默认 + deadlineMs 必填无默认 + 缓存 token（cacheRead/cacheWrite）计入四类统计 + 预算展示结构 + 模型池/备注 UI+RPC（client.js + blackpig-subagent-model.mjs）+ 子代理思考强度硬上限（纯叶子 + 三入口）+ 面板六项计数/worker-token-辅助 metrics/打开会话按钮 + 超时扫描归 task-list 单槽与重启最小恢复 + 台账上限先淘汰已回报并具名回执（evictedSlugs）+ soft budget（blackpig-budget.mjs + profile 层挂载 + 起步/追加/提醒/展示）+ files[] 29 项 / 字节表 30 项'
+        Report 'OK' '6/6' '记账员/契约/瀑布/统一清理/任务台账断言' '记账员模块+profile 层挂载 2 条 insert；Affinity 全库 0 命中；Reuse 判定闭包 9 项已整段删除（批次 9，含诊断函数与两个阈值常量）；已确认 INPUT none 样板不再存在；RETAIN 唯一出处 + 三处 bootSweep 启动清理 + gave-up 剔除 + [SETTLE-STUCK]（10 分钟）；任务台账叶子模块（无 apply / 无事件 / 无 TTL / 无 task_close）+ blackpig_start_task 内部匹配固定选首个模式（单 worker）先于 delegate + files[] 已含新文件；批次 11 契约（query 优先级/ignored、复用降级回执、messageId 入箱≠读到、file-info 三上限、团队三工具显隐）+ tools/pre-execute 瀑布契约已实跑；上下文/压缩提醒模块（压缩线运行时读 + profile 层挂载 + 瀑布 return next()）断言已加；批次 2.5：SCOPE_EXEMPT（无写类工具）+ relateDir 按段比较 + judgeScopeDirs 只拒 cwd 的严格祖先（cwd 本身合法）+ isBlackpigTree + tools/post-execute 释放 + 旧树级 shell 锁整段已删除（断言随代码一并删除）+ [STALE-OPEN]/answered-without-dispatch 断言已加；批次 2.8：等 tools 服务就绪的 inject 分支（不许无条件同步注册）+ describeToolsService/errorDetail 失败诊断断言已加；q20 只读 shell 命令免票/影子（SCOPE_EXEMPT 六工具入表、pwsh/cmd 仍不豁免、判定在取票前、写锁/审批不变、分类器不执行命令）断言已加；2026-12-26 新契约：无 report_mode/close/basis/reason 参数（roster/subtalk/task-list 反断言）+ token_limit 必填无默认 + deadlineMs 必填无默认 + 缓存 token（cacheRead/cacheWrite）计入四类统计 + 预算展示结构 + 模型池/备注 UI+RPC（client.js + blackpig-subagent-model.mjs）+ 子代理思考强度硬上限（纯叶子 + 三入口）+ 面板六项计数/worker-token-辅助 metrics/打开会话按钮 + 超时扫描归 task-list 单槽与重启最小恢复 + 台账上限先淘汰已回报并具名回执（evictedSlugs）+ soft budget（blackpig-budget.mjs + profile 层挂载 + 起步/追加/提醒/展示）+ 1.2.31：file-guard 工具面重试/放行+通知、退 uses/墓碑清理、tree 缓存 TTL/精确清理/restoreHidden + 名册只投一次（哈希/表面可见/query 判定）+ 本地模型能力卡（纯叶子账本/回执/每会话一次，不写 runtime-context）+ 非黑猪树四模块隔离 + OUT/接力/回收/report_limit 与短文案断言及白色盒探针 + files[] 30 项 / 字节表 31 项'
     }
 }
 

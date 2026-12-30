@@ -2184,7 +2184,18 @@ function allNamesOf(tools, agent) {
   return names
 }
 
-/** 进程内缓存：`sessionId → 'yes' | 'no'`（preset 与父子关系在一个会话里不会变）。 */
+/** 读工具面的有界尝试次数（1 次初读 + 2 次重试）；仍读不到 ⇒ fail-closed。 */
+const SCOPE_SURFACE_READ_ATTEMPTS = 3
+
+/** tree 判定缓存上限与「非 header 来源」的短 TTL（composedPreset / 工具面都会变）。 */
+const TREE_VERDICT_CACHE_MAX = 1024
+const TREE_VERDICT_SOFT_TTL_MS = 15000
+
+/**
+ * 进程内缓存：`sessionId → { verdict: 'yes' | 'no', source, at }`。
+ * header 来源（含根身份）整会话可缓存；composedPreset / 工具面来源只缓存短 TTL。
+ * `'unknown'` 永不进缓存。
+ */
 const treeVerdictCache = new Map()
 
 /** 「这个 agent 的工具面里确实有 `blackpig_scope`」缓存（只缓存**肯定**的结果）。 */
@@ -2218,24 +2229,42 @@ function warnToolSurfaceOnce(agent, warn, message) {
  * 就等于判它的所有写类调用死刑 —— 那比「少一道闸」严重得多。所以：
  *   · 看得到（`true`）⇒ 缓存并加闸；
  *   · 确认看不到（`false`）⇒ 放行 + 每个 agent 只 warn 一次；
- *   · 读不到工具面（`undefined`）⇒ **放行**（跳过闸门）+ 每个 agent 只 warn 一次。
+ *   · 读不到工具面（`undefined` / getAll 抛错）⇒ 有界重试后仍读不到就**放行**（跳过闸门），
+ *     并通过 `onUnreadable` 通知协调者提醒用户（不改变放行结果）；同一会话限流去重。
  *
- * 后两条都是放行，与本文档第一段的取向一致：读不到 ≠ 没有闸，但更 ≠ 所有写入被拒。
- * 两个方向的代价不对称 —— 少一道闸只损失并发保护，加错一道闸会把一个**可能根本没有这把
- * 工具**的 agent 的每一次写都拒掉。判不出来时站在放行这一侧。
+ * 读不到 ≠ 没有闸，但也不把可能没有这把工具的 agent 的所有写入拒掉：判不出来时仍站在
+ * 放行这一侧，同时让大脑知道闸这一跳被跳过了。只有「本模块自己把工具摘掉、树判定又变回
+ * 黑猪」时才保持加闸（见 `selfHidden`），避免把自摘工具当成真缺工具而 fail-open。
  *
  * @returns 是否可以对这个 agent 加闸。
  */
-function scopeToolReachable(agent, warn = () => {}) {
+function scopeToolReachable(agent, warn = () => {}, options = {}) {
   try {
     if (agent === null || typeof agent !== 'object') return true
     if (scopeToolVisible.has(agent)) return true
-    const has = toolSurfaceHas(agent, SCOPE_TOOL_NAME)
+    // 读不到工具面（getAll 抛错 / 空面 / 宿主没有公开读法）⇒ 有界重试；仍读不到就放行，
+    // 并通知协调者。只有**确证**面上没有这把工具（has === false）才静默放行。
+    let has
+    for (let attempt = 0; attempt < SCOPE_SURFACE_READ_ATTEMPTS; attempt += 1) {
+      has = toolSurfaceHas(agent, SCOPE_TOOL_NAME)
+      if (has !== undefined) break
+    }
     if (has === true) {
       scopeToolVisible.add(agent)
       return true
     }
     if (has === false) {
+      if (options?.selfHidden === true) {
+        // 这把工具是本模块按「非黑猪树」判定摘掉的；树判定随后变回黑猪时不能把
+        // 「被我们摘掉」当成「本来就没有」——那会落到 fail-open。保持加闸并保留 warn。
+        warnToolSurfaceOnce(
+          agent,
+          warn,
+          `"${SCOPE_TOOL_NAME}" is missing from this session's tool surface because the guard withheld it ` +
+            'under a tree verdict that has since changed; the declaration gate stays APPLIED (fail-closed).',
+        )
+        return true
+      }
       warnToolSurfaceOnce(
         agent,
         warn,
@@ -2244,18 +2273,27 @@ function scopeToolReachable(agent, warn = () => {}) {
       )
       return false
     }
-    // has === undefined：判不出来 ⇒ **跳过闸门**（不是加闸），并且绝不静默 —— 打一条 warn。
+    // has === undefined：重试后仍读不到 ⇒ **放行**（不改变放行结果），warn + 通知协调者。
     warnToolSurfaceOnce(
       agent,
       warn,
-      `could not read this session's tool surface (the host's public getAll read — ` +
-        `or the legacy visible read — did not answer with a usable name list), so the declaration gate is SKIPPED for it. ` +
-        `Skipping is deliberate: gating on a surface we cannot read would block every write of an agent ` +
-        `that may not even have "${SCOPE_TOOL_NAME}".`,
+      `could not read this session's tool surface after ${SCOPE_SURFACE_READ_ATTEMPTS} bounded attempts ` +
+        `(the host's public getAll read did not answer with a usable name list), so the declaration gate is ` +
+        'SKIPPED for this call (the call is allowed) and the coordinator is notified.',
     )
+    try {
+      options?.onUnreadable?.()
+    } catch {
+      // 通知失败不影响放行结果。
+    }
     return false
   } catch {
-    // 连判据都抛 ⇒ 同样按「判不出来」处理：跳过闸门（不在异常路径上加闸）。
+    // 连判据都抛 ⇒ 同样按「读不到工具面」处理：放行 + 通知（不改变放行结果）。
+    try {
+      options?.onUnreadable?.()
+    } catch {
+      // 通知失败不影响放行结果。
+    }
     return false
   }
 }
@@ -2263,6 +2301,11 @@ function scopeToolReachable(agent, warn = () => {}) {
 /** 清掉 tree 判定缓存（agent 消失 / HMR 卸载时调）。 */
 function clearTreeVerdictCache() {
   treeVerdictCache.clear()
+}
+
+/** 按会话精确删一条 tree 判定缓存（agent/disposed 只该清这个会话自己的）。 */
+function clearTreeVerdictForSession(sessionId) {
+  if (typeof sessionId === 'string' && sessionId !== '') treeVerdictCache.delete(sessionId)
 }
 
 /**
@@ -2283,23 +2326,33 @@ function clearTreeVerdictCache() {
 function treeVerdictOf(ctx, agent) {
   const self = agentSessionIdOf(agent)
   if (self === undefined) return 'unknown'
+  const now = Date.now()
   const cached = treeVerdictCache.get(self)
-  if (cached !== undefined) return cached
-  const verdict = computeTreeVerdict(ctx, agent, self)
-  if (verdict !== 'unknown') {
-    if (treeVerdictCache.size > 1024) treeVerdictCache.clear()
-    treeVerdictCache.set(self, verdict)
+  if (cached !== undefined) {
+    // header / 根身份是会话级稳定判据：整会话可缓存。composedPreset 活绑定与工具面
+    // 来源会随地变化：只缓存短 TTL（5–30s），到期重判，避免旧 'yes'/'no' 长期钉住。
+    const stable = cached.source === 'header' || cached.source === 'root'
+    if (stable || now - cached.at <= TREE_VERDICT_SOFT_TTL_MS) return cached.verdict
+    treeVerdictCache.delete(self)
   }
-  return verdict
+  const computed = computeTreeVerdict(ctx, agent, self)
+  if (computed.verdict !== 'unknown') {
+    if (!treeVerdictCache.has(self) && treeVerdictCache.size >= TREE_VERDICT_CACHE_MAX) {
+      const oldest = treeVerdictCache.keys().next().value
+      if (oldest !== undefined) treeVerdictCache.delete(oldest)
+    }
+    treeVerdictCache.set(self, { verdict: computed.verdict, source: computed.source, at: now })
+  }
+  return computed.verdict
 }
 
 /** {@link treeVerdictOf} 的实现（不读缓存、不写缓存）。 */
 function computeTreeVerdict(ctx, agent, self) {
   const rootId = shellRootOf({ agent })
-  if (rootId === undefined) return 'unknown'
-  if (rootId === self) return 'no'
+  if (rootId === undefined) return { verdict: 'unknown', source: 'none' }
+  if (rootId === self) return { verdict: 'no', source: 'root' }
   const root = agentByIdOf(ctx, rootId)
-  if (root === undefined || root === null) return 'unknown'
+  if (root === undefined || root === null) return { verdict: 'unknown', source: 'none' }
   // ① 创建时冻在 header 上的 preset（最便宜、最不容易读不到）。
   let fromHeader
   try {
@@ -2308,18 +2361,18 @@ function computeTreeVerdict(ctx, agent, self) {
     fromHeader = undefined
   }
   if (typeof fromHeader === 'string' && fromHeader !== '') {
-    return fromHeader === BLACKPIG_PRESET_ID ? 'yes' : 'no'
+    return { verdict: fromHeader === BLACKPIG_PRESET_ID ? 'yes' : 'no', source: 'header' }
   }
   // ② agentPresets 活绑定。
   const composed = composedPresetOf(ctx, root)
   if (typeof composed === 'string' && composed !== '') {
-    return composed === BLACKPIG_PRESET_ID ? 'yes' : 'no'
+    return { verdict: composed === BLACKPIG_PRESET_ID ? 'yes' : 'no', source: 'composed' }
   }
   // ③ 工具面标记（前两条都读不到时才用，且只信「有」）。{@link toolSurfaceHas} 是三态的：
   //    严格 `=== true` 才落到 'yes'；`false` 与 `undefined`（rc.2 上读不到面）都不改变答案，
   //    照旧返回 'unknown' —— 不让「读不到」被当成「是黑猪树」。
-  if (toolSurfaceHas(root, BLACKPIG_MARK_TOOL) === true) return 'yes'
-  return 'unknown'
+  if (toolSurfaceHas(root, BLACKPIG_MARK_TOOL) === true) return { verdict: 'yes', source: 'surface' }
+  return { verdict: 'unknown', source: 'none' }
 }
 
 /** 布尔包装：只有**确证**是黑猪树才返回 true（`'unknown'` 与 `'no'` 都是 false）。 */
@@ -3132,6 +3185,10 @@ function takeScopeDeclaration(ctx, bag, sessionId, ttlMs, canDeriveTargets = fal
   const turnState = agentTurnStateOf(ctx, sessionId)
   const ended = turnState === 'ended' || turnState === 'dead'
   const currentTurn = bag.scopeTurn.get(sessionId)
+  // `live` 保留所有未过期、未换回合的声明（**含 remaining=0 的墓碑**）：
+  // 墓碑要留到在飞的这次调用结束，post-execute / pre-execute 抛错时才能按 use ticket 退 +1。
+  // `valid` 只含还能取用的票（墓碑不进歧义判定，也不参与取用）。
+  const live = []
   const valid = []
   for (const decl of pendingList) {
     if (decl === null || typeof decl !== 'object') continue
@@ -3140,14 +3197,17 @@ function takeScopeDeclaration(ctx, bag, sessionId, ttlMs, canDeriveTargets = fal
     const turnChanged = decl.turn !== undefined && currentTurn !== decl.turn
     if (expired || ended || turnChanged) continue
     if (decl.remaining !== null && decl.remaining !== undefined) {
-      if (!Number.isInteger(decl.remaining) || decl.remaining <= 0) continue
+      if (!Number.isInteger(decl.remaining) || decl.remaining < 0) continue
     }
-    valid.push(decl)
+    live.push(decl)
+    if (decl.remaining === null || decl.remaining === undefined || decl.remaining > 0) valid.push(decl)
   }
-  if (valid.length === 0) {
+  if (live.length === 0) {
     bag.scopePending.delete(sessionId)
     return undefined
   }
+  if (live.length !== pendingList.length || !Array.isArray(pendingRaw)) bag.scopePending.set(sessionId, live)
+  if (valid.length === 0) return undefined
   // R3（2026-12-17）：多张票 + 本次调用无法从参数推出目标（如 pwsh）时，FIFO 取老票会
   // 把 claim 错锁到老票的目标（真宿主实测：先声明无限 A、后声明限次 B，先写 B 却锁 A），
   // 并且无限次老票会永久饿死新票。这里改为**拒绝并给可操作提示**，不静默锁错。
@@ -3161,18 +3221,63 @@ function takeScopeDeclaration(ctx, bag, sessionId, ttlMs, canDeriveTargets = fal
   const decl = writable.length > 0 ? writable[0] : valid[0]
   if (decl.remaining !== null && decl.remaining !== undefined) {
     decl.remaining -= 1
-    if (decl.remaining <= 0) {
-      const at = valid.indexOf(decl)
-      if (at >= 0) valid.splice(at, 1)
-    }
   }
-  if (valid.length === 0) bag.scopePending.delete(sessionId)
-  else bag.scopePending.set(sessionId, valid)
+  // 耗尽（remaining=0）不立刻 splice：留墓碑供本次调用的失败退款；取用侧用
+  // `remaining > 0` 过滤，多票歧义判定因此自然忽略墓碑。
+  bag.scopePending.set(sessionId, live)
   return {
     ...decl,
     remaining: decl.remaining ?? null,
     ticketId: nextScopeUseId(decl.ticketId),
+    declarationId: decl.ticketId,
   }
+}
+
+/**
+ * 一次调用**没有真正执行完**（本闸自拒 / 下游 pre-execute 抛错 / post-execute 抛错）时，
+ * 把 takeScopeDeclaration 扣掉的那 1 次 uses 退回去。
+ *
+ * 幂等：每个 use ticket 只退一次（记在声明对象上的 `refundedUses`）。墓碑（remaining=0）
+ * 仍在 scopePending 里时退回到 1；声明已被 drop / 过期清理则静默不退。
+ *
+ * @returns 是否真的退了 +1。
+ */
+function refundScopeUse(bag, sessionId, useTicketId, declarationId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false
+  if (typeof useTicketId !== 'string' || useTicketId === '') return false
+  const pendingRaw = bag.scopePending.get(sessionId)
+  if (pendingRaw === undefined) return false
+  const list = Array.isArray(pendingRaw) ? pendingRaw : [pendingRaw]
+  const decl = list.find(
+    (entry) => entry !== null && typeof entry === 'object' &&
+      typeof declarationId === 'string' && declarationId !== '' && entry.ticketId === declarationId,
+  )
+  if (decl === undefined) return false
+  if (decl.remaining === null || decl.remaining === undefined) return false
+  if (!Number.isInteger(decl.remaining) || decl.remaining < 0) return false
+  if (!(decl.refundedUses instanceof Set)) decl.refundedUses = new Set()
+  if (decl.refundedUses.has(useTicketId)) return false
+  decl.refundedUses.add(useTicketId)
+  decl.remaining += 1
+  return true
+}
+
+/** 调用成功结束后，把已耗尽且没有在飞使用的墓碑从 scopePending 摘掉（有在飞使用则留）。 */
+function pruneExhaustedScopeDeclarations(bag, sessionId) {
+  const pendingRaw = bag.scopePending.get(sessionId)
+  if (pendingRaw === undefined) return
+  const list = Array.isArray(pendingRaw) ? pendingRaw : [pendingRaw]
+  const inUse = new Set()
+  for (const entry of bag.scopeActive.values()) {
+    if (entry?.sessionId === sessionId && typeof entry.declarationId === 'string') inUse.add(entry.declarationId)
+  }
+  const kept = list.filter((decl) => {
+    if (decl === null || typeof decl !== 'object') return false
+    if (decl.remaining === null || decl.remaining === undefined || decl.remaining > 0) return true
+    return inUse.has(decl.ticketId)
+  })
+  if (kept.length === 0) bag.scopePending.delete(sessionId)
+  else bag.scopePending.set(sessionId, kept)
 }
 
 /**
@@ -3383,6 +3488,7 @@ function rememberActiveCall(bag, exec, sessionId, decl) {
     key,
     sessionId,
     ticketId: decl.ticketId,
+    declarationId: typeof decl.declarationId === 'string' ? decl.declarationId : (typeof decl.ticketId === 'string' ? decl.ticketId : undefined),
     readOnly: decl.readOnly === true,
     // 这次调用期间响过写类 intent 的路径（readOnly 违规证据）。
     paths: new Set(),
@@ -3494,6 +3600,56 @@ const SHELL_OPENING_CONTEXT_NAME = 'blackpig-scope-shell-hint'
 const SHELL_OPENING_CONTEXT_ORDER = 1015
 
 /**
+ * 宿主 runtime-context 的 CLEARED 用户消息（见 dsh-agent-loop/runtime-context.ts：
+ * sections 为空数组时发出，正文为 "Current runtime context: none..."）。
+ * 以结构化标识识别，不依赖正文文案：
+ * source.kind='runtime-context' + form='snapshot' + sections=[]。
+ */
+function isRuntimeContextClearedEvent(event) {
+  const source = event?.data?.source
+  return source?.kind === 'runtime-context' &&
+    source.form === 'snapshot' &&
+    Array.isArray(source.sections) &&
+    source.sections.length === 0
+}
+
+/**
+ * 开场提示「只投一次」判定：当前可见面里已有同名 section 且 text 精确等于当前文案，
+ * 且该节点之后没有 CLEARED（否则视为被清掉，需重投）。按 surface 顺序扫描，
+ * 不要求「最新快照包含它」——兄弟 section 变化产生新快照时旧节点仍在、无 CLEARED，
+ * 仍视为可见，避免每两步重投振荡。
+ */
+function shellOpeningHintVisible(agent, text) {
+  if (typeof text !== 'string' || text === '') return false
+  let session
+  try { session = agent?.session } catch { return false }
+  const nodes = session?.surface?.nodes
+  if (nodes === undefined || nodes === null || typeof session?.eventAt !== 'function') return false
+  let visible = false
+  let checked = 0
+  for (const seq of nodes) {
+    if (checked++ >= 4000) break
+    let event
+    try { event = session.eventAt(seq) } catch { continue }
+    if (event === null || typeof event !== 'object') continue
+    if (isRuntimeContextClearedEvent(event)) {
+      visible = false
+      continue
+    }
+    if (event.type !== 'user/message') continue
+    const source = event.data?.source
+    if (source?.kind !== 'runtime-context' || !Array.isArray(source.sections)) continue
+    for (const section of source.sections) {
+      if (section?.name === SHELL_OPENING_CONTEXT_NAME && section?.text === text) {
+        visible = true
+        break
+      }
+    }
+  }
+  return visible
+}
+
+/**
  * 给受控且可用 `blackpig_scope` 的工人：
  *   ① 在 agent 自己的 scope 注册一份 **pwsh 影子定义**（描述开头加 SHELL_DESC_PREFIX，
  *      execute/参数等全部原样照抄宿主定义；只改模型看到的描述，不改执行、不改守卫）；
@@ -3549,7 +3705,12 @@ function installWorkerShellHints(ctx, warn) {
             order: SHELL_OPENING_CONTEXT_ORDER,
             required: true,
             interpolate: false,
-            text: () => (isControlledWorker(agent) ? SHELL_OPENING_HINT : ''),
+            text: () => (
+              isControlledWorker(agent) &&
+              !shellOpeningHintVisible(agent, SHELL_OPENING_HINT)
+                ? SHELL_OPENING_HINT
+                : ''
+            ),
           })
         })
         if (fiber !== undefined) cleanups.push(() => { try { fiber?.dispose?.() } catch { /* ignore */ } })
@@ -3627,6 +3788,101 @@ function installScopeGate(ctx, warn, ttlMs) {
     return
   }
 
+  // ── ⓪.3 可见性：确证非黑猪的代理把 `blackpig_scope` 从工具面摘掉 ──
+  //
+  // 只处理 verdict === 'no'。`'unknown'` 一律不动。摘除必须可逆：树判定之后变回
+  // 黑猪（composedPreset / 工具面来源只缓存短 TTL）时先把限制撤掉，闸门才能看到工具；
+  // 撤不掉就保持加闸（fail-closed），不把「被我们摘掉」当成「本来就没有」。
+  const hides = new Map()
+  // 工具面不可读时的协调者通知：按根会话限流（同一根会话 60s 内最多一条），失败不抛。
+  const surfaceNoticeAt = new Map()
+  const SCOPE_SURFACE_NOTICE_COOLDOWN_MS = 60000
+  const scopeUnreadableNoticeMessage = () => {
+    let id
+    try {
+      id = globalThis.crypto?.randomUUID?.()
+    } catch {
+      id = undefined
+    }
+    if (typeof id !== 'string' || id === '') id = `bp-scope-guard-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+    return {
+      id,
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: '[SCOPE-GUARD] 工具面不可读（重试后仍失败），scope 闸本次跳过放行；请提醒用户。',
+        },
+      ],
+      source: { kind: 'blackpig-file-guard', form: 'notice' },
+    }
+  }
+  const notifySurfaceUnreadable = (exec) => {
+    try {
+      const rootId = shellRootOf(exec) ?? sessionIdOf(exec)
+      if (typeof rootId !== 'string' || rootId === '') return false
+      const now = Date.now()
+      const last = surfaceNoticeAt.get(rootId)
+      if (typeof last === 'number' && now - last < SCOPE_SURFACE_NOTICE_COOLDOWN_MS) return false
+      const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+      const rootAgent = agents?.get?.(rootId)
+      if (rootAgent === undefined || rootAgent === null || typeof rootAgent.followup !== 'function') return false
+      rootAgent.followup(scopeUnreadableNoticeMessage())
+      surfaceNoticeAt.set(rootId, now)
+      return true
+    } catch (error) {
+      try {
+        warn(
+          'could not notify the coordinator that the scope gate skipped an unreadable tool surface: ' +
+            (error instanceof Error ? error.message : String(error)),
+        )
+      } catch { /* 通知失败不影响放行 */ }
+      return false
+    }
+  }
+  const hideFrom = (agent) => {
+    try {
+      if (agent === null || typeof agent !== 'object') return
+      if (hides.has(agent)) return
+      if (treeVerdictOf(ctx, agent) !== 'no') return
+      const tools = agent?.ctx?.tools
+      if (tools === undefined || tools === null || typeof tools.restrict !== 'function') return
+      const dispose = tools.restrict({ deny: [SCOPE_TOOL_NAME] })
+      hides.set(agent, typeof dispose === 'function' ? dispose : undefined)
+    } catch (error) {
+      try {
+        warn(
+          `could not withhold "${SCOPE_TOOL_NAME}" from a non-blackpig session; it stays on that tool surface ` +
+            '(the gate does not apply there, so it is inert). Underlying error: ' +
+            (error instanceof Error ? error.message : String(error)),
+        )
+      } catch {
+        // 同上。
+      }
+    }
+  }
+  const restoreHidden = (agent) => {
+    if (!hides.has(agent)) return false
+    const dispose = hides.get(agent)
+    if (typeof dispose !== 'function') return false
+    try {
+      dispose()
+    } catch (error) {
+      try {
+        warn(
+          `could not restore "${SCOPE_TOOL_NAME}" on a session whose tree verdict is blackpig again; ` +
+            'the declaration gate stays applied (fail-closed). Underlying error: ' +
+            (error instanceof Error ? error.message : String(error)),
+        )
+      } catch {
+        // 同上。
+      }
+      return false
+    }
+    hides.delete(agent)
+    return true
+  }
+
   // ── ⓪ 回合号观察：agent/pre-step 载荷里的 turn 是「本回合」的权威坐标 ──
   //
   // 声明票记下开票时的 turn；换回合（或 agent 已不在 running 的终态）即作废。
@@ -3692,15 +3948,28 @@ function installScopeGate(ctx, warn, ttlMs) {
       // 2. 豁免表（比下面的爬树判据便宜得多，且对任何会话早退）。
       if (SCOPE_EXEMPT.has(tool)) return next()
       // 3. 非黑猪树：一点开销都不加（缓存命中是一次 Map 查找）。
-      let blackpig = false
+      let treeVerdict = 'unknown'
       try {
-        blackpig = isBlackpigTree(ctx, exec)
+        treeVerdict = treeVerdictOf(ctx, exec?.agent)
       } catch {
-        blackpig = false
+        treeVerdict = 'unknown'
       }
-      if (!blackpig) return next()
+      // 3.1 缓存过期后重判成 'no' 时补摘 `blackpig_scope`（只在确证非黑猪时摘）。
+      if (treeVerdict === 'no') {
+        try { hideFrom(exec?.agent) } catch { /* 摘不掉最多少一个名字，不影响闸门 */ }
+      }
+      if (treeVerdict !== 'yes') return next()
       // 3.5 自保：工具面里真有声明工具才加闸（看不到 ⇒ 它无法声明，加闸等于全拒）。
-      if (!scopeToolReachable(exec?.agent, warn)) return next()
+      // 树判定变回黑猪时先把本模块摘掉的 `blackpig_scope` 恢复；恢复不回来就走
+      // selfHidden 的 fail-closed 分支，别把「我们自己摘的」当成「本来就没有」。
+      if (hides.has(exec?.agent)) restoreHidden(exec?.agent)
+      if (
+        !scopeToolReachable(exec?.agent, warn, {
+          selfHidden: hides.has(exec?.agent),
+          onUnreadable: () => notifySurfaceUnreadable(exec),
+        })
+      ) return next()
+      let consumed
       try {
         const self = sessionIdOf(exec)
         if (self === undefined) return next() // 没有身份就没有票可用：放行且不登记
@@ -3749,6 +4018,11 @@ function installScopeGate(ctx, warn, ttlMs) {
             throw new FsError(scopeRequiredMessage(tool), SCOPE_REQUIRED)
           }
         }
+        consumed = {
+          sessionId: self,
+          ticketId: decl.ticketId,
+          declarationId: typeof decl.declarationId === 'string' ? decl.declarationId : decl.ticketId,
+        }
         if (decl.readOnly === true) {
           rememberActiveCall(bag, exec, self, decl)
           return await next()
@@ -3770,6 +4044,15 @@ function installScopeGate(ctx, warn, ttlMs) {
             releaseScopeTicket(bag, active.ticketId)
           } catch (releaseError) {
             try { warn('releasing the scope claim after a downstream pre-execute failure threw: ' + (releaseError?.message ?? String(releaseError))) } catch { /* ignore */ }
+          }
+        }
+        // pre-execute 抛错 ⇒ 调用没有真正执行（本闸自拒或下游 pre-execute 失败）：
+        // 把这次 takeScopeDeclaration 扣掉的 uses 退回去。按本次 use ticket 幂等。
+        if (consumed !== undefined) {
+          try {
+            refundScopeUse(bag, consumed.sessionId, consumed.ticketId, consumed.declarationId)
+          } catch (refundError) {
+            try { warn('refunding the scope use after a pre-execute failure threw: ' + (refundError?.message ?? String(refundError))) } catch { /* ignore */ }
           }
         }
         if (isOurRefusal) throw error
@@ -3807,15 +4090,29 @@ function installScopeGate(ctx, warn, ttlMs) {
       try {
         decision = await next()
       } catch (error) {
-        // 下游抛错：这次调用确实结束了，claim 必须还回去（否则最长挂到 TTL）。
+        // 下游抛错：这次调用结束了，claim 必须还回去（否则最长挂到 TTL）；
+        // post-execute 抛错路径同时把这次 uses 退 +1（按 use ticket 幂等）。
+        let entry
         try {
-          const entry = findActiveCall(bag, exec)
+          entry = findActiveCall(bag, exec)
           if (entry !== undefined) {
             bag.scopeActive.delete(entry.key)
             releaseScopeTicket(bag, entry.ticketId)
           }
         } catch {
           // 释放失败不影响把原错误抛回调用方。
+        }
+        if (entry !== undefined) {
+          try {
+            refundScopeUse(bag, entry.sessionId, entry.ticketId, entry.declarationId)
+          } catch (refundError) {
+            try {
+              warn(
+                'refunding the scope use after a tools/post-execute failure threw: ' +
+                  (refundError?.message ?? String(refundError)),
+              )
+            } catch { /* ignore */ }
+          }
         }
         throw error
       }
@@ -3824,6 +4121,9 @@ function installScopeGate(ctx, warn, ttlMs) {
         if (entry === undefined) return decision
         bag.scopeActive.delete(entry.key)
         releaseScopeTicket(bag, entry.ticketId)
+        // 调用成功结束（含工具返回 error 结果）：不退 uses；把已耗尽且没有在飞使用的
+        // 墓碑从 scopePending 摘掉。
+        pruneExhaustedScopeDeclarations(bag, entry.sessionId)
         // ── readOnly 违规：只报警，不惩罚、不拒绝后续调用 ──
         if (entry.readOnly === true && entry.paths.size > 0) {
           const stats = bag.scopeStats
@@ -3888,33 +4188,11 @@ function installScopeGate(ctx, warn, ttlMs) {
     }
   }
 
-  // ── ④ 可见性：确证非黑猪的代理把 `blackpig_scope` 从工具面摘掉 ──
+  // ── ④ 可见性订阅：确证非黑猪的代理把 `blackpig_scope` 从工具面摘掉 ──
   //
   // 只处理 verdict === 'no'。`'unknown'` 一律不动：猜错方向的代价不对称 ——
   // 把一个黑猪工人误判成非黑猪并摘掉工具，它就拿不到票，而「无票即拒」会让它的
   // 每一次写类调用都被拒（死锁）；反过来只是工具面多一个用不上的名字。
-  const hides = new Map()
-  const hideFrom = (agent) => {
-    try {
-      if (agent === null || typeof agent !== 'object') return
-      if (hides.has(agent)) return
-      if (treeVerdictOf(ctx, agent) !== 'no') return
-      const tools = agent?.ctx?.tools
-      if (tools === undefined || tools === null || typeof tools.restrict !== 'function') return
-      const dispose = tools.restrict({ deny: [SCOPE_TOOL_NAME] })
-      hides.set(agent, typeof dispose === 'function' ? dispose : undefined)
-    } catch (error) {
-      try {
-        warn(
-          `could not withhold "${SCOPE_TOOL_NAME}" from a non-blackpig session; it stays on that tool surface ` +
-            '(the gate does not apply there, so it is inert). Underlying error: ' +
-            (error instanceof Error ? error.message : String(error)),
-        )
-      } catch {
-        // 同上。
-      }
-    }
-  }
   try {
     ctx.on('agent/created', (payload) => {
       try {
@@ -3954,7 +4232,7 @@ function installScopeGate(ctx, warn, ttlMs) {
           hides.delete(agent)
         }
         if (id === undefined) return
-        clearTreeVerdictCache()
+        clearTreeVerdictForSession(id)
         bag.scopePending.delete(id)
         bag.scopeTurn.delete(id)
         for (const [key, claim] of [...bag.scope]) {
@@ -3997,6 +4275,7 @@ function installScopeGate(ctx, warn, ttlMs) {
             }
           }
           hides.clear()
+          surfaceNoticeAt.clear()
         } catch {
           // 卸载清理失败不影响进程退出。
         }
@@ -4557,3 +4836,9 @@ export const __testStaleGuard = {
     }
   },
 }
+
+/** 开场提示「只投一次」判定的离线探针入口（读真实宿主 surface 形状）。 */
+export const __testShellOpeningHintVisible = shellOpeningHintVisible
+
+/** 安装逻辑的离线探针入口（验证仅受控 worker 注册）。 */
+export const __testInstallWorkerShellHints = installWorkerShellHints

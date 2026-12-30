@@ -64,6 +64,12 @@ import {
   normalizeBudget,
   resetWorkerBudget,
 } from './blackpig-budget.mjs'
+import {
+  bucketOfTokenLimit,
+  capabilityLineFor,
+  cleanupCapabilitySession,
+  noteCapabilityDispatch,
+} from './blackpig-capabilities.mjs'
 // 批次 2（改动 11）：`blackpig_query` 的 `near` 模式直接读记账员的记录。
 // 这里 import 的是**叶子式**函数（`readWorklogOf` / `WORKLOG_TTL_MS` / `WORKLOG_ITEMS_MAX`，
 // 以及改动 14 的 `recordCtxPct` 写入口），不调用它的 `apply()` —— 本模块自己仍从
@@ -2327,6 +2333,68 @@ function releaseDispatchCallerOf(childSessionId) {
  * @param serviceName - 服务名。
  * @returns 服务实例或 `undefined`。
  */
+// ── 黑猪树守卫（2027-01 越界修复）────────────────────────────────────────────
+// 本模块挂在 blackpigmodel preset 上，`{ global: true }` 监听会收到别的树的会话。
+// 只处理「确证属于黑猪树」的会话：自身或沿 header.parentSession 上溯的任一祖先
+// preset 是 blackpigmodel / blackpig-worker；读不到 preset 一律当不是。
+const BLACKPIG_TREE_PRESET_IDS = new Set(['blackpigmodel', 'blackpig-worker'])
+
+/** 读一个 agent 的 preset id（agentPresets 活绑定优先，读不到退 header.agentPreset）。 */
+function treePresetOfAgent(ctx, agent) {
+  let presets
+  try { presets = ctx?.get?.('agentPresets') } catch { presets = undefined }
+  if (presets === undefined || presets === null) {
+    try { presets = serviceNoInject(ctx, 'agentPresets') } catch { presets = undefined }
+  }
+  if (presets !== undefined && presets !== null) {
+    try {
+      if (typeof presets.presetForSession === 'function') {
+        const id = presets.presetForSession(agent?.session)
+        if (typeof id === 'string' && id !== '') return id
+      }
+    } catch { /* header 兜底 */ }
+    try {
+      if (typeof presets.composedPreset === 'function') {
+        const id = presets.composedPreset(agent?.ctx)
+        if (typeof id === 'string' && id !== '') return id
+      }
+    } catch { /* header 兜底 */ }
+  }
+  try {
+    const id = agent?.session?.header?.agentPreset
+    if (typeof id === 'string' && id !== '') return id
+  } catch { /* 读不到 */ }
+  return undefined
+}
+
+/** 该 agent 是否在黑猪树内（自身或任一祖先 preset ∈ 黑猪）。 */
+function isBlackpigTreeAgent(ctx, agent) {
+  if (agent === undefined || agent === null || typeof agent !== 'object') return false
+  const agents = serviceNoInject(ctx, 'agents')
+  let current = agent
+  const seen = new Set()
+  for (let depth = 0; depth < 64; depth += 1) {
+    let id
+    try { id = sessionIdOfAgent(current) } catch { id = undefined }
+    if (typeof id === 'string' && id !== '') {
+      if (seen.has(id)) break
+      seen.add(id)
+    }
+    if (BLACKPIG_TREE_PRESET_IDS.has(treePresetOfAgent(ctx, current))) return true
+    let parentId
+    try {
+      const p = current?.session?.header?.parentSession
+      parentId = typeof p === 'string' && p !== '' ? p : undefined
+    } catch { parentId = undefined }
+    if (parentId === undefined) break
+    let next
+    try { next = agents?.get?.(parentId) } catch { next = undefined }
+    if (next === undefined || next === null) break
+    current = next
+  }
+  return false
+}
+
 function serviceNoInject(ctx, serviceName) {
   try {
     const reflect = ctx.reflect
@@ -3342,6 +3410,115 @@ async function reuseModeOf(ctx, rows, id, signal) {
   return undefined
 }
 
+// ── 名册「只投一次」判定的纯函数（2027-01-01）────────────────────────────────
+// 「当前上下文有没有名册」只看**当前可见面**：取法与宿主 dsh-agent-instructions 的
+// `visibleBaselineSource()` 同源 —— `agent.session.surface.nodes` + `eventAt(seq)`，
+// 压缩/替换后从 surface 摘掉的旧消息不算（否则丢了名册也判成「还在」）。
+// 名册的 runtime-context 快照带 `source.kind='runtime-context'` + `sections`，
+// 其 section 名固定 `blackpig-roster-index`；工具结果/其它消息按文本兜底扫描。
+const ROSTER_INDEX_SECTION_NAME = 'blackpig-roster-index'
+
+/** 名册文本哈希（与「上次已投」逐次比较；渲染结果变一个字符就算变化）。 */
+function rosterIndexHashOf(text) {
+  return createHash('sha1').update(text).digest('hex')
+}
+
+/** 在任意消息数据里找连续文本（工具结果、runtime-context 正文都走这里）。 */
+function rosterTextInValue(value, text, depth = 0) {
+  if (typeof value === 'string') return value.includes(text)
+  if (value === null || typeof value !== 'object' || depth >= 10) return false
+  if (Array.isArray(value)) {
+    for (const item of value) if (rosterTextInValue(item, text, depth + 1)) return true
+    return false
+  }
+  for (const item of Object.values(value)) {
+    if (rosterTextInValue(item, text, depth + 1)) return true
+  }
+  return false
+}
+
+/**
+ * 宿主 runtime-context 的 CLEARED 用户消息（dsh-agent-loop/runtime-context.ts：
+ * sections 为空数组时发出）。结构化标识：source.kind='runtime-context' +
+ * form='snapshot' + sections=[]；匹配节点之后出现它即视为旧名册已被清掉。
+ */
+function rosterEventIsRuntimeContextCleared(event) {
+  const source = event?.data?.source
+  return source?.kind === 'runtime-context' &&
+    source.form === 'snapshot' &&
+    Array.isArray(source.sections) &&
+    source.sections.length === 0
+}
+
+/**
+ * 该会话**当前可见**的消息/surface 文本里是否确实包含这份名册。
+ * 读不到 surface/eventAt 一律当「没有」（宁可重投，绝不误判为已投）。
+ * 按 surface 顺序扫描：匹配节点之后出现 CLEARED 则旧副本作废；再看是否还有
+ * 匹配节点且其后无 CLEARED（不要求「最新快照包含」）。
+ */
+function rosterTextVisibleInSession(agent, text) {
+  if (typeof text !== 'string' || text === '') return false
+  const session = agent?.session
+  const nodes = session?.surface?.nodes
+  if (nodes === undefined || nodes === null || typeof session?.eventAt !== 'function') return false
+  let visible = false
+  let checked = 0
+  for (const seq of nodes) {
+    if (checked++ >= 4000) break
+    let event
+    try { event = session.eventAt(seq) } catch { continue }
+    if (event === null || typeof event !== 'object') continue
+    if (rosterEventIsRuntimeContextCleared(event)) {
+      visible = false
+      continue
+    }
+    if (event.type === 'user/message') {
+      const source = event.data?.source
+      if (source?.kind === 'runtime-context' && Array.isArray(source.sections)) {
+        for (const section of source.sections) {
+          if (section?.name === ROSTER_INDEX_SECTION_NAME && section?.text === text) {
+            visible = true
+            break
+          }
+        }
+      }
+    }
+    if (rosterTextInValue(event.data, text)) visible = true
+  }
+  return visible
+}
+
+/**
+ * 名册投递判定（纯函数，apply 与探针共用）。
+ * - 没有当前渲染文本 ⇒ none（返回空串，不更新状态）；
+ * - 哈希与上次已投一致且当前可见面确实有当前名册 ⇒ skip（返回空串，不更新状态）；
+ * - 首投 / 哈希变化 / 上下文里没有当前名册 ⇒ full（返回全文并更新记录）。
+ * @param agent - 目标 agent（读 `agent.session`）。
+ * @param currentText - 当前渲染出的名册全文。
+ * @param deliveredRecord - 该会话上次已投记录 `{ hash, text }`。
+ * @returns `{ decision: 'none'|'skip'|'full', record: { hash, text }|null }`。
+ */
+function rosterIndexDeliveryOf(agent, currentText, deliveredRecord) {
+  if (typeof currentText !== 'string' || currentText === '') {
+    return { decision: 'none', record: deliveredRecord ?? null }
+  }
+  const hash = rosterIndexHashOf(currentText)
+  const previous = deliveredRecord !== null && typeof deliveredRecord === 'object' ? deliveredRecord : null
+  if (previous !== null && previous.hash === hash) {
+    if (rosterTextVisibleInSession(agent, currentText)) return { decision: 'skip', record: previous }
+    return { decision: 'full', record: { hash, text: currentText } }
+  }
+  return { decision: 'full', record: { hash, text: currentText } }
+}
+
+/** `blackpig_query({})` 的 “already in context” 判定核心：确实有**当前**名册才回提示。 */
+function rosterIndexVisibleForQuery(agent, currentText) {
+  return typeof currentText === 'string' && currentText !== '' && rosterTextVisibleInSession(agent, currentText)
+}
+
+export const __testRosterIndexDeliveryOf = rosterIndexDeliveryOf
+export const __testRosterIndexVisibleForQuery = rosterIndexVisibleForQuery
+
 /**
  * 装载本模块。
  *
@@ -3422,7 +3599,9 @@ export function apply(ctx, config) {
         // 绝不写 0（未知 ≠ 0），否则 query 会把已结束 worker 误报成「很空」。
         try {
           const occupancy = contextOccupancyOfSession(ctx, payload?.agent?.session)
-          if (occupancy?.skip !== true && typeof occupancy.percent === 'number') {
+          // 黑猪树守卫：非黑猪树 worker 不写 ~/.dsh/blackpig-worklog（派发台账里的 childId 仍算黑猪）。
+          const worklogOwner = isBlackpigTreeAgent(ctx, payload?.agent) || dispatchCallersState().has(id)
+          if (worklogOwner && occupancy?.skip !== true && typeof occupancy.percent === 'number') {
             // 改动 14：百分比连同分母（contextWindow）与抓取时刻一起落盘 —— 只有百分比
             // 无法复算 400/1000 还是 400/10000；窗口缺失时 recordCtxPct 只写百分比。
             recordCtxPct(id, occupancy.percent, Date.now(), occupancy.window)
@@ -3435,6 +3614,7 @@ export function apply(ctx, config) {
         }
         releaseDispatchClaimsOf(dispatchClaimsState(), id)
         releaseDispatchCallerOf(id)
+        cleanupCapabilitySession(id)
       } catch (error) {
         warn(
           'releasing dispatch claims of a disposed agent threw — a stale claim may outlive the session. ' +
@@ -3468,6 +3648,8 @@ export function apply(ctx, config) {
           ? session.id
           : (typeof header?.id === 'string' ? header.id : '')
         if (sessionId === '') return
+        // 黑猪树守卫：只处理黑猪 roster 派发台账登记过的 child（外来会话零处理）。
+        if (!dispatchCallersState().has(sessionId)) return
         const roundKey = `${sessionId}\u0000${roundIdOfChild(sessionId) ?? ''}`
         if (ctxStartSeen.has(roundKey)) return
         const caller = dispatchCallersState().get(sessionId)?.callerSessionId
@@ -3552,6 +3734,8 @@ export function apply(ctx, config) {
   const rosterIndexWarm = new Map()
   const rosterIndexInstalled = new WeakSet()
   const rosterIndexSessions = new Set()
+  // 每会话「上次已投」记录：{ hash, text }。与缓存（当前渲染）分开，空串返回不写这里。
+  const rosterIndexDelivered = new Map()
   let sharedRosterIndexText = ''
   let sharedWarm = null
   // 缓存 key 用会话 id 而不是 agent 对象：注册闭包里的 agent 与 pre-step 的 payload.agent
@@ -3595,6 +3779,8 @@ export function apply(ctx, config) {
   }
   const installRosterIndex = (agent) => {
     if (agent === undefined || agent === null) return
+    // 黑猪树守卫：非黑猪树会话不安装 / 不预热名册索引（零注入）。
+    if (!isBlackpigTreeAgent(ctx, agent)) return
     const scope = agent?.ctx
     if (scope === undefined || scope === null || typeof scope.inject !== 'function') return
     rosterIndexSessions.add(String(rosterIndexKeyOf(agent)))
@@ -3610,7 +3796,11 @@ export function apply(ctx, config) {
           if (cached === '') {
             warn(`roster index text requested before it was ready (key=${String(key)})`)
             void renderRosterIndexFor(key, { agent })
+            return ''
           }
+          const delivery = rosterIndexDeliveryOf(agent, cached, rosterIndexDelivered.get(key))
+          if (delivery.decision === 'skip') return ''
+          if (delivery.decision === 'full') rosterIndexDelivered.set(key, delivery.record)
           return cached
         },
       })
@@ -3627,7 +3817,13 @@ export function apply(ctx, config) {
     const agentsService = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
     for (const agent of agentsService?.list?.() ?? []) installRosterIndex(agent)
     ctx.on('agent/created', ({ agent }) => installRosterIndex(agent))
-    ctx.on('agent/disposed', ({ agent }) => { rosterIndexCache.delete(rosterIndexKeyOf(agent)) })
+    ctx.on('agent/disposed', ({ agent }) => {
+      const key = rosterIndexKeyOf(agent)
+      rosterIndexCache.delete(key)
+      rosterIndexDelivered.delete(key)
+      rosterIndexWarm.delete(key)
+      rosterIndexSessions.delete(String(key))
+    })
   } catch (error) {
     warn(`could not install the first-turn roster index: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -3640,6 +3836,8 @@ export function apply(ctx, config) {
   try {
     ctx.on('agent/pre-step', async (payload, next) => {
       const agent = payload?.agent
+      // 黑猪树守卫：非黑猪树会话不渲染 / 不写名册缓存。
+      if (!isBlackpigTreeAgent(ctx, agent)) return typeof next === 'function' ? next() : undefined
       const key = agent === undefined || agent === null ? '' : String(rosterIndexKeyOf(agent))
       const presetOfAgent = agent?.session?.header?.agentPreset
       const isCoordinator = agent !== undefined && agent !== null
@@ -3666,14 +3864,14 @@ export function apply(ctx, config) {
    *  没有时才注入），并非每回合重发，所以措辞不带 "each turn"。 */
   const ROSTER_ALREADY_IN_CONTEXT_MESSAGE =
     'Roster already in context; refresh:true for a fresh index.'
-  /** 该调用者上下文里是否已有可用的名册注入（只对已注册且缓存非空的协调者生效）。 */
+  /** 该调用者可见上下文里是否确实已有**当前**名册（只对已注册且缓存非空的协调者生效）。 */
   const rosterIndexInjectedFor = (exec) => {
     const sender = exec?.agent ?? null
     if (sender === null || sender === undefined) return false
     const key = rosterIndexKeyOf(sender)
     if (!rosterIndexInstalled.has(sender) && !rosterIndexSessions.has(String(key))) return false
     const cached = rosterIndexCache.get(key) || rosterIndexCache.get(sender) || sharedRosterIndexText
-    return typeof cached === 'string' && cached !== ''
+    return rosterIndexVisibleForQuery(sender, cached)
   }
 
   /**
@@ -3782,14 +3980,22 @@ export function apply(ctx, config) {
     //   · 非空相对路径、非字符串、或其它无法当绝对路径/`*` 的值 ⇒ 拒绝，回同一句拒错原文。
     if (nearBlank) {
       const wantsRefresh = args?.refresh === true
+      const roster = await renderRosterReceipt(exec)
+      const currentText = String(roster?.message ?? '')
+      const sender = exec?.agent ?? null
+      if (sender !== null && sender !== undefined && currentText !== '') {
+        try { storeRosterIndexText(sender, currentText) } catch { /* 刷新缓存失败不影响本次返回 */ }
+      }
       if (!wantsRefresh && rosterIndexInjectedFor(exec)) {
+        if (sender !== null && sender !== undefined && currentText !== '') {
+          try { rosterIndexDelivered.set(rosterIndexKeyOf(sender), { hash: rosterIndexHashOf(currentText), text: currentText }) } catch { /* 状态记录失败不影响已投提示 */ }
+        }
         return { ok: true, message: ROSTER_ALREADY_IN_CONTEXT_MESSAGE + note }
       }
-      const roster = await renderRosterReceipt(exec)
-      if (wantsRefresh && exec?.agent !== undefined && exec?.agent !== null) {
-        try { storeRosterIndexText(exec.agent, String(roster?.message ?? '')) } catch { /* 刷新缓存失败不影响本次返回 */ }
+      if (sender !== null && sender !== undefined && currentText !== '') {
+        try { rosterIndexDelivered.set(rosterIndexKeyOf(sender), { hash: rosterIndexHashOf(currentText), text: currentText }) } catch { /* 状态记录失败不影响本次返回 */ }
       }
-      return { ...roster, message: String(roster.message ?? '') + note }
+      return { ...roster, message: currentText + note }
     }
     const near = typeof nearRaw === 'string' ? nearRaw.trim() : ''
     if (near === '' || (near !== '*' && !/^[A-Za-z]:[\\/]|^\//.test(near))) {
@@ -4851,6 +5057,30 @@ export function apply(ctx, config) {
           // item6：真实成功回执后才自动置 checking；reuse 台账已登记，不会撞 checking-needs-worker。
           autoCheckingOnDispatch(questionOwnerSessionId, questionId, resolved.id, warn)
           const reuseEffortNow = reuseSwitched ? reuseChoice.effort : reuseEffortBefore
+          let reuseCapLine = ''
+          try {
+            const reuseEffortCap = reuseEffortNow
+              ?? (reuseCatalog.efforts.length === 1 ? reuseCatalog.efforts[0]?.id : undefined)
+            noteCapabilityDispatch({
+              sessionId: callerSessionId,
+              childId: resolved.id,
+              taskId: taskSlug,
+              roundId: roundIdOfChild(resolved.id),
+              provider: reuseTargetState.selection.provider,
+              model: reuseTargetState.selection.model,
+              effort: reuseEffortCap ?? '',
+              tokenLimit: budgetChoice.tokenLimit,
+              dispatchedAt: reuseDispatchedAt,
+            })
+            reuseCapLine = capabilityLineFor({
+              sessionId: callerSessionId,
+              provider: reuseTargetState.selection.provider,
+              model: reuseTargetState.selection.model,
+              effort: reuseEffortCap ?? '',
+              bucket: bucketOfTokenLimit(budgetChoice.tokenLimit),
+              warn,
+            })
+          } catch { reuseCapLine = '' }
           const reuseEffortLine =
             `reasoning_effort=${reuseEffortNow ?? 'unspecified'} ` +
             `(${reuseSwitched ? 'switched from ' + (reuseEffortBefore ?? 'model default') + ' via host selectModel before send' : 'unchanged'})`
@@ -4871,6 +5101,7 @@ export function apply(ctx, config) {
               // 台账到上限的淘汰明细（异常才出现；正常派活为空串）。
               reuseEvictedLine +
               (reuseBudgetLine === '' ? '' : '\n' + reuseBudgetLine) +
+              (reuseCapLine === '' ? '' : '\n' + reuseCapLine) +
               '\n' + reuseEffortLine,
             evidence: { broken: null, presetId, childSessionId: resolved.id, level: 'resumed' },
             ...(reusePathUnrelated ? { degraded: ['reuse-path-unrelated'] } : {}),
@@ -5144,6 +5375,31 @@ export function apply(ctx, config) {
       // 派发时刻只取一次：登记到问题下的 worker 与 missions 台账写同一个 deadlineAt / dispatchedAt。
       const dispatchNow = Date.now()
       const dispatchDeadlineAt = dispatchNow + resolvedDeadlineMs
+      let newCapLine = ''
+      try {
+        const newEffortCap = newDispatchChoice.effort !== undefined
+          ? newDispatchChoice.effort
+          : (newDispatchCatalog.efforts.length === 1 ? (newDispatchCatalog.efforts[0]?.id ?? '') : '')
+        noteCapabilityDispatch({
+          sessionId: callerSessionId,
+          childId: childSessionId,
+          taskId: taskSlug,
+          roundId: roundIdOfChild(childSessionId),
+          provider: newDispatchEffective.selection.provider,
+          model: newDispatchEffective.selection.model,
+          effort: newEffortCap,
+          tokenLimit: budgetChoice.tokenLimit,
+          dispatchedAt: dispatchNow,
+        })
+        newCapLine = capabilityLineFor({
+          sessionId: callerSessionId,
+          provider: newDispatchEffective.selection.provider,
+          model: newDispatchEffective.selection.model,
+          effort: newEffortCap,
+          bucket: bucketOfTokenLimit(budgetChoice.tokenLimit),
+          warn,
+        })
+      } catch { newCapLine = '' }
       if (questionId !== '') {
         let registerFailed = ''
         try {
@@ -5267,6 +5523,7 @@ export function apply(ctx, config) {
           ledgerEvicted +
           (args?.detail === true && unclosed !== '' ? '\n' + unclosed : '') +
           (dispatchBudgetLine === '' ? '' : '\n' + dispatchBudgetLine) +
+          (newCapLine === '' ? '' : '\n' + newCapLine) +
           '\nreasoning_effort=' +
           (newDispatchChoice.effort !== undefined
             ? newDispatchChoice.effort + ' (set via start agentOptions before the first step)'
