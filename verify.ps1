@@ -121,14 +121,14 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-30 对齐 1.2.31）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
+    # 覆盖口径（2026-12-31 对齐 1.2.32）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
     # **全部**在这张表里；表内共 31 项（files[] 30 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
     'cordis.patch.yml'    = 56094  # 2026-12-31 实测（1.2.31 提示面盲测修正：update_goal 错括号/OUT 绑定 report_limit.max_lines/限流与复用注释；skipSizeCheck）
     'blackpig-subagent-model.mjs' = 56813  # 2026-12-29 实测（1.2.30：删除 markWorkerBudgetStopped import）
-    'client.js'           = 124111  # 2026-12-30 实测（模型池每次打开刷新共享目录 + 行标签换行/短 ref）
+    'client.js'           = 125245  # 2026-12-31 实测（1.2.32：模型池按最新目录重塑/已勾选在前未勾选沉底 + 保存剔除目录外旧条目 + 行标签换行/短 ref）
     'guard-v10.mjs'       = 216833  # 2026-12-29 实测（1.2.27：failedStepDenialReason 文案）
     'blackpig-roster.mjs' = 293655  # 2026-12-30 实测（名册只投一次：匹配节点后 CLEARED 失效重投）
     'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
@@ -151,9 +151,9 @@ $expected = [ordered]@{
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
     'blackpig-capabilities.mjs' = 27747  # 2026-12-30 新增（1.2.31：本地模型能力卡纯叶子账本）
-    'package.json'        = 1935  # 2026-12-30 实测（1.2.31：version=1.2.31）；files[] 30 项；无 BOM
-    'README.md'           = 53130  # 2026-12-31 实测（1.2.31：模型池面板打开刷新共享目录口径；skipSizeCheck）
-    'CHANGELOG.md'        = 219318  # 2026-12-31 实测（1.2.31：模型池面板打开刷新共享目录条目；skipSizeCheck）
+    'package.json'        = 1935  # 2026-12-31 实测（1.2.32：version=1.2.32）；files[] 30 项；无 BOM
+    'README.md'           = 53993  # 2026-12-31 实测（1.2.32：模型池面板按目录重塑/勾选排前沉底/保存清理口径；skipSizeCheck）
+    'CHANGELOG.md'        = 220060  # 2026-12-31 实测（1.2.32：模型池面板按目录重塑/勾选排前沉底/保存清理条目；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -2750,12 +2750,31 @@ process.exit(failures === 0 ? 0 : 1)
             'poolEntryOfClient',
             '留句备注（给大脑参考，不是硬规则）',
             '可多选模型：勾选与推理等级只对当前会话生效；备注全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。',
-            '已选 ${draft.length} 个模型'
+            '已选 ${activeDraft.length} 个模型',
+            'const catalogPresent = key => !catalogShownReady || choiceByKey.has(key);',
+            'const activeDraft = draft.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));',
+            'if (listedKeys.has(key) || !catalogPresent(key)) return;',
+            'const checkedListed = listedEntries.filter(entry => draftByKey.has(entry.key));',
+            'listedEntries.push(...checkedListed, ...uncheckedListed);',
+            'const savedPool = pool.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));'
         )) {
             if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 1.2.2 面板 needle $needle") }
         }
         foreach ($legacy in @('panelRunningCounts', '运行中子代理', '${doneCount}/${items.length} 已完成', 'const runningCounts = ', 'panelBudgetAuxLine', 'data-budget-aux-line', 'tokensInput', 'tokensCacheRead', 'tokensCacheWrite', 'tokensOutput', 'modelCalls', 'toolCalls', 'stepsObserved', 'usageCalls')) {
             if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含旧面板计数口径 $legacy") }
+        }
+        # 1.2.32：模型池面板按最新目录重塑列表 / 已勾选在前未勾选沉底 / 保存剔除目录外旧条目。
+        # 旧口径（保存的全局池原样全显、未按目录过滤）不得回灌。
+        foreach ($legacy in @("The picker's own list is the saved global model pool", 'const visiblePool = sessionPool.length > 0 ? sessionPool : pool;')) {
+            if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含旧模型池口径 $legacy") }
+        }
+        foreach ($needle in @(
+            "// The picker list is projected from the host's current model catalog:",
+            'const checkedListed = listedEntries.filter(entry => draftByKey.has(entry.key));',
+            'listedEntries.push(...checkedListed, ...uncheckedListed);',
+            'const savedPool = pool.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));'
+        )) {
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 1.2.32 模型池 needle $needle") }
         }
         # 2026-12-30 1.2.17 / q57 面板 v2：R 一级卡 + done 默认折叠一行摘要 + 展开已完成，
         # 子任务单行（状态点/✓ + q + 标题省略 + worker id8 + 预算胶囊 + ↗），

@@ -1,6 +1,11 @@
 # Changelog — dsh-blackpig-mode
 
-本卡最近全文复核：2026-12-30
+本卡最近全文复核：2026-12-31
+
+## 2026-12-31（1.2.32：模型池面板按最新目录重塑列表 / 已勾选在前未勾选沉底 / 保存清理目录外旧条目）
+
+- **模型池面板**：每次打开强制刷新共享模型目录并按最新目录重塑列表：只显示目录内现存模型（目录外旧模型移除、新增模型自动出现）；已勾选模型排前、未勾选沉底（组内保持稳定顺序）；保存只写目录内模型并清理已删模型的会话选择/覆盖引用，仍存在的勾选与备注按 provider+model 保留；修复标签截断。
+- **版本/文档/校验**：`package.json` version=1.2.32（`files[]` 仍 30 项、字节表 31 项）；README 现行版本与模型池口径同步；`verify.ps1` 字节表（client.js 125245、README/CHANGELOG 实测值）与面板 needle 断言同步（BOM 保留）。
 
 ## 2026-12-30（1.2.31：A/B/C 三隐患修复 / 名册只投一次 / 提示与接力规则 / 本地模型能力卡 / 非黑猪树隔离）
 
@@ -12,7 +17,6 @@
 - **本地模型能力卡（纯本地账本）**：新增 `blackpig-capabilities.mjs`（656 行；`~/.dsh/blackpig-capabilities.json`，原子写，30 天窗口、90 天过期、64 身份键/4096 样本上限，坏文件当空账本）；`budget` 记录 soft stop / step 起点 / assistant 输出 token 与耗时；`roster` 派活与 `subtalk` 续派/改档时记身份与预算档；`task-list` 结算（reported/timeout 等）写样本；`blackpig_start_task` 回执附 `[cap]` 行（同一会话同一模型身份只附一次，渲染前自检失败则隐藏并 warn）；不注册工具、不写 runtime-context、不存 brief/报告原文。
 - **`reuse_worker` 前置校验与派发失败回滚**：`blackpig-task-list.mjs` 的 `validateStartTaskArgs` 只接受合法 worker id（完整小写 UUID 或 8 位 id8 前缀，`isValidWorkerId`/`WORKER_ID_RE`），`"no"/"false"/"none"/"yes"/"0"/"null"/"undefined"/"new"` 等哨兵/乱串前置拒 `reuse-worker-invalid`（isError=true、零副作用，文案：新 worker 请省略 `reuse_worker` 并传 `tools`，复用才传有效 worker id）；schema `reuse_worker` 加同形 `pattern` 与说明，`START_TOOL_DESCRIPTION` 同步；`start_task` 校验错误直接抛给宿主（不再被 catch 吞成普通 `tool-failed`）；新增 `rollbackNewTask`，派发抛错或返回非 `ok:true`（如 `reuse-mode-unknown`/`worker-busy`/`reuse-send-failed`）时撤销已建 `q<n>`、`R.children` 与 report limit 后抛出（isError=true）；正常成功路径不变。
 - **非黑猪树隔离**：`blackpig-msg-ack.mjs` / `blackpig-watchdog.mjs` / `blackpig-worklog.mjs` / `blackpig-roster.mjs` 各自加 tree 守卫（自身或沿 `header.parentSession` 上溯任一祖先 preset 为 `blackpigmodel`/`blackpig-worker` 才处理；读不到一律当不是）；非黑猪会话零 `[MSG-STATE]` 注入/零登记、零 settle-ledger/零 followup、零 worklog 写盘、零名册注入/缓存；watchdog `recordReceivable` / `handleSessionEvent` 改为带 `ctx` 版本。
-- **模型池面板**：打开时强制刷新共享模型目录；修复标签截断。
 - **版本/文档/校验**：`package.json` version=1.2.31，`files[]` 加入 `blackpig-capabilities.mjs`（30 项）；README / docs 现行章节同步（含 `reuse_worker` 合法 id 前置拒绝与派发失败回滚）；`verify.ps1` 字节表、files[] 计数（30/31）、A/B/C、名册只投一次、能力卡、隔离、OUT/接力/回收/短文案正向与反向断言，新增 `reuse-worker-invalid`/`rollbackNewTask` 正反断言与隔离 HOME 白盒探针，能力卡+名册纯函数白色盒探针同步（BOM 保留）；`check.ps1` 无 files/import 列表，无需同步。未安装、未重启生产。
 
 ## 2026-12-29（1.2.30：冷恢复成本提示 / budget_add 预留与回滚 / 60s ALERT 定时器清理 / 死代码删除）

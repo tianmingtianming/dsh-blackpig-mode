@@ -1413,23 +1413,31 @@ window.__ModuleLoader__.load({
           if (items.length > 0) visibleGroups.push({ group, items });
         }
         const visibleIndex = new Map(visibleChoices.map((choice, index) => [choice.key, index]));
-        // The picker's own list is the saved global model pool, never a
-        // catalog-filtered projection: every saved provider/model stays
-        // visible with its checkbox, effort and note even when the host
-        // catalog omits it. Catalog entries are only additional candidates.
+        // The picker list is projected from the host's current model catalog:
+        // a saved provider/model is shown only while the catalog still offers
+        // it, catalog entries the pool does not know are added as unchecked
+        // candidates, and unchecked rows sink below checked ones. Each group
+        // keeps its stable saved/catalog order.
+        const catalogShownReady = sharedReady || directCatalogReady;
         const choiceByKey = new Map(choices.map(choice => [choice.key, choice]));
+        const catalogPresent = key => !catalogShownReady || choiceByKey.has(key);
         const poolByKey = new Map(pool.map(entry => [pathOf(entry.provider, entry.model), entry]));
-        const draftByKey = new Map(draft.map(entry => [pathOf(entry.provider, entry.model), entry]));
+        const activeDraft = draft.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));
+        const draftByKey = new Map(activeDraft.map(entry => [pathOf(entry.provider, entry.model), entry]));
         const listedEntries = [];
         const listedKeys = new Set();
         const listEntry = (entry, saved) => {
           const key = pathOf(entry.provider, entry.model);
-          if (listedKeys.has(key)) return;
+          if (listedKeys.has(key) || !catalogPresent(key)) return;
           listedKeys.add(key);
           listedEntries.push({ key, provider: entry.provider, model: entry.model, saved });
         };
         for (const entry of pool) listEntry(entry, true);
-        for (const entry of draft) listEntry(entry, false);
+        for (const entry of activeDraft) listEntry(entry, false);
+        const checkedListed = listedEntries.filter(entry => draftByKey.has(entry.key));
+        const uncheckedListed = listedEntries.filter(entry => !draftByKey.has(entry.key));
+        listedEntries.length = 0;
+        listedEntries.push(...checkedListed, ...uncheckedListed);
         const addGroups = [];
         for (const entry of visibleGroups) {
           const items = entry.items.filter(choice => !listedKeys.has(choice.key));
@@ -1463,7 +1471,6 @@ window.__ModuleLoader__.load({
         const currentVisibleIndex = selectedKey === null ? -1 : (visibleIndex.get(selectedKey) ?? -1);
         const activeChoiceIndex = visibleChoices.length === 0 ? -1
           : Math.min(highlightedIndex ?? Math.max(0, currentVisibleIndex), visibleChoices.length - 1);
-        const catalogShownReady = sharedReady || directCatalogReady;
         const unavailable = catalogShownReady && selected !== null && currentChoice === undefined ? selected : null;
         const catalogLoading = !catalogShownReady && catalog === null;
         const catalogFailed = !catalogShownReady && catalog === undefined;
@@ -1473,11 +1480,15 @@ window.__ModuleLoader__.load({
         else if (!overrideLoaded) currentText = '读取失败，点击重试';
         else if (pool.length === 0) currentText = '跟随大脑';
         else {
-          const visiblePool = sessionPool.length > 0 ? sessionPool : pool;
-          const first = visiblePool[0];
-          const firstChoice = choices.find(choice => choice.provider === first.provider && choice.modelId === first.model);
-          const firstName = firstChoice ? firstChoice.name : `${first.provider}/${first.model}`;
-          currentText = visiblePool.length === 1 ? firstName : `${firstName} 等 ${visiblePool.length} 个`;
+          const visiblePool = (sessionPool.length > 0 ? sessionPool : pool)
+            .filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));
+          if (visiblePool.length === 0) currentText = '跟随大脑';
+          else {
+            const first = visiblePool[0];
+            const firstChoice = choices.find(choice => choice.provider === first.provider && choice.modelId === first.model);
+            const firstName = firstChoice ? firstChoice.name : `${first.provider}/${first.model}`;
+            currentText = visiblePool.length === 1 ? firstName : `${firstName} 等 ${visiblePool.length} 个`;
+          }
         }
 
         const closeMenu = () => {
@@ -1536,15 +1547,19 @@ window.__ModuleLoader__.load({
         };
 
         const savePool = async () => {
-          if (busy || draft.length === 0) return;
-          const selectionModels = draft.map(entry => ({
+          if (busy || activeDraft.length === 0) return;
+          const selectionModels = activeDraft.map(entry => ({
             provider: entry.provider,
             model: entry.model,
             ...(typeof entry.reasoningEffort === 'string' && entry.reasoningEffort !== '' ? { reasoningEffort: entry.reasoningEffort } : {}),
           }));
           const noteOf = key => (typeof noteDraft[key] === 'string' ? noteDraft[key].trim().slice(0, 80) : '');
-          const globalKeys = new Set(pool.map(entry => pathOf(entry.provider, entry.model)));
-          const globalModels = pool.map(entry => {
+          // Only catalog-present models are persisted: dropping a stale pool
+          // entry makes the host prune poolSelection/selected references to it
+          // (setPool keeps every surviving selection and override).
+          const savedPool = pool.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));
+          const globalKeys = new Set(savedPool.map(entry => pathOf(entry.provider, entry.model)));
+          const globalModels = savedPool.map(entry => {
             const key = pathOf(entry.provider, entry.model);
             const note = Object.prototype.hasOwnProperty.call(noteDraft, key) ? noteOf(key) : (entry.note ?? '');
             return {
@@ -1553,7 +1568,7 @@ window.__ModuleLoader__.load({
               ...(note !== '' ? { note } : {}),
             };
           });
-          for (const entry of draft) {
+          for (const entry of activeDraft) {
             const key = pathOf(entry.provider, entry.model);
             if (globalKeys.has(key)) continue;
             const note = noteOf(key);
@@ -1742,9 +1757,9 @@ window.__ModuleLoader__.load({
             menuItems.push(h('div', { key: 'empty', className: `${SLUG}-empty`, role: 'status' }, choices.length === 0 ? '暂无可用模型' : '没有匹配的模型。'));
           }
           menuItems.push(h('div', { key: 'pool-foot', className: `${SLUG}-poolFoot` },
-            h('span', { className: `${SLUG}-poolCount`, 'aria-live': 'polite' }, draft.length === 0 ? '未选择模型' : `已选 ${draft.length} 个模型`),
+            h('span', { className: `${SLUG}-poolCount`, 'aria-live': 'polite' }, activeDraft.length === 0 ? '未选择模型' : `已选 ${activeDraft.length} 个模型`),
             h('button', { key: 'cancel', type: 'button', className: `${SLUG}-poolBtn`, disabled: busy, onClick: () => { setDraft(sessionPool.map(entry => ({ ...entry }))); setNoteDraft(Object.fromEntries(pool.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : '']))); closeMenu(); } }, '取消'),
-            h('button', { key: 'save', type: 'button', className: `${SLUG}-poolBtn ${SLUG}-poolSave`, disabled: busy || draft.length === 0, onClick: () => { void savePool(); } }, '保存')));
+            h('button', { key: 'save', type: 'button', className: `${SLUG}-poolBtn ${SLUG}-poolSave`, disabled: busy || activeDraft.length === 0, onClick: () => { void savePool(); } }, '保存')));
           menuItems.push(h('p', { key: 'pool-help', id: helpId, className: `${SLUG}-help` }, '可多选模型：勾选与推理等级只对当前会话生效；备注全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。'));
           if (panelRelocated) {
             menuItems.push(h('button', {
