@@ -658,10 +658,10 @@ export function budgetContractText(record) {
   if (limit === 0) return ''
   return (
     `[BUDGET] ${limit} effective tokens (cached input ~1/50). ` +
-    'Estimate the work before starting; if it will exceed this budget, do not wait for a 100% stop — report `NEED +n: reason` at the next checkpoint. ' +
-    'Stay within the brief\'s scope; do not broaden the task or add unrequested work — if more scope is needed, say so first. ' +
-    'Stop anytime if it is not enough; report `NEED +n: reason` (the brain will budget_add and continue the same q). ' +
-    'Checkpoints at 20/40/60/80/100%; at 80% deliver what OUT requires — file: current usable version; conclusion: conclusions + evidence + open items — and stop expanding scope; ' +
+    'Estimate first; if it will exceed, do not wait for 100% — report `NEED +n: reason` at the next checkpoint. ' +
+    'Stay within the brief\'s scope; do not broaden or add unrequested work — say so first if more is needed. ' +
+    'Stop anytime if short: report `NEED +n: reason` (the brain will budget_add and continue the same q). ' +
+    'Checkpoints at 20/40/60/80/100%; at 80% deliver the OUT items — file: current usable version; conclusion: conclusions + evidence + open items — and stop expanding scope; ' +
     'at 100% tools are blocked — stop with DONE or NEED +n: reason.'
   )
 }
@@ -711,7 +711,7 @@ export function budgetReminderText(record, milestone) {
   const rem = Math.max(0, figures.limit - figures.used)
   const over = Math.max(0, figures.used - figures.limit)
   const balance = over > 0 ? `over by ${over}` : `${rem} left`
-  const checkLine = ' Stop anytime with `NEED +n: reason` if more budget is needed.'
+  const checkLine = ' Stop anytime with `NEED +n: reason` if more is needed.'
   if (pct >= 100) {
     return (
       `[BUDGET] 100%: ${figures.text} (${balance}). Stop; no more tools; reply DONE or ` +
@@ -722,8 +722,8 @@ export function budgetReminderText(record, milestone) {
     return (
       `[BUDGET] ${pct}% checkpoint: ${figures.text} (${rem} left). Last 20%; ` +
       `deliver what OUT requires now — file: current usable version; conclusion: conclusions + evidence + open items — ` +
-      `stop expanding scope. Without budget_add you are hard-stopped at 100%; ` +
-      `else stop and report NEED +n: reason.${checkLine}`
+      `stop expanding scope; without budget_add you are hard-stopped at 100%; ` +
+      `else stop and report \`NEED +n: reason\`.`
     )
   }
   return (

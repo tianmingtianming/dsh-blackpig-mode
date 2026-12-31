@@ -2,12 +2,13 @@
 
 # preset 运行时名册与 live 判据（现行）
 
-本卡最近全文复核：2026-12-29 〔2026-12-29 改·事实〕
+本卡最近全文复核：2026-12-31 〔2026-12-31 改·事实〕
 
 版本/名单/路径/字节按 `package.json`、`cordis.patch.yml`、`blackpig-*.mjs`、profile 现查；历史见 `records\preset运行时名册与live判据-台账-2026.md`。
 
 ## 名册与选人
 - `blackpig_query({})` 是唯一取法：上下文中已有索引→短提示（文案查源码）；否则回全局工具编号索引+技能索引+Model pool。`refresh:true` 强制全量，无参/空参可能派探针写 `preset-tools-cache.json`。
+- 注入精简（1.2.35）：名册索引头缩句；工具描述承载字段级细节（persona 只留跨工具规则/指针），`start_task` 的 `brief` 字段含全文落盘/引用/结束清理句；名册/索引头反向断言随文案同批更新。 〔2026-12-31 改·事实〕
 - 名册无 mode 行、无 suitable、无四行提示（`— [unknown]`/`~reg` 只存内部行，不再打印）；编号按 rows×工具首现发号，不截断、无字节上限。`blackpig_start_task` 按 `tools:{indices}` 现选：最小全覆盖（并列任选）；无全覆盖选覆盖最多（`closest`+缺项）；0 覆盖拒 `no-mode-covers`。无 match 门禁/grant/fingerprint；`reuse_worker` 时 tools/skills 可省且忽略。
 - live 取数：`agentPresets.acquireScope`+`tools.getAll(scope)`（注册面）+`skills.list`；工具面三级：executor（ptc）固定 `run_code`→缓存 `preset-tools-cache.json`（路径 `config.toolsCachePath`/DSH_HOME 派生，查源码）→请求头实测（先回看已结束子会话，再派探针）。
 - 硬判据：空注册面是合法空集，不当工具面、不并进结果；注册面∩实测**只删不加**；仅 broken/三级全空/枚举异常→`live:false`；缺 `tools.getAll`→`live roster unavailable`，不编造。`— [unknown]` 只此三源。

@@ -258,3 +258,4 @@
 | 2026-12-29 | docs/blackpig-six-dispatch-gates.md:1 | 关键词 | 含 100% 软停/冷恢复/复用成本 | 删机制关键词（对应段已收缩） | docs 现查 |
 | 2026-12-29 | docs/blackpig-six-dispatch-gates.md:8 | 迁入契约细节 | items 未注拒 0/多条；二选一未注冲突码 | 补拒 0/多条与手填 id/task、同传拒 dispatch-choice-conflict | 工作区 AGENTS.md 原第 61 行 |
 | 2026-12-29 | docs/blackpig-six-dispatch-gates.md:11 | 机制段收缩 | 预算 effective token/分段/软停/冷恢复成本/预算预留回滚等细节 | 机制在插件本体自提示；留设计结论 + token_limit 必填 + deadline 超时提醒 | 用户要求：机制放本体；docs 现查 |
+| 2026-12-31 | docs/blackpig-six-dispatch-gates.md:1,5,19 | 固定模板同步 | 复核日 2026-12-29；提醒段无 1.2.35 模板口径 | 复核日 2026-12-31；提醒段新增 1.2.35 固定模板（[GATE] 用户回合固定句/内部缩短、[PENDING] 头尾缩短保留未回不结论与等用户动作、CONTEXT-STATE/shell 开场提示/名册索引头缩句、锚点不变） | package.json version=1.2.35；CHANGELOG 1.2.35；docs 现查 |

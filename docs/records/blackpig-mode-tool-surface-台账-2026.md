@@ -67,3 +67,4 @@ create_goal  get_goal  present  read_image  todo_write  update_goal
 | 2026-12-29 | docs/blackpig-mode-tool-surface.md:5 | 现装版本 | 按 1.2.30 现行契约复核 | 并记本机 desktop 现装 1.2.30（2026-12-29 实测） | 任务简报实测；docs 现查 |
 | 2026-12-29 | docs/blackpig-mode-tool-surface.md:11,16,18 | 迁入契约细节 | items 未注拒 0/多条；requirement {id,status}；send_to_subagent report_limit 仅本次可选覆盖 | 补 items 拒绝条件、dispatch-choice-conflict、issues+template、requirement note?、report_limit 省略沿用已存值 | 工作区 AGENTS.md 原第 61 行 |
 | 2026-12-29 | docs/blackpig-mode-tool-surface.md:19 | 机制段收缩 | 冷恢复成本句英文原文 + budget_add 描述全文 | 机制在插件本体运行时提示，文档只留设计结论（需要上下文才复用、只要报告就新派） | 用户要求：机制放本体、文档不复述；docs 现查 |
+| 2026-12-31 | docs/blackpig-mode-tool-surface.md:1,5,8,15,20 | 版本与注入面同步 | 按 1.2.31 现行契约；工具面/契约标题 1.2.31/1.2.30 | 复核日与标题改 1.2.35；新增注入面精简段（brief 字段承载全文落盘/清理、reuse_worker/report_limit 原文恢复、budget_add 去重并保留 never resets used tokens、requirement done 示例、schema 未变） | package.json version=1.2.35；docs 现查；CHANGELOG 1.2.35 |

@@ -1,10 +1,10 @@
 # DSH 升级时的黑猪适配清单（dsh-blackpig-mode）
 
-关键词：黑猪DSH升级适配, Node门槛, 回滚备份, tools.getAll, restrict+guard, allow白名单, checkGuards, guidance段, FsVersion, section-mute, apply_patch五坑, worker收窄, .ignored, 安装器exit 2, 窗口期, engines.dsh, 1.2.30契约, q<n>, report_limit必填
+关键词：黑猪DSH升级适配, Node门槛, 回滚备份, tools.getAll, restrict+guard, allow白名单, checkGuards, guidance段, FsVersion, section-mute, apply_patch五坑, worker收窄, .ignored, 安装器exit 2, 窗口期, engines.dsh, 1.2.35契约, q<n>, report_limit必填 〔2026-12-31 改·事实〕
 
 **一句话：DSH 一升级黑猪不会自己报警：先查 Node、备份，在独立 HOME 把守卫/名册/契约改到新 API，最后逐条验；自写插件须进 profile `dependencies`（精确版本、不用 `file:`），否则 pnpm 移进 `.ignored`、收窄静默失效。** 〔2026-12-29 改·事实〕
 
-本卡最近全文复核：2026-12-29（旧全文 71,697 B 归档 `projects\（20261107）dsh-blackpig-mode\docs\records\DSH升级时的黑猪适配清单-台账-2026.md`）〔2026-12-29 改·事实〕
+本卡最近全文复核：2026-12-31（旧全文 71,697 B 归档 `projects\（20261107）dsh-blackpig-mode\docs\records\DSH升级时的黑猪适配清单-台账-2026.md`）〔2026-12-31 改·事实〕
 
 ## 一、升级前必查（第一件不过全停）
 1. **Node**：新版 `package.json` 的 `engines.node` 对 `node -v`，不够停。
@@ -22,9 +22,10 @@
 ## 四、apply_patch 五个坑
 ① 删除走 `fs/delete-intent` ② 路径从 patch 解析 `*** Add/Update/Delete File`、`*** Move to:` ③ 多文件被拒会锁悬挂（批量提交/回滚或缩 TTL）④ 首次写无 `fs/observed` 基线被 stale 拒（建基线/先 read/放宽）⑤ 与 `edit` 并存都覆盖；验收：最小多文件 patch。
 
-## 五、现行派活契约（1.2.30；现值现查包内 README/CHANGELOG）
+## 五、现行派活契约（1.2.35；现值现查包内 README/CHANGELOG）
 - `start_task`：`items` 恰好一条 `{ text }`→系统分配 `q<n>`（拒 0/多条与手填 id/task）；`brief` 三段 `TASK:`/`INPUT:`/`OUT:`；`requirement: r<n>`、`report_limit:{max_lines,max_chars}` 必填；`budget.token_limit`/`deadlineMs`/`model_index` 必填；`tools`|`reuse_worker` 二选一；多档模型 `reasoning_effort` 必填；一次报全缺失项+`template`。
 - `requirement`：`{text}`→`r<n>`、`{id,status}` 更新；`send_to_subagent` 无 `question`/`task`，只跟进唯一未结任务，`report_limit` 可选覆盖；`progress_update` 只认 `q<n>`；超限计数按会话树隔离（1.2.26 起）。
+- 注入面与校验（1.2.35）：persona 7,525 字符（10 段）；`budgetContractText` 固定 593 字符 + token 上限十进制位数（5 位 limit 为 598，100 为 596）；全文落盘/引用/结束清理句在 `start_task` 的 `brief` 字段；升级宿主后按 `verify.ps1` 字节表与 persona/模板/工具描述 needle 复核，被宿主模板替换时再适配。 〔2026-12-31 改·事实〕
 
 ## 六、长期坑 / 失败分支
 - **护栏**：`engines.dsh` 已声明，只拦越界安装、不验 API；跨大版本先适配→离线实测→再放宽。

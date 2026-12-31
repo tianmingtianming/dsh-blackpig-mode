@@ -3593,7 +3593,7 @@ function noteReadCommandShadow(stats, verdict, tool, warn) {
 const SHELL_DESC_PREFIX = 'With 1 worker pwsh needs no declaration. When 2+ workers are active: blackpig_scope first for non-exempt shell: readOnly:true for reads, paths/dirs for writes; omitted uses = unlimited; re-declare next turn or when uses run out. '
 
 /** 工人开场提示（runtime-context snapshot；只提示，不改宿主安装文件、不改工具面与守卫）。 */
-const SHELL_OPENING_HINT = 'With 1 worker pwsh needs no declaration. When 2+ workers are active: call blackpig_scope before a non-exempt pwsh call (omitted uses = unlimited; re-declare next turn or when uses run out).'
+const SHELL_OPENING_HINT = 'With 1 worker pwsh needs no declaration. 2+ workers: blackpig_scope before a non-exempt pwsh call (omitted uses = unlimited; re-declare next turn or when uses run out).'
 
 /** 工人开场快照名 / 顺序（独立快照位，避免重复）。 */
 const SHELL_OPENING_CONTEXT_NAME = 'blackpig-scope-shell-hint'

@@ -151,7 +151,7 @@ export function clearCapabilityDispatch(childId) {
  * 同一 child 的新一轮会建立新 key，旧轮记录保留供迟到结算覆盖/升级。
  */
 export function noteCapabilityDispatch({
-  sessionId, childId, taskId, roundId, provider, model, effort, tokenLimit, dispatchedAt,
+  sessionId, childId, taskId, roundId, provider, model, effort, tokenLimit, dispatchedAt, deadlineMs,
 } = {}) {
   try {
     const child = typeof childId === 'string' ? childId.trim() : ''
@@ -174,6 +174,7 @@ export function noteCapabilityDispatch({
       effort: typeof effort === 'string' ? effort : '',
       bucket,
       budgetLimit: tokenLimit,
+      deadlineMs: Number.isFinite(deadlineMs) && deadlineMs > 0 ? deadlineMs : 0,
       dispatchedAt: Number.isFinite(dispatchedAt) ? dispatchedAt : now,
       softStop: 0,
       budgetAdds: 0,
@@ -306,6 +307,9 @@ function normalizeSample(raw) {
     effort: typeof raw.effort === 'string' ? raw.effort : '',
     bucket: CAPABILITY_BUCKETS.includes(raw.bucket) ? raw.bucket : '',
     budgetLimit: num(raw.budgetLimit),
+    // 旧账本样本没有 deadlineMs / elapsed：按 0 兼容，不报错、不丢样本。
+    deadlineMs: num(raw.deadlineMs),
+    elapsed: num(raw.elapsed),
     outcome,
     reportFormat: typeof raw.reportFormat === 'string' ? raw.reportFormat : 'none',
     softStop: num(raw.softStop),
@@ -436,10 +440,14 @@ export function settleCapability({
     const speed = speedMs > 0 && speedOutput > 0
       ? { outputTokens: speedOutput, ms: speedMs, tokPerSec: Math.round((speedOutput / (speedMs / 1000)) * 10) / 10 }
       : { outputTokens: speedOutput, ms: speedMs, tokPerSec: null }
+    const dispatched = Number.isFinite(record.dispatchedAt) && record.dispatchedAt > 0 ? record.dispatchedAt : 0
+    const elapsed = dispatched > 0 && now >= dispatched ? now - dispatched : 0
     const sample = {
       key: record.key,
       at: now,
       dispatchedAt: record.dispatchedAt,
+      deadlineMs: num(record.deadlineMs),
+      elapsed,
       provider: record.provider,
       model: record.model,
       effort: record.effort,
@@ -535,6 +543,22 @@ export function capabilitySummaryOf(ledger, { provider, model, effort, bucket, n
       speedOutput += Number.isFinite(sample.speed?.outputTokens) ? sample.speed.outputTokens : 0
       speedMs += Number.isFinite(sample.speed?.ms) ? sample.speed.ms : 0
     }
+    // 耗时：按 sample.at - sample.dispatchedAt 现算（失败样本也算，耗时是执行事实）；
+    // 旧账本样本缺 deadlineMs 时常照算耗时，只是无法判定是否触线（deadlineMs=0 不计数）。
+    const elapsedValues = []
+    let deadlineHits = 0
+    for (const sample of group) {
+      const dispatchedAt = Number.isFinite(sample.dispatchedAt) && sample.dispatchedAt > 0 ? sample.dispatchedAt : 0
+      let elapsedMs = null
+      if (dispatchedAt > 0 && Number.isFinite(sample.at) && sample.at >= dispatchedAt) {
+        elapsedMs = sample.at - dispatchedAt
+      } else if (Number.isFinite(sample.elapsed) && sample.elapsed > 0) {
+        elapsedMs = sample.elapsed
+      }
+      if (elapsedMs !== null) elapsedValues.push(elapsedMs)
+      const deadlineMs = Number.isFinite(sample.deadlineMs) && sample.deadlineMs > 0 ? sample.deadlineMs : 0
+      if (deadlineMs > 0 && elapsedMs !== null && elapsedMs >= deadlineMs) deadlineHits += 1
+    }
     return {
       provider,
       model,
@@ -552,6 +576,8 @@ export function capabilitySummaryOf(ledger, { provider, model, effort, bucket, n
       speed: speedMs > 0 && speedOutput > 0
         ? Math.round((speedOutput / (speedMs / 1000)) * 10) / 10
         : null,
+      elapsedMedianMs: medianOf(elapsedValues),
+      deadlineHits,
       usageMissing: groupDelivered.reduce((sum, sample) => sum + (sample.usageMissing === true ? 1 : 0), 0),
     }
   } catch {
@@ -574,7 +600,8 @@ export function renderCapabilityLine(summary) {
     }
     if (typeof effort !== 'string') return { ok: false, error: 'effort missing' }
     if (!CAPABILITY_BUCKETS.includes(bucket)) return { ok: false, error: 'bucket invalid' }
-    if (!isCount(n) || n < 3) return { ok: false, error: 'n<3' }
+    // n≥1 就显示（n<1 才隐藏）；卡片/行上自带 n= 让大脑自己判样本量。
+    if (!isCount(n) || n < 1) return { ok: false, error: 'n<1' }
     if (counts === null || typeof counts !== 'object') return { ok: false, error: 'counts missing' }
     let countSum = 0
     for (const outcome of CAPABILITY_OUTCOMES) {
@@ -587,13 +614,32 @@ export function renderCapabilityLine(summary) {
     }
     if (!isCount(softStop) || !isCount(budgetAdds)) return { ok: false, error: 'softstop/budgetAdds invalid' }
     const ratioOk = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0
-    if (summary.stepsMult === null || summary.callsMult === null
-      || !ratioOk(summary.stepsMult) || summary.stepsMult <= 0
-      || !ratioOk(summary.callsMult) || summary.callsMult <= 0) {
-      return { ok: false, error: 'steps/calls multiplier invalid' }
+    const hasDelivered = counts.delivered > 0
+    if (hasDelivered) {
+      if (summary.stepsMult === null || summary.callsMult === null
+        || !ratioOk(summary.stepsMult) || summary.stepsMult <= 0
+        || !ratioOk(summary.callsMult) || summary.callsMult <= 0) {
+        return { ok: false, error: 'steps/calls multiplier invalid' }
+      }
+      if (!ratioOk(summary.effPerStep)) return { ok: false, error: 'eff/step invalid' }
+      if (!ratioOk(summary.burn)) return { ok: false, error: 'burn invalid' }
+    } else {
+      // 纯失败组（delivered=0）：steps/calls/eff-step/burn 算不出来，允许为 null 并显示 n/a。
+      for (const key of ['stepsMult', 'callsMult', 'effPerStep', 'burn']) {
+        const value = summary[key]
+        if (value !== null && value !== undefined && !ratioOk(value)) {
+          return { ok: false, error: key + ' invalid' }
+        }
+      }
     }
-    if (!ratioOk(summary.effPerStep)) return { ok: false, error: 'eff/step invalid' }
-    if (!ratioOk(summary.burn)) return { ok: false, error: 'burn invalid' }
+    if (summary.elapsedMedianMs !== undefined && summary.elapsedMedianMs !== null
+      && !(typeof summary.elapsedMedianMs === 'number' && Number.isFinite(summary.elapsedMedianMs)
+        && summary.elapsedMedianMs >= 0)) {
+      return { ok: false, error: 'elapsed median invalid' }
+    }
+    if (summary.deadlineHits !== undefined && !isCount(summary.deadlineHits)) {
+      return { ok: false, error: 'deadline hits invalid' }
+    }
     if (summary.usageMissing !== undefined && !isCount(summary.usageMissing)) {
       return { ok: false, error: 'usageMissing invalid' }
     }
@@ -601,12 +647,19 @@ export function renderCapabilityLine(summary) {
       ? ` | speed=${summary.speed.toFixed(1)} tok/s`
       : ''
     const usageText = summary.usageMissing > 0 ? ` | usageMissing=${summary.usageMissing}` : ''
+    const metricsText = hasDelivered
+      ? ` | steps=${summary.stepsMult.toFixed(2)}x calls=${summary.callsMult.toFixed(2)}x`
+        + ` | eff/step=${Math.round(summary.effPerStep)} | burn=${Math.round(summary.burn * 100)}%`
+      : ' | steps=n/a calls=n/a | eff/step=n/a | burn=n/a'
+    // 极短耗时信息：dur=中位分钟 m、dl=触线（at>=dispatchedAt+deadlineMs）次数；"dur=…m dl=…" ≤15 字符。
+    const durText = typeof summary.elapsedMedianMs === 'number' && Number.isFinite(summary.elapsedMedianMs)
+      ? ` | dur=${Math.round(summary.elapsedMedianMs / 60000)}m dl=${isCount(summary.deadlineHits) ? summary.deadlineHits : 0}`
+      : ''
     const line = `[cap] ${provider}/${model}/${effort === '' ? 'default' : effort} | bucket=${bucket} | n=${n}`
       + ` | delivered=${deliveredPct}% (empty-report=${counts['empty-report']} timeout=${counts.timeout}`
       + ` failed=${counts.failed} read-error=${counts['read-error']})`
       + ` | softstop=${softStop} | budgetAdds=${budgetAdds}`
-      + ` | steps=${summary.stepsMult.toFixed(2)}x calls=${summary.callsMult.toFixed(2)}x`
-      + ` | eff/step=${Math.round(summary.effPerStep)} | burn=${Math.round(summary.burn * 100)}%`
+      + metricsText + durText
       + speedText + usageText
       + ` | delivered=report received, not quality-verified`
     return { ok: true, line }
@@ -616,7 +669,57 @@ export function renderCapabilityLine(summary) {
 }
 
 /**
- * blackpig_start_task 回执用：同一协调者会话内同一模型身份只附一次。
+ * 名册 Model pool 行尾的能力摘要（同一 provider/model 跨 effort 聚合）。
+ * 预算档选择：只在该模型 30 天内样本数 ≥3 的 bucket 里挑「样本数最多」的档
+ * （并列则挑最近仍有样本的档）；没有任何 ≥3 样本的档 → 返回 ''。
+ * 输出 `[cap n=12 del=83% burn=64%]`（burn 按该档已交付样本 sum(effective)/sum(budgetLimit)；
+ * delivered=0 时 burn 不可算，省略）。整串 ≤55 字符；任何失败/读不到返回 ''。
+ */
+export function capabilityPoolTagOf(ledger, { provider, model, now = Date.now() } = {}) {
+  try {
+    if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') return ''
+    const at = Number.isFinite(now) ? now : Date.now()
+    const windowStart = at - CAPABILITIES_WINDOW_DAYS * DAY_MS
+    const samples = (Array.isArray(ledger?.samples) ? ledger.samples : [])
+      .filter((sample) => Number.isFinite(sample?.at) && sample.at >= windowStart
+        && sample.provider === provider && sample.model === model)
+    const byBucket = new Map()
+    for (const sample of samples) {
+      if (!CAPABILITY_BUCKETS.includes(sample.bucket)) continue
+      let entry = byBucket.get(sample.bucket)
+      if (entry === undefined) {
+        entry = { samples: [], latestAt: -Infinity }
+        byBucket.set(sample.bucket, entry)
+      }
+      entry.samples.push(sample)
+      if (sample.at > entry.latestAt) entry.latestAt = sample.at
+    }
+    const candidates = [...byBucket.values()].filter((entry) => entry.samples.length >= 3)
+    if (candidates.length === 0) return ''
+    candidates.sort((a, b) => (b.samples.length - a.samples.length) || (b.latestAt - a.latestAt))
+    const group = candidates[0].samples
+    const n = group.length
+    const delivered = group.filter((sample) => sample.outcome === 'delivered')
+    const deliveredPct = Math.round((delivered.length / n) * 100)
+    let effSum = 0
+    let limitSum = 0
+    for (const sample of delivered) {
+      effSum += Number.isFinite(sample.tokens?.effective) ? sample.tokens.effective : 0
+      limitSum += Number.isFinite(sample.budgetLimit) ? sample.budgetLimit : 0
+    }
+    const burnText = limitSum > 0 && delivered.length > 0
+      ? ` burn=${Math.round((effSum / limitSum) * 100)}%`
+      : ''
+    const tag = `[cap n=${n} del=${deliveredPct}%${burnText}]`
+    return tag.length <= 55 ? tag : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * blackpig_start_task 回执用：同一协调者会话内同一模型身份 × 预算档只附一次
+ * （同身份不同预算档各显示一次，因为各档的事实分布不同）。
  * 任何异常/坏数据/无数据/自检失败都返回 ''；自检失败写一条 warn。
  */
 export function capabilityLineFor({
@@ -626,9 +729,10 @@ export function capabilityLineFor({
     if (typeof sessionId !== 'string' || sessionId === '') return ''
     const identity = identityKeyOf({ provider, model, effort: typeof effort === 'string' ? effort : '' })
     if (identity === '') return ''
+    const seenKey = identity + '\u0000' + (typeof bucket === 'string' ? bucket : '')
     const seen = seenState()
     let set = seen.sessions.get(sessionId)
-    if (set instanceof Set && set.has(identity)) return ''
+    if (set instanceof Set && set.has(seenKey)) return ''
     const ledger = readCapabilityLedger(file)
     const summary = capabilitySummaryOf(ledger, { provider, model, effort: typeof effort === 'string' ? effort : '', bucket, now })
     if (summary === null) return ''
@@ -643,7 +747,7 @@ export function capabilityLineFor({
       set = new Set()
       seen.sessions.set(sessionId, set)
     }
-    set.add(identity)
+    set.add(seenKey)
     while (seen.sessions.size > CAPABILITIES_MAX_SESSIONS) {
       const oldest = seen.sessions.keys().next().value
       if (oldest === undefined) break

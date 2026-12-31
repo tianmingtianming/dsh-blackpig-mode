@@ -121,39 +121,39 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-31 对齐 1.2.34）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
+    # 覆盖口径（2026-12-31 对齐 1.2.35）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
     # **全部**在这张表里；表内共 31 项（files[] 30 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    = 56112  # 2026-12-31 实测（1.2.32：复用/BUDGET-WAKE 口径统一；skipSizeCheck）
-    'blackpig-subagent-model.mjs' = 56813  # 2026-12-29 实测（1.2.30：删除 markWorkerBudgetStopped import）
-    'client.js'           = 125245  # 2026-12-31 实测（1.2.32：模型池按最新目录重塑/已勾选在前未勾选沉底 + 保存剔除目录外旧条目 + 行标签换行/短 ref）
+    'cordis.patch.yml'    = 54706  # 2026-12-31 实测（1.2.35：persona 7,766 字符；cap 使用规则；skipSizeCheck）
+    'blackpig-subagent-model.mjs' = 59459  # 2026-12-31 实测（1.2.35：模型池单价 price 字段/校验/FORMAT_VERSION=3 迁移）
+    'client.js'           = 134634  # 2026-12-31 实测（1.2.35：模型池单价栏 .poolPrice 输入/输出/币种 + 整批行内校验）
     'guard-v10.mjs'       = 216833  # 2026-12-29 实测（1.2.27：failedStepDenialReason 文案）
-    'blackpig-roster.mjs' = 298665  # 2026-12-31 实测（1.2.32：派活回执删“告诉用户/写他人文件”矛盾；仅自己不能改文件且保持安静）
+    'blackpig-roster.mjs' = 299472  # 2026-12-31 实测（1.2.35：Model pool 行尾能力摘要）
     'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
     'blackpig-effort-ceiling.mjs' = 11469  # 2026-12-21 实测（1.2.2 新增纯叶子：子代理思考强度硬上限唯一判据 judgeEffortCeiling；无 apply/无 IO）
     'blackpig-worklog.mjs' = 34617  # 2026-12-30 实测（1.2.31：非黑猪树隔离守卫）
-    'blackpig-ctx-reminder.mjs' =  32507  # 2026-12-31 实测（preset 判定读已提交选择、投影可用时不回落 header；skipSizeCheck）
+    'blackpig-ctx-reminder.mjs' =  32501  # 2026-12-31 实测（1.2.35：CONTEXT-STATE 缩句；skipSizeCheck）
     'blackpig-task-occupancy.mjs' = 3079  # 2026-12-26 实测（1.2.9：终态/截止语义适配；字节以本表为准）
-    'blackpig-task-list.mjs' = 207677  # 2026-12-31 实测（1.2.34：重启后任务清单按 live 状态核对 worker，stale running 自动降级）
-    'blackpig-budget.mjs' = 53900  # 2026-12-31 实测（1.2.32：注释删“1/37”）
+    'blackpig-task-list.mjs' = 207715  # 2026-12-31 实测（1.2.35：GATE/pending/字段描述；q10 恢复全文落盘句）
+    'blackpig-budget.mjs' = 53816  # 2026-12-31 实测（1.2.35：契约 593+limit 位数=598（5 位）/596（100）、提醒去重）
     'blackpig-coverage-gate.mjs' = 14583  # 2026-12-31 实测（1.2.32：missing 提示补 requirement 与三入口）
-    'blackpig-msg-ack.mjs' =  37621  # 2026-12-31 实测（切模式注销 [MSG-STATE] 快照 + 切回补装）
+    'blackpig-msg-ack.mjs' =  37621  # 2026-12-31 实测（1.2.35：无改动，legend 恢复原样）
     'blackpig-crash-reconcile.mjs' = 60037  # 2026-12-27 实测（1.2.11：崩溃通知文案精简）
-    'blackpig-file-guard.mjs' = 227686  # 2026-12-31 实测（开场提示 CLEARED 不再判不可见 + 切模式注销影子/提示）
+    'blackpig-file-guard.mjs' = 227665  # 2026-12-31 实测（1.2.35：shell 开场提示缩句）
     'blackpig-read-command.mjs' =  41293  # 2026-12-18 q20 实测（保守只读 shell 分类器，纯静态解析、无文件系统访问；外部 CMD/查看器/启动例外回原登记；嵌套 shell 先判；新增模块；字节以本表为准）
     'blackpig-watchdog.mjs'   = 151059  # 2026-12-31 实测（[CTX-HIGH] text 复查黑猪树 + 切模式注销）
-    'subtalk.mjs'         = 88619  # 2026-12-31 实测（1.2.32：budget_add/OUT 口径与 persona 对齐）
+    'subtalk.mjs'         = 88471  # 2026-12-31 实测（1.2.35：budget_add 去重，report_limit 原文）
     'file-info.mjs'       = 40436  # 2026-12-29 实测（1.2.27：list+paths:[] 容忍与示例文案）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'blackpig-capabilities.mjs' = 27747  # 2026-12-30 新增（1.2.31：本地模型能力卡纯叶子账本）
-    'package.json'        = 1935  # 2026-12-31 实测（1.2.34：version=1.2.34）；files[] 30 项；无 BOM
-    'README.md'           = 56122  # 2026-12-31 实测（1.2.34：现行版本与 1.2.34 内容；skipSizeCheck）
-    'CHANGELOG.md'        = 224026  # 2026-12-31 实测（1.2.34：1.2.34 条目；skipSizeCheck）
+    'blackpig-capabilities.mjs' = 33440  # 2026-12-31 实测（1.2.35：bucket 去重/n≥1/纯失败组/耗时与 deadline/池摘要）
+    'package.json'        = 1935  # 2026-12-31 实测（1.2.35：version=1.2.35）；files[] 30 项；无 BOM
+    'README.md'           = 59834  # 2026-12-31 实测（1.2.35：能力卡/人格增强/模型池单价栏同步；skipSizeCheck）
+    'CHANGELOG.md'        = 231302  # 2026-12-31 实测（1.2.35：能力卡/人格增强/模型池单价栏条目；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -731,7 +731,7 @@ $personaNeedles = @(
     'childSessionId'
     'a second send runs the brief twice'
     'targetState=finished'
-    'A completion notice arrives on its own'
+    'a completion notice arrives on its own'
     'ask_user_question'
     'Never answer only some'
     'no usable subagent exists'
@@ -742,18 +742,18 @@ $personaNeedles = @(
     'Pure discussion: no index.'
     'Indices accept the integer or the `sNN` label in both `tools.indices` and `skills.indices`'
     '**`blackpig_start_task` is the only way to start a new worker.**'
-    'There is no `match` step, no `matchFingerprint`, no `preset` parameter, no `question`/`task`/`description`/`detail`'
+    'No `match`, `matchFingerprint`, `preset`, `question`/`task`/`description`/`detail` parameters'
     'Only on `reuse_worker`, omit `tools`/`skills`: the reused worker keeps its frozen mode'
     # 2026-12-30 q143：编号名册开局自动注入，blackpig_query() 只在缺失/需刷新或查询时调用。
     'The numbered tool/skill index is already in context (injected at session start)'
-    'Call `blackpig_query()` only for a missing/stale index'
+    '`blackpig_query()`: only for a missing/stale index'
     # 2026-12-30 q45：预算句最短同义（数字已折算、正常按它估预算）。
     # 2026-12-30：预算估偏乐观，按读+改+测估、宁可给宽（省一次停摆比多给预算便宜）。
     'Budget = effective tokens (cache hits already discounted ~1/50). Estimate by task type: read-only investigation vs write/change (include verification); when unsure, estimate wide and split the task; split mixed tasks into two.'
-    'At 80% the worker must deliver the OUT items — file: current usable version; conclusion: existing conclusions + evidence + open items — and stop expanding scope.'
-    'if the same worker reports NEED twice with no product, stop adding and cut scope.'
-    'A task dropped for budget: reuse that worker first (reuse_worker); if a new worker is needed, the brief must name what already exists and must not redo it.'
-    '`update_goal` complete/blocked is allowed only in a direct human turn or the current goal round.'
+    'At 80% the worker must deliver the OUT items (file: current usable version; conclusion: existing conclusions + evidence + open items) and stop expanding scope.'
+    'two NEEDs from the same worker with no product → stop adding, cut scope.'
+    'A budget-dropped task: reuse that worker first (reuse_worker); a new brief must name what exists and not redo it.'
+    '`update_goal` complete/blocked only in a direct human turn or the current goal round.'
     # 2026-12-30：人格末尾补"brief 要清晰且范围收紧，预算是范围上限不是消费目标"。
     '**Write a clear, tightly scoped brief** — vague or broad briefs let workers wander and burn the budget. The budget is a scope cap, not a target to spend: keep the brief to the task at hand.'
     'Money and confusion go to the user.'
@@ -763,27 +763,26 @@ $personaNeedles = @(
     '(e.g. `[s01]`: `1` or `"s01"`)'
     # 2026-12-23 FAIL P7：这句（"只报子代理实际给出的内容、不把未核实说法升级成事实"）删后真请求里无承载，
     # 已从 git 还原到人格 L82 —— 正向 needle 锁住不许再删（含分号与后半句的小写 never）。
-    'Report only what a subagent actually gave you and never upgrade an unverified claim into a fact you state to the user; never call a subagent stalled without evidence'
+    'Report only what a subagent actually gave you and never upgrade an unverified claim into a fact you state to the user; never call a subagent stalled without evidence — a slow one is usually generating tokens; stopping it discards work.'
     # 2026-12-31 1.2.32：BUDGET-WAKE 统一口径——有 NEED 按需追加，否则按剩余工作决定。
-    'On [BUDGET-WAKE]: review the last report; if it has a NEED, add only up to it (NEED +n: reason); otherwise decide from the remaining work; when granting state the must-finish items and what to cut.'
+    'On [BUDGET-WAKE]: review the last report; if it has a NEED, add only up to it (NEED +n: reason); else decide from the remaining work; when granting state must-finish items and what to cut.'
+    '**After you dispatch, stay quiet** — a dispatch is not news. A `[TIMEOUT]` notice means the deadline passed and the worker was NOT stopped — check its work before deciding.'
+    # 2026-12-31 1.2.35：`[cap]` 与 Model pool 备注只是证据/偏好，给出 burn/softstop/steps/speed/n 的使用规则。
+    '`[cap]` and Model pool notes are evidence/preference: burn≥90% or softstop≥1 → add ~25% budget or split the brief; steps/calls>1.2x → that model costs more steps; low speed → quality-critical work only; small n is a hint; delivered≠quality.'
     # 2026-12-30 1.2.21 / q94：发言阀门改 soft 提示（不强制禁言；等待/汇报不必要，0 text is fine）。
-    '**Speech gate**: on internal turns (subagent reports, plugin notices such as [BUDGET-WAKE]/[BUDGET-ALERT]/[IDLE-CHECK]/[TIMEOUT]), waiting for subagents, relaying progress or writing confirmations is not necessary — 0 text is fine; call tools and end.'
+    '**Speech gate**: internal turns (subagent reports, plugin notices like [BUDGET-WAKE]/[BUDGET-ALERT]/[IDLE-CHECK]/[TIMEOUT]), waiting, relays and confirmations need no text — 0 text is fine; call tools and end.'
     # 2026-12-30 1.2.17 / q52：仅整体请求完成（单个子任务 answered 不算）/ 需用户决定 / 用户发消息时说话。
-    "Speak only when: the user's overall request is complete (final result, not one subtask answered), a decision is needed (ask_user_question / needs_user), or the user sent a message."
-    '**Requirements**: `blackpig_requirement` has two exclusive forms — create with `{ text }` (returns `r<n>`, status `open`; no id/status), update with `{ id: "r<n>", status }` (`status` required, `note` optional); mixing them is refused with a template.'
-    'On every new user message create an `r<n>`, then call `blackpig_start_task` with that `requirement`'
+    "Speak only when: the overall request is complete (final result, not one subtask), a decision is needed (ask_user_question / needs_user), or the user messaged."
+    '**Requirements**: create an `r<n>` per new user message, then call `blackpig_start_task` with that `requirement`; mark it `done` only when its result is ready.'
     # 2026-12-31 1.2.32：复用统一口径（只在任务需要其上下文时复用；报告够用就新派）。
     'for structural causes, a mode change, independent verification, or when the report is enough; a cold resume re-reads the whole history.'
-    'If the findings should outlive the worker, have it write the full report to a file and cite the path in OUT; remove the file when the task ends.'
     # 2026-12-30 1.2.31：brief 的 OUT 三选一 / 接力临时区 / 最后一跳送回收站 / report_limit 按任务自定。
     'the next hop reads them, not you'
-    'OUT:` pick one before dispatch — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary)'
-    'On the last hop, have the temp files sent to the Recycle Bin and report whether recycled; formal artifacts go to the formal directory.'
-    '`report_limit` is yours per task — relay e.g. 5–10 lines/600–1000 chars (example only).'
+    '`OUT:` pick one — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary)'
     '**Reuse only if the task needs its context.** Start a new worker'
-    'After five bounces, or two on the same gap, it has FAILED: stop and say which gap stayed open'
-    'malformed sections are refused (`brief-not-structured` / `input-paths-unparseable`) with a copyable template.'
+    'Five bounces, or two on the same gap → FAILED: stop and say which gap stayed open; only a passing report counts as done.'
     '**A subagent cannot ask the user**: `ask_user_question` rejects a delegated child (`DELEGATED_CALLER`); its questions ride in its report.'
+    'dispatch one with read capability to quote the matching original text (path + line numbers)'
     '**A claim of action requires an artifact**: `childSessionId`, write receipt, or command output; no artifact, no claim.'
 )
 $personaBanned = @(
@@ -1258,7 +1257,9 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'const catalog = await modelEffortCatalogOf(ctx, entry.provider, entry.model, signal)',
             'efforts = ` [efforts: ${ids.join(''|'')}${def}]`',
             '? `; default=${catalog.defaultEffort}`',
-            'lines.push(`${i + 1}. ${entry.provider}/${entry.model}${note}${efforts}`)',
+            'lines.push(`${i + 1}. ${entry.provider}/${entry.model}${note}${efforts}${capSuffix}`)',
+            'capabilityPoolTagOf(capLedger, { provider: entry.provider, model: entry.model })',
+            'const capSuffix = capTag === '''' ? '''' : ` ${capTag}`',
             'blackpig-roster-index',
             "return typeof sid === 'string' && sid !== '' ? 'sid:' + sid : agent",
             'storeRosterIndexText(agent, text)',
@@ -1954,7 +1955,7 @@ process.exit(failures === 0 ? 0 : 1)
             'Optional ADDITIONAL token limit (',
             'adds to the current limit, never resets used tokens',
 'Use after the worker asked for more budget (NEED +n: reason), or after a [BUDGET-WAKE]/[BUDGET-ALERT] when the work is still needed; amount ≤ justified need; the message must state the remaining items and what to cut.',
-            'A grant clears the stop and checkpoint state but never resets used tokens or the 3/10 soft-stop review counts.',
+            'A grant clears the stop/checkpoint state but never resets used tokens or the 3/10 soft-stop review counts; invalid values are refused with `budget-invalid` before any side effect.',
             # 2026-12-29 1.2.30：冷恢复成本提示（subtalk 回执 / budget_add 描述）+ 发送前预留/失败回滚。
             # 冷恢复文案本体在 blackpig-budget.mjs（coldResumeHintText），subtalk 只断言接线点。
             'A finished target cold-resumes by re-reading the full history; an add below that cost can be eaten before its first tool call — grant used+context+margin, or start a new worker.',
@@ -2174,7 +2175,7 @@ process.exit(failures === 0 ? 0 : 1)
             # 2026-12-18 q20 追加（用户批准）：受控工人提示只在黑猪树且工具面含 blackpig_scope 时生效；
             # 缩短后的 scope-required 报错必须保留命令占位、参数事实、只读/写入例与“不要原样重试”。
             'const SHELL_DESC_PREFIX = ''With 1 worker pwsh needs no declaration. When 2+ workers are active: blackpig_scope first for non-exempt shell: readOnly:true for reads, paths/dirs for writes; omitted uses = unlimited; re-declare next turn or when uses run out. ''',
-            'const SHELL_OPENING_HINT = ''With 1 worker pwsh needs no declaration. When 2+ workers are active: call blackpig_scope before a non-exempt pwsh call (omitted uses = unlimited; re-declare next turn or when uses run out).''',
+            'const SHELL_OPENING_HINT = ''With 1 worker pwsh needs no declaration. 2+ workers: blackpig_scope before a non-exempt pwsh call (omitted uses = unlimited; re-declare next turn or when uses run out).''',
             'if (isBlackpigTree(ctx, { agent }) !== true) return false',
             'function isRuntimeContextClearedEvent(event)',
             "source.form === 'snapshot'",
@@ -2487,12 +2488,15 @@ process.exit(failures === 0 ? 0 : 1)
             'export function isUserTurn(sessionId)',
             'export function markTurnToolUsed(sessionId)',
             'export function userTurnToolUsed(sessionId)',
-            'Waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and speak only when the result is ready.',
+            '[GATE] Active requirements: ',
             'Requirement ${id} created.',
+            'To finish: `blackpig_requirement({"id":"r5","status":"done"})` → `Requirement r5 is now done.`',
             '[GATE] New user request: call blackpig_requirement({ text }) first; start_task is refused without an open requirement.',
             'reuse it if the same; else call blackpig_requirement({ text }) first.',
-            '[GATE] No open requirement: Internal turn: waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and end; create one with blackpig_requirement({ text }).',
-            'Internal turn: waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and end.',
+            '[GATE] No open requirement: Internal turn: create one with blackpig_requirement({ text }).',
+            'Waiting for subagents is unnecessary — 0 text is fine; call tools and speak only when the result is ready.',
+            'Investigation is NOT back: do not answer, conclude, guess, or forecast while any worker is running. Speak only when the user must act; else wait.',
+            'If the findings should outlive the worker, have it write the full report to a file and cite the path in OUT; remove the file when the task ends.',
             'requirement-required',
             'requirement-unknown',
             'requirement-closed',
@@ -2652,7 +2656,7 @@ process.exit(failures === 0 ? 0 : 1)
     if ((Test-Path -LiteralPath $smPath -PathType Leaf) -and (Test-Path -LiteralPath $smClientPath -PathType Leaf)) {
         $smText = Get-Content -LiteralPath $smPath -Raw -Encoding UTF8
         $smClient = Get-Content -LiteralPath $smClientPath -Raw -Encoding UTF8
-        foreach ($needle in @('function isValueId(value)', 'isValueId(value.provider)', 'isValueId(value.model)', '!isId(record.sessionId)', '!isId(payload.sessionId)', 'isValueId(record.provider)', 'isValueId(record.model)', 'MAX_NOTE_LENGTH = 80', 'export async function readRootModelPool(ctx, sessionId)', "endpoint === 'set-pool'", 'set-pool requires sessionId and models', 'Supported endpoints are get, set, clear, set-pool, and set-selection.', 'poolSelection', 'set-selection requires sessionId and models', 'sessionPool: sessionPoolCopy(state, payload.sessionId)', 'const setSelection = (sessionId, models, validate)', 'sessionPoolCopy(next, sessionId)', 'selected model is not in the model pool')) {
+        foreach ($needle in @('function isValueId(value)', 'isValueId(value.provider)', 'isValueId(value.model)', '!isId(record.sessionId)', '!isId(payload.sessionId)', 'isValueId(record.provider)', 'isValueId(record.model)', 'MAX_NOTE_LENGTH = 80', 'export async function readRootModelPool(ctx, sessionId)', "endpoint === 'set-pool'", 'set-pool requires sessionId and models', 'Supported endpoints are get, set, clear, set-pool, and set-selection.', 'poolSelection', 'set-selection requires sessionId and models', 'sessionPool: sessionPoolCopy(state, payload.sessionId)', 'const setSelection = (sessionId, models, validate)', 'sessionPoolCopy(next, sessionId)', 'selected model is not in the model pool', 'FORMAT_VERSION = 3', 'MAX_PRICE = 100000', 'PRICE_CURRENCIES', 'function priceValueOf(value)', 'function priceOf(value)', "key === 'price'", 'existing?.price', 'priceCopy(entry.price)', 'samePrice(saved.price, model.price)', 'expected format version 1, 2 or 3', 'optional price {input?, output?, currency: USD|CNY} with 0-100000 numbers of at most 4 decimals.')) {
             if (-not $smText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-subagent-model.mjs 缺模型值校验 needle $needle") }
         }
         # 旧路径式校验不得再用于 provider/model。
@@ -2756,7 +2760,7 @@ process.exit(failures === 0 ? 0 : 1)
             'noteDraft',
             'poolEntryOfClient',
             '留句备注（给大脑参考，不是硬规则）',
-            '可多选模型：勾选与推理等级只对当前会话生效；备注全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。',
+            '可多选模型：勾选与推理等级只对当前会话生效；备注与单价全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。',
             '已选 ${activeDraft.length} 个模型',
             'const catalogPresent = key => !catalogShownReady || choiceByKey.has(key);',
             'const activeDraft = draft.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));',
@@ -2782,6 +2786,62 @@ process.exit(failures === 0 ? 0 : 1)
             'const savedPool = pool.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));'
         )) {
             if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 1.2.32 模型池 needle $needle") }
+        }
+        # 1.2.35 模型池单价：备注下方 .poolPrice 行（输入/输出单价 + 币种 USD/CNY），
+        # priceDraft 类比 noteDraft，保存前前端 NFKC/十进制校验，非法整批行内报错且不发请求。
+        foreach ($needle in @(
+            "const [priceDraft, setPriceDraft] = useState({});",
+            "const [priceError, setPriceError] = useState(null);",
+            'setPriceDraft(poolPriceDraftsOf(incoming))',
+            'setPriceDraft(poolPriceDraftsOf(pool))',
+            'setPriceDraft(poolPriceDraftsOf(globalModels))',
+            'const POOL_PRICE_MAX = 100000;',
+            "const POOL_PRICE_CURRENCIES = ['USD', 'CNY'];",
+            'const POOL_PRICE_DECIMAL = /^\d+(?:\.\d{1,4})?$/;',
+            "value.normalize('NFKC').trim()",
+            'function poolPriceTextOf(value)',
+            'function poolPriceOfDraft(draft)',
+            'function poolPriceDraftOf(entry)',
+            'function poolPriceDraftsOf(entries)',
+            'POOL_PRICE_INVALID_TEXT',
+            "const field = parsed.field === 'input' ? '输入单价' : parsed.field === 'output' ? '输出单价' : '币种';",
+            '`${field}无效（${entry.provider}/${entry.model}）：${POOL_PRICE_INVALID_TEXT}`',
+            "placeholder: '输入单价'",
+            "placeholder: '输出单价'",
+            '''aria-label'': `${name} 的输入单价`',
+            '''aria-label'': `${name} 的输出单价`',
+            '''aria-label'': `${name} 的币种`',
+            "h('option', { value: 'USD' }, 'USD'), h('option', { value: 'CNY' }, 'CNY')",
+            '${SLUG}-poolPrice',
+            '${SLUG}-poolPriceInput',
+            '${SLUG}-poolPriceCur',
+            '${SLUG}-poolPriceError',
+            "'data-pool-price': ref",
+            "'data-pool-price': choice.key",
+            "'data-pool-price-error': 'true'",
+            'const priceErrorFor = entry => {',
+            'setPriceError(message)',
+            'setPriceError(null)',
+            "!(busy || !(savedEntry !== undefined || checked)) && h('div', {",
+            "!(busy || !checked) && h('div', {",
+            'const setDraftPrice = (choice, patch) => {',
+            'const priceOf = (entry, key) => {',
+            '...(price !== undefined ? { price } : {}),'
+        )) {
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 1.2.35 单价 needle $needle") }
+        }
+        foreach ($legacy in @('备注全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。')) {
+            if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含 1.2.35 单价改前的旧提示 $legacy") }
+        }
+        # price 绝不允许进入名册/persona/[cap]/GATE 等模型可见面（提示零增字符、无重复）。
+        $pricePromptSurfaces = @('cordis.patch.yml', 'blackpig-roster.mjs', 'blackpig-task-list.mjs', 'blackpig-capabilities.mjs', 'subtalk.mjs')
+        foreach ($surface in $pricePromptSurfaces) {
+            $surfacePath = Join-Path $pkgDir $surface
+            if (-not (Test-Path -LiteralPath $surfacePath -PathType Leaf)) { continue }
+            $surfaceText = Get-Content -LiteralPath $surfacePath -Raw -Encoding UTF8
+            foreach ($banned in @('price', '单价')) {
+                if ($surfaceText.Contains($banned)) { [void]$worklogProblems.Add("$surface 不应把模型池单价写进提示面: $banned") }
+            }
         }
         # 2026-12-30 1.2.17 / q57 面板 v2：R 一级卡 + done 默认折叠一行摘要 + 展开已完成，
         # 子任务单行（状态点/✓ + q + 标题省略 + worker id8 + 预算胶囊 + ↗），
@@ -3062,7 +3122,7 @@ process.exit(failures === 0 ? 0 : 1)
             '|| record.stopped === true) return false',
             'deliverOverLimitReview(record)',
             'deliverOverLimitReview(coordinatorRecord)',
-            'Stop anytime with `NEED +n: reason` if more budget is needed.',
+            'Stop anytime with `NEED +n: reason` if more is needed.',
             'effective = input + cacheWrite + output + round(cacheRead × 0.02)',
             'if (selfRecord !== undefined && budgetOverLimit(selfRecord)) enforceStop(selfRecord)',
             'const STOP_REPORT_HEAD = /^(?:DONE|NEED\s*[+-]?\d|CAN-FINISH)\b/',
@@ -3079,10 +3139,9 @@ process.exit(failures === 0 ? 0 : 1)
             'export function budgetHintText(',
             'export function budgetContractText(record)',
             '(cached input ~1/50)',
-            'Estimate the work before starting; if it will exceed this budget, do not wait for a 100% stop — report `NEED +n: reason` at the next checkpoint.',
-            'do not broaden the task or add unrequested work — if more scope is needed, say so first.',
-            'Stop anytime if it is not enough; report `NEED +n: reason`',
-            'Checkpoints at 20/40/60/80/100%; at 80% deliver what OUT requires — file: current usable version; conclusion: conclusions + evidence + open items — and stop expanding scope; ',
+            'Estimate first; if it will exceed, do not wait for 100% — report `NEED +n: reason` at the next checkpoint.',
+            "Stay within the brief\'s scope; do not broaden or add unrequested work — say so first if more is needed.",
+            'Checkpoints at 20/40/60/80/100%; at 80% deliver the OUT items — file: current usable version; conclusion: conclusions + evidence + open items — and stop expanding scope; ',
             'at 100% tools are blocked — stop with DONE or NEED +n: reason.',
             'deliver what OUT requires now — file: current usable version; conclusion: conclusions + evidence + open items — ',
             'export function budgetSegmentMilestones(oldLimit, add)',
@@ -3721,7 +3780,14 @@ console.log('RESULT: PASS (live states=6 recover absent/idle=2 live-running=1 er
             'export function pruneCapabilityLedger(ledger, now = Date.now())',
             'export function writeCapabilityLedger(ledger, file)',
             'delivered=report received, not quality-verified',
-            '~/.dsh/blackpig-capabilities.json'
+            '~/.dsh/blackpig-capabilities.json',
+            # 1.2.35：bucket 去重 / n≥1 / 纯失败组 n/a / 耗时与 deadline / 池摘要。
+            'if (!isCount(n) || n < 1)',
+            'steps=n/a calls=n/a | eff/step=n/a | burn=n/a',
+            'export function capabilityPoolTagOf(ledger, { provider, model, now = Date.now() } = {})',
+            'elapsedMedianMs',
+            'deadlineHits',
+            'dur=${Math.round(summary.elapsedMedianMs / 60000)}m dl='
         )) {
             if (-not $capAssertText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-capabilities.mjs 缺 $needle") }
         }
@@ -3737,6 +3803,9 @@ console.log('RESULT: PASS (live states=6 recover absent/idle=2 live-running=1 er
             @('blackpig-roster.mjs', "from './blackpig-capabilities.mjs'"),
             @('blackpig-roster.mjs', 'noteCapabilityDispatch({'),
             @('blackpig-roster.mjs', 'capabilityLineFor({'),
+            @('blackpig-roster.mjs', 'capabilityPoolTagOf('),
+            @('blackpig-roster.mjs', 'readCapabilityLedger()'),
+            @('blackpig-roster.mjs', 'deadlineMs: resolvedDeadlineMs,'),
             @('blackpig-roster.mjs', 'cleanupCapabilitySession(id)'),
             @('blackpig-task-list.mjs', "import { outcomeOfStatus, settleCapability } from './blackpig-capabilities.mjs'"),
             @('blackpig-task-list.mjs', 'recordCapabilityOutcome({'),
@@ -3817,7 +3886,7 @@ console.log('RESULT: PASS (live states=6 recover absent/idle=2 live-running=1 er
             'the worker reads them, not you',
             'pick one before dispatch — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary)',
             'On the last hop, have the temp files sent to the Recycle Bin and report whether recycled; formal artifacts go to the formal directory.',
-            'set it per task — e.g. relay 5–10 lines/600–1000 chars (example only)',
+            'set it per task — e.g. relay 5–10 lines/600–1000 chars (example only); the worker gets a REPORT LIMIT line in its task text.',
             'Lead RESULT; one line/item; evidence = key numbers/file:line only; no raw logs/dumps; details yours.'
         )) {
             if (-not $tlOutText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-task-list.mjs 缺 1.2.31 工具说明/回执断言 $needle") }
@@ -3838,14 +3907,14 @@ console.log('RESULT: PASS (live states=6 recover absent/idle=2 live-running=1 er
         @('blackpig-budget.mjs', 'exhausted. Stop; no more tools; reply DONE or NEED +n: reason.', 'Stop work; no more tools'),
         @('blackpig-budget.mjs', 'stop; reply DONE or NEED +n: reason (no more tools).', 'Stop work; no more tools'),
         @('blackpig-budget.mjs', 'no DONE/NEED report in 60s — review, add budget, or decide.', 'no DONE/NEED report within 60s'),
-        @('blackpig-budget.mjs', 'Last 20%; ', 'Last 20% of this segment'),
-        @('blackpig-budget.mjs', 'you are hard-stopped at 100%; ', 'you will be hard-stopped at 100%;'),
+        @('blackpig-budget.mjs', 'deliver what OUT requires now — ', 'Last 20% of this segment'),
+        @('blackpig-budget.mjs', 'without budget_add you are hard-stopped at 100%; ', 'you will be hard-stopped at 100%;'),
         @('blackpig-budget.mjs', '(${rem} left). Pace; ', 'Pace the work;'),
         @('blackpig-msg-ack.mjs', 'unclaimed >${minutes} min.', 'unclaimed for over ${minutes} min.'),
         @('blackpig-msg-ack.mjs', 'state: runtime-context snapshot or blackpig_query({near:"*"}).', 'state is in the runtime-context snapshot, or blackpig_query'),
         @('blackpig-msg-ack.mjs', '(more unclaimed)', '(more unclaimed, not listed)'),
         @('blackpig-msg-ack.mjs', 'unclaimed = target has not started; "alert" = overdue', 'target has not started on your message'),
-        @('blackpig-ctx-reminder.mjs', '[CONTEXT-STATE] Context compacted / nearly full — memory may be unreliable. ', 'Context was compacted'),
+        @('blackpig-ctx-reminder.mjs', '[CONTEXT-STATE] Context compacted / nearly full — memory may be unreliable; ', 'Context was compacted'),
         @('blackpig-coverage-gate.mjs', 'call blackpig_requirement (new user request), blackpig_start_task (new task), or blackpig_progress_update (continuing) first.', 'call blackpig_start_task (new) or blackpig_progress_update (continuing) first.')
         @('blackpig-roster.mjs', 'you cannot edit those files yourself; stay quiet', 'Tell the user what you dispatched')
         @('blackpig-task-list.mjs', 'soft limit: at 100% the next tool call is blocked (never interrupts/truncates; alert after 60s).', 'soft limit, never auto-stops.')
@@ -3950,8 +4019,10 @@ try {
   for (let i = 0; i < 4100; i += 1) manySamples.push({ key: 'k' + i, at: now - i, provider: 'p', model: 'm', effort: '', bucket: 'mid', outcome: 'delivered', tokens: {}, speed: {} })
   const manyPruned = cap.pruneCapabilityLedger({ samples: manySamples }, now)
   ok(manyPruned.samples.length === 4096 && manyPruned.samples.every((s) => s.key !== 'k4096' && s.key !== 'k4099'), 'c: prune caps samples at 4096 newest')
-  const badN2 = cap.renderCapabilityLine({ ...summary, n: 2, deliveredPct: 100, counts: { 'delivered': 2, 'empty-report': 0, timeout: 0, failed: 0, 'read-error': 0 } })
-  ok(badN2.ok === false && badN2.error === 'n<3', 'd: render rejects n=2')
+  const goodN2 = cap.renderCapabilityLine({ ...summary, n: 2, deliveredPct: 100, counts: { 'delivered': 2, 'empty-report': 0, timeout: 0, failed: 0, 'read-error': 0 } })
+  ok(goodN2.ok === true && goodN2.line.includes(' | n=2 |'), 'd: render accepts n=2 (n≥1 shown)')
+  const badN0 = cap.renderCapabilityLine({ ...summary, n: 0, deliveredPct: 0, counts: { 'delivered': 0, 'empty-report': 0, timeout: 0, failed: 0, 'read-error': 0 } })
+  ok(badN0.ok === false && badN0.error === 'n<1', 'd: render rejects n=0')
   const badSum = cap.renderCapabilityLine({ ...summary, counts: { ...summary.counts, delivered: 2 } })
   ok(badSum.ok === false && badSum.error === 'outcome counts sum != n', 'd: render rejects counts sum != n')
   const fileB = join(dir, 'ledger-b.json')
@@ -3961,8 +4032,9 @@ try {
   }
   const shortWarns = []
   const shortLine = cap.capabilityLineFor({ sessionId: 's-short-b', provider: 'p', model: 'shortmodel', effort: 'high', bucket: 'mid', now: now + 300, file: fileB, warn: (m) => shortWarns.push(String(m)) })
-  ok(shortLine === '', 'd: capabilityLineFor hides n=2 line')
-  ok(shortWarns.some((m) => m.includes('pre-display self-check')), 'd: capabilityLineFor warns on hidden line')
+  ok(shortLine.startsWith('[cap] p/shortmodel/high | bucket=mid | n=2'), 'd: capabilityLineFor shows n=2 line')
+  ok(shortWarns.length === 0, 'd: n=2 line has no self-check warn')
+  ok(cap.capabilityLineFor({ sessionId: 's-short-b', provider: 'p', model: 'nomodel', effort: 'high', bucket: 'mid', now: now + 300, file: fileB }) === '', 'd: model without samples hides line')
   const mkS = (model, i, steps) => ({ key: model + '|' + i, at: now - 2000 + i, provider: 'p', model, effort: '', bucket: 'mid', outcome: 'delivered', steps, toolCalls: 0, modelCalls: steps, tokens: { effective: 100 }, budgetLimit: 100000, speed: {}, softStop: 0, budgetAdds: 0 })
   const eLedger = { samples: [
     mkS('mA', 1, 2), mkS('mA', 2, 4), mkS('mA', 3, 6),
@@ -3975,6 +4047,43 @@ try {
   ok(sumB !== null && sumB.n === 3 && sumB.counts.delivered === 3, 'e: model B n/counts')
   ok(sumA !== null && Math.abs(sumA.stepsMult - 0.2) < 1e-9, 'e: model A baseline uses global same-bucket median (0.2)')
   ok(sumB !== null && Math.abs(sumB.stepsMult - 1) < 1e-9, 'e: model B baseline uses global same-bucket median (1)')
+  // 1.2.35 能力卡：纯失败组 / bucket 去重 / 耗时与 deadline / 池摘要 / 旧样本兼容。
+  const fileC = join(dir, 'ledger-c.json')
+  for (let i = 1; i <= 3; i += 1) {
+    cap.noteCapabilityDispatch({ childId: 'fail1', sessionId: 's-fail', taskId: 'q' + i, roundId: 'r' + i, provider: 'p', model: 'failmodel', effort: 'high', tokenLimit: 100000, dispatchedAt: now - 600000 + i * 1000, deadlineMs: 120000 })
+    const settledFail = cap.settleCapability({ childId: 'fail1', roundId: 'r' + i, taskId: 'q' + i, outcome: i === 1 ? 'timeout' : (i === 2 ? 'failed' : 'empty-report'), at: now - 600000 + i * 1000 + (i === 1 ? 180000 : 60000), file: fileC, stats: { budgetLimit: 100000 } })
+    ok(settledFail.ok === true, 'f: pure-failure settle ok r' + i)
+  }
+  const failSummary = cap.capabilitySummaryOf(cap.readCapabilityLedger(fileC), { provider: 'p', model: 'failmodel', effort: 'high', bucket: 'mid', now: now + 10 })
+  ok(failSummary !== null && failSummary.n === 3 && failSummary.counts.delivered === 0 && failSummary.deliveredPct === 0, 'f: pure-failure summary n/delivered')
+  ok(failSummary.counts.timeout === 1 && failSummary.counts.failed === 1 && failSummary.counts['empty-report'] === 1, 'f: pure-failure outcome counts')
+  ok(failSummary.stepsMult === null && failSummary.burn === null && failSummary.effPerStep === null, 'f: pure-failure uncomputable fields null')
+  ok(failSummary.elapsedMedianMs === 60000 && failSummary.deadlineHits === 1, 'f: elapsed median + deadline hit count')
+  ok(cap.readCapabilityLedger(fileC).samples.every((s) => s.deadlineMs === 120000 && s.elapsed > 0), 'f: sample deadlineMs/elapsed recorded')
+  const failLine = cap.renderCapabilityLine(failSummary)
+  ok(failLine.ok === true && failLine.line.includes(' | n=3 | delivered=0%') && failLine.line.includes('timeout=1 failed=1 read-error=0'), 'f: pure-failure line renders n/delivered/counts')
+  ok(failLine.line.includes('steps=n/a calls=n/a | eff/step=n/a | burn=n/a') && failLine.line.includes('dur=1m dl=1'), 'f: pure-failure n/a + dur/dl')
+  ok(cap.capabilityLineFor({ sessionId: 's-fail', provider: 'p', model: 'failmodel', effort: 'high', bucket: 'mid', now: now + 10, file: fileC }) === failLine.line, 'f: capabilityLineFor shows pure-failure group')
+  const fileD = join(dir, 'ledger-d.json')
+  for (let i = 1; i <= 3; i += 1) {
+    cap.noteCapabilityDispatch({ childId: 'bk1', sessionId: 's-bk', taskId: 'q' + i, roundId: 'r' + i, provider: 'p', model: 'bucketmodel', effort: 'high', tokenLimit: 100000, dispatchedAt: now - 5000, deadlineMs: 60000 })
+    cap.settleCapability({ childId: 'bk1', roundId: 'r' + i, taskId: 'q' + i, outcome: 'reported', at: now - 5000 + 60000 * i, file: fileD, stats: { budgetLimit: 100000, steps: 4, toolCalls: 4, modelCalls: 4, tokens: { effective: 1000 } } })
+  }
+  cap.noteCapabilityDispatch({ childId: 'bk2', sessionId: 's-bk', taskId: 'q9', roundId: 'r9', provider: 'p', model: 'bucketmodel', effort: 'high', tokenLimit: 500000, dispatchedAt: now - 5000, deadlineMs: 60000 })
+  cap.settleCapability({ childId: 'bk2', roundId: 'r9', taskId: 'q9', outcome: 'reported', at: now + 55000, file: fileD, stats: { budgetLimit: 500000, steps: 4, toolCalls: 4, modelCalls: 4, tokens: { effective: 1000 } } })
+  const bkMid = cap.capabilityLineFor({ sessionId: 's-bk', provider: 'p', model: 'bucketmodel', effort: 'high', bucket: 'mid', now: now + 60000, file: fileD })
+  const bkLarge = cap.capabilityLineFor({ sessionId: 's-bk', provider: 'p', model: 'bucketmodel', effort: 'high', bucket: 'large', now: now + 60000, file: fileD })
+  const bkMidAgain = cap.capabilityLineFor({ sessionId: 's-bk', provider: 'p', model: 'bucketmodel', effort: 'high', bucket: 'mid', now: now + 60000, file: fileD })
+  ok(bkMid.startsWith('[cap] p/bucketmodel/high | bucket=mid') && bkLarge.startsWith('[cap] p/bucketmodel/high | bucket=large'), 'g: same identity different buckets each shown')
+  ok(bkMidAgain === '', 'g: same identity same bucket deduped')
+  const legacySummary = cap.capabilitySummaryOf({ samples: [{ key: 'legacy', at: now, provider: 'p', model: 'legacy', effort: '', bucket: 'mid', outcome: 'delivered', steps: 4, toolCalls: 4, modelCalls: 4, tokens: { effective: 100 }, budgetLimit: 100000, speed: {} }] }, { provider: 'p', model: 'legacy', effort: '', bucket: 'mid', now: now + 10 })
+  ok(legacySummary !== null && legacySummary.n === 1 && legacySummary.deadlineHits === 0 && legacySummary.elapsedMedianMs === null, 'h: legacy sample without deadlineMs aggregates safely')
+  ok(cap.renderCapabilityLine(legacySummary).ok === true, 'h: legacy sample renders')
+  const poolLedger = cap.readCapabilityLedger(fileD)
+  const poolTag = cap.capabilityPoolTagOf(poolLedger, { provider: 'p', model: 'bucketmodel', now: now + 60000 })
+  ok(poolTag.startsWith('[cap n=3 del=100%') && poolTag.includes('burn=') && poolTag.length <= 55, 'i: pool tag picks bucket with most samples (mid n=3)')
+  ok(cap.capabilityPoolTagOf(poolLedger, { provider: 'p', model: 'onlytwo', now: now + 60000 }) === '', 'i: pool tag empty without a ≥3-sample bucket')
+  ok(cap.capabilityPoolTagOf(cap.readCapabilityLedger(fileC), { provider: 'p', model: 'failmodel', now: now + 10 }) === '[cap n=3 del=0%]', 'i: pool tag omits burn when nothing delivered')
   const delivery = roster.__testRosterIndexDeliveryOf
   const visible = roster.__testRosterIndexVisibleForQuery
   const mk = (events) => ({ session: { surface: { nodes: events.map((_, i) => i + 1) }, eventAt: (seq) => events[seq - 1] } })
@@ -4087,6 +4196,227 @@ try {
         if ($cpExit -ne 0 -or $cpPass -eq 0) {
             $cpTail = (@($cpOut | Select-Object -Last 3) -join ' | ')
             [void]$worklogProblems.Add("能力卡/名册只投一次探针失败（node exit $cpExit）: $cpTail")
+        }
+    }
+
+    # 1.2.35 模型池单价 白盒探针（隔离临时 HOME；覆盖新旧格式迁移、价格校验与整批原子拒绝）。
+    $priceModelPath = Join-Path $pkgDir 'blackpig-subagent-model.mjs'
+    if (Test-Path -LiteralPath $priceModelPath -PathType Leaf) {
+        $priceProbe = @'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const [modelPath] = process.argv.slice(2)
+const mod = await import(pathToFileURL(modelPath).href)
+const { FORMAT, FORMAT_VERSION, CHANNEL } = mod
+let checks = 0
+const ok = (cond, label) => { assert.ok(cond, label); checks += 1 }
+
+const homes = []
+const freshHome = () => {
+  const h = mkdtempSync(join(tmpdir(), 'bp-price-'))
+  homes.push(h)
+  return h
+}
+let home = freshHome()
+let handle
+const storePathOf = h => join(h, 'data', 'dsh-blackpig-mode', 'subagent-models', 'overrides.json')
+const sessions = new Map([['root1', { header: { id: 'root1' } }]])
+function mount(h) {
+  home = h
+  const handlers = new Map()
+  const ctx = {
+    get(name) {
+      if (name === 'dshHomePath') return (...parts) => join(home, ...parts)
+      if (name === 'sessions') return { get: id => sessions.get(id) }
+      if (name === 'agentPresets') return { presetForSession: () => 'blackpigmodel' }
+      return undefined
+    },
+    inject(_deps, cb) {
+      cb({
+        connection: { rpc: { handle(channel, handler) { handlers.set(channel, handler) } } },
+        effect(fn) { fn() },
+      })
+    },
+    effect(fn) { fn() },
+    on() {},
+    emit() {},
+    logger: { warn() {} },
+  }
+  mod.apply(ctx)
+  handle = handlers.get(CHANNEL)
+}
+const call = async (endpoint, payload) => handle(endpoint, payload)
+const setPool = async (models) => call('set-pool', { sessionId: 'root1', models })
+const valid = async (models, label) => {
+  const res = await setPool(models)
+  ok(res.ok === true, label + ': expected ok, got ' + JSON.stringify(res))
+}
+const invalid = async (models, label) => {
+  const res = await setPool(models)
+  ok(res.ok === false && res.error.code === 'invalid-request', label + ': expected invalid-request, got ' + JSON.stringify(res))
+}
+
+try {
+  mount(home)
+  ok(FORMAT_VERSION === 3, 'FORMAT_VERSION is 3')
+  ok(typeof handle === 'function', 'RPC handler registered')
+
+  // Empty: absent price and both-empty price are omitted.
+  await valid([{ provider: 'p', model: 'm' }], 'no price accepted')
+  let g = await call('get', { sessionId: 'root1' })
+  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].price === undefined, 'no price stays absent')
+  await valid([{ provider: 'p', model: 'm' }], 'empty draft still omits price')
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.value.pool[0].price === undefined, 'omitted price is not stored as empty object')
+
+  // Zero is a real value.
+  await valid([{ provider: 'p', model: 'm', price: { input: 0, output: 0, currency: 'USD' } }], 'zero price accepted')
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.value.pool[0].price.input === 0 && g.value.pool[0].price.output === 0 && g.value.pool[0].price.currency === 'USD', 'zero price round-trips')
+  ok(JSON.parse(readFileSync(storePathOf(home), 'utf8')).version === 3, 'written format version is 3')
+
+  // Decimal with 4 places and the upper bound.
+  await valid([{ provider: 'p', model: 'm', price: { input: 0.0001, output: 100000, currency: 'CNY' } }], '4-decimal and max accepted')
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.value.pool[0].price.input === 0.0001 && g.value.pool[0].price.output === 100000 && g.value.pool[0].price.currency === 'CNY', 'decimal/max round-trip')
+
+  // Known-good pool, then every invalid case must reject the batch and leave
+  // both the file and the in-memory pool intact.
+  await valid([{ provider: 'p', model: 'm', note: 'keep note', price: { input: 1.25, output: 2.5, currency: 'USD' } }], 'good pool with note+price accepted')
+  const goodBytes = readFileSync(storePathOf(home), 'utf8')
+  const bads = [
+    [{ provider: 'p', model: 'm', price: { input: 0.00001, output: 1, currency: 'USD' } }, '5 decimals input'],
+    [{ provider: 'p', model: 'm', price: { input: 1, output: 12.12345, currency: 'USD' } }, '5 decimals output'],
+    [{ provider: 'p', model: 'm', price: { input: -1, output: 1, currency: 'USD' } }, 'negative'],
+    [{ provider: 'p', model: 'm', price: { input: NaN, output: 1, currency: 'USD' } }, 'NaN'],
+    [{ provider: 'p', model: 'm', price: { input: 1, output: Infinity, currency: 'USD' } }, 'Infinity'],
+    [{ provider: 'p', model: 'm', price: { input: 1e-7, output: 1, currency: 'USD' } }, 'scientific number'],
+    [{ provider: 'p', model: 'm', price: { input: '1e3', output: 1, currency: 'USD' } }, 'scientific string'],
+    [{ provider: 'p', model: 'm', price: { input: '１００', output: 1, currency: 'USD' } }, 'full-width digits string'],
+    [{ provider: 'p', model: 'm', price: { input: '1,000', output: 1, currency: 'USD' } }, 'thousands separator string'],
+    [{ provider: 'p', model: 'm', price: { input: '一百', output: 1, currency: 'USD' } }, 'Chinese numeral string'],
+    [{ provider: 'p', model: 'm', price: { input: 100000.1, output: 1, currency: 'USD' } }, 'over range'],
+    [{ provider: 'p', model: 'm', price: { input: 100001, output: 1, currency: 'USD' } }, 'over max'],
+    [{ provider: 'p', model: 'm', price: { input: 1, output: 1, currency: 'EUR' } }, 'bad currency'],
+    [{ provider: 'p', model: 'm', price: { input: 1, output: 1 } }, 'missing currency'],
+    [{ provider: 'p', model: 'm', price: { currency: 'USD' } }, 'empty price object'],
+    [{ provider: 'p', model: 'm', price: { input: undefined, output: undefined, currency: 'USD' } }, 'empty both numbers'],
+    [{ provider: 'p', model: 'm', price: { input: 1, currency: 'USD', extra: 1 } }, 'price extra key'],
+    [{ provider: 'p', model: 'm', price: [1, 2] }, 'price array'],
+    [{ provider: 'p', model: 'm', price: { input: '100', currency: 'USD' } }, 'numeric string'],
+    [{ provider: 'p', model: 'm', price: { input: -0, currency: 'USD' } }, 'negative zero'],
+    [{ provider: 'p', model: 'm', price: { input: 1, output: 1, currency: 'USD' } }, { provider: 'p', model: 'm', price: { input: 2, output: 2, currency: 'USD' } }, 'duplicate model'],
+    [{ provider: 'p', model: 'm', price: { input: 1, output: 1, currency: 'USD' } }, { provider: 'p', model: 'm', price: { input: 2, output: 2, currency: 'USD' } }, 'duplicate model with price'],
+  ]
+  for (const row of bads) {
+    const label = row[row.length - 1]
+    const models = row.slice(0, -1)
+    await invalid(models, label)
+    ok(readFileSync(storePathOf(home), 'utf8') === goodBytes, label + ': store untouched')
+  }
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.value.pool.length === 1 && g.value.pool[0].note === 'keep note' && g.value.pool[0].price.input === 1.25, 'failed batches left the pool unchanged')
+
+  // One bad price rejects the whole batch (zero partial write).
+  await invalid([
+    { provider: 'p', model: 'ok', price: { input: 1, currency: 'USD' } },
+    { provider: 'p', model: 'bad', price: { input: 0.00001, currency: 'USD' } },
+  ], 'mixed batch')
+  ok(readFileSync(storePathOf(home), 'utf8') === goodBytes, 'mixed batch: store untouched')
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.value.pool.length === 1 && g.value.pool[0].model === 'm', 'mixed batch: no partial pool write')
+
+  // set() preserves the existing note AND price.
+  let res = await call('set', { sessionId: 'root1', selection: { provider: 'p', model: 'm', reasoningEffort: 'high' } })
+  ok(res.ok === true, 'set accepted')
+  g = await call('get', { sessionId: 'root1' })
+  let entry = g.value.pool.find(x => x.provider === 'p' && x.model === 'm')
+  ok(entry.note === 'keep note' && entry.price.input === 1.25 && entry.price.output === 2.5 && entry.price.currency === 'USD' && entry.reasoningEffort === 'high', 'set() keeps note and price')
+
+  // A per-session selection never accepts or carries price; sessionPool still
+  // exposes the global informative price.
+  res = await call('set-selection', { sessionId: 'root1', models: [{ provider: 'p', model: 'm', price: { input: 9, currency: 'USD' } }] })
+  ok(res.ok === false && res.error.code === 'invalid-request', 'selection rejects price')
+  res = await call('set-selection', { sessionId: 'root1', models: [{ provider: 'p', model: 'm' }] })
+  ok(res.ok === true, 'selection without price accepted')
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.value.sessionPool.length === 1 && g.value.sessionPool[0].price !== undefined && g.value.sessionPool[0].price.input === 1.25, 'sessionPool carries global price')
+  ok(g.value.selection === null || g.value.selection.price === undefined, 'selection never carries price')
+
+  // v1 file: legacy single override upgrades into the pool without price.
+  const homeV1 = freshHome()
+  mkdirSync(join(homeV1, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
+  writeFileSync(storePathOf(homeV1), JSON.stringify({
+    format: FORMAT, version: 1,
+    selected: [{ sessionId: 'root1', provider: 'p', model: 'm', reasoningEffort: 'high' }], seen: [],
+  }), 'utf8')
+  mount(homeV1)
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].model === 'm' && g.value.pool[0].price === undefined, 'v1 store reads and upgrades without price')
+
+  // v2 file without price: reads normally, then set() migrates it to v3 keeping the note.
+  const homeV2 = freshHome()
+  mkdirSync(join(homeV2, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
+  writeFileSync(storePathOf(homeV2), JSON.stringify({
+    format: FORMAT, version: 2, selected: [], seen: [],
+    pool: [{ provider: 'p', model: 'm', note: 'old note' }], poolSelection: {},
+  }), 'utf8')
+  mount(homeV2)
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].note === 'old note' && g.value.pool[0].price === undefined, 'v2 store without price reads')
+  res = await call('set', { sessionId: 'root1', selection: { provider: 'p', model: 'm' } })
+  ok(res.ok === true, 'v2 store set accepted')
+  const migrated = JSON.parse(readFileSync(storePathOf(homeV2), 'utf8'))
+  ok(migrated.version === 3 && migrated.pool[0].note === 'old note' && migrated.pool[0].price === undefined, 'v2 migrates to v3 keeping the note')
+
+  // v3 file with price reads back.
+  const homeV3 = freshHome()
+  mkdirSync(join(homeV3, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
+  writeFileSync(storePathOf(homeV3), JSON.stringify({
+    format: FORMAT, version: 3, selected: [], seen: [],
+    pool: [{ provider: 'p', model: 'm', price: { input: 3.5, output: 7, currency: 'CNY' } }], poolSelection: {},
+  }), 'utf8')
+  mount(homeV3)
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.ok === true && g.value.pool[0].price.input === 3.5 && g.value.pool[0].price.output === 7 && g.value.pool[0].price.currency === 'CNY', 'v3 store with price reads')
+
+  console.log('RESULT: PASS (subagent-model price, checks=' + checks + ')')
+} finally {
+  for (const dir of homes) { try { rmSync(dir, { recursive: true, force: true }) } catch {} }
+}
+'@
+        $priceNode = Get-Command node -ErrorAction SilentlyContinue
+        if (-not $priceNode) {
+            [void]$worklogProblems.Add('模型池单价白盒探针无法执行：找不到 node')
+        } else {
+            $ppOut = New-Object System.Collections.ArrayList
+            $ppExit = -1
+            $oldPpEap = $ErrorActionPreference
+            $oldPpEnc = $OutputEncoding
+            try {
+                $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+                $ErrorActionPreference = 'Continue'
+                $priceProbe | & $priceNode.Source --input-type=module - $priceModelPath 2>&1 | ForEach-Object {
+                    if ($null -eq $_) { return }
+                    if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$ppOut.Add([string]$_.Exception.Message) }
+                    else { [void]$ppOut.Add([string]$_) }
+                }
+                $ppExit = $LASTEXITCODE
+            } catch {
+                [void]$ppOut.Add('调用异常: ' + $_.Exception.Message)
+            } finally {
+                $ErrorActionPreference = $oldPpEap
+                $OutputEncoding = $oldPpEnc
+            }
+            $ppPass = @($ppOut | Where-Object { $_ -match '^RESULT: PASS' }).Count
+            if ($ppExit -ne 0 -or $ppPass -eq 0) {
+                $ppTail = (@($ppOut | Select-Object -Last 3) -join ' | ')
+                [void]$worklogProblems.Add("模型池单价白盒探针失败（node exit $ppExit）: $ppTail")
+            }
         }
     }
 

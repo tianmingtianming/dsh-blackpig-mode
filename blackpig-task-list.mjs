@@ -2651,12 +2651,12 @@ export function gateTextFor(sessionId, options = {}) {
     if (open.length === 0) {
       return '[GATE] New user request: call blackpig_requirement({ text }) first; start_task is refused without an open requirement. Waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and speak only when the result is ready.'
     }
-    return `[GATE] New user request: ${open.map(summarize).join(', ')} — reuse it if the same; else call blackpig_requirement({ text }) first. Waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and speak only when the result is ready.`
+    return `[GATE] New user request: ${open.map(summarize).join(', ')} — reuse it if the same; else call blackpig_requirement({ text }) first. Waiting for subagents is unnecessary — 0 text is fine; call tools and speak only when the result is ready.`
   }
   if (open.length === 0) {
-  return '[GATE] No open requirement: Internal turn: waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and end; create one with blackpig_requirement({ text }).'
+  return '[GATE] No open requirement: Internal turn: create one with blackpig_requirement({ text }).'
   }
-  return `[GATE] Active requirements: ${open.map(summarize).join(', ')}. Internal turn: waiting for subagents or relaying progress is unnecessary — 0 text is fine; call tools and end.`
+  return `[GATE] Active requirements: ${open.map(summarize).join(', ')}. Internal turn.`
 }
 
 /**
@@ -3236,7 +3236,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           brief: {
             type: 'string',
-            description: 'REQUIRED self-contained brief with three sections: `TASK:` what to do; `INPUT:` one absolute path per line, or `none` — the worker reads them, not you; `OUT:` pick one before dispatch — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary); precise and verifiable, ask for no more. On the last hop, have the temp files sent to the Recycle Bin and report whether recycled; formal artifacts go to the formal directory. The worker cannot see this conversation. Missing sections → `brief-not-structured`; unparsable INPUT → `input-paths-unparseable`; both errors include a copyable template.',
+            description: 'REQUIRED self-contained brief with three sections: `TASK:` what to do; `INPUT:` one absolute path per line, or `none` — the worker reads them, not you; `OUT:` pick one before dispatch — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary); precise and verifiable, ask for no more. On the last hop, have the temp files sent to the Recycle Bin and report whether recycled; formal artifacts go to the formal directory. If the findings should outlive the worker, have it write the full report to a file and cite the path in OUT; remove the file when the task ends. The worker cannot see this conversation. Missing sections → `brief-not-structured`; unparsable INPUT → `input-paths-unparseable`; both errors include a copyable template.',
           },
           report_limit: {
             type: 'object',
@@ -3434,6 +3434,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
         '`blackpig_requirement({"text":"Refactor the parser"})` → `Requirement r5 created.` ' +
         'UPDATE: `{ "id": "r<n>", "status": "open|working|done|blocked", "note": "<optional>" }` (`status` required, `note` optional), e.g. ' +
         '`blackpig_requirement({"id":"r5","status":"working"})` → `Requirement r5 is now working.` ' +
+        'To finish: `blackpig_requirement({"id":"r5","status":"done"})` → `Requirement r5 is now done.` ' +
         'Mixing `text` with `id`/`status` is refused (`requirement-mode-conflict`): create with `{ text }`, update with `{ id, status }`. ' +
         'Errors list all problems at once with a template and change nothing. ' +
         'Every `blackpig_start_task` needs an open/working `requirement` r<n>.',

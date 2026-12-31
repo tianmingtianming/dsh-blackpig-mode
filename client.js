@@ -71,6 +71,11 @@ window.__ModuleLoader__.load({
       `.${SLUG}-poolCheck{flex:0 0 auto;margin:0}`,
       `.${SLUG}-poolEffort{flex:0 0 auto;max-width:92px;height:22px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
       `.${SLUG}-poolNote{box-sizing:border-box;flex:1 1 100%;min-width:0;height:24px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
+      // Optional per-model price row (informational only): sits under the note.
+      `.${SLUG}-poolPrice{display:flex;flex:1 1 100%;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0}`,
+      `.${SLUG}-poolPriceInput{box-sizing:border-box;flex:1 1 64px;min-width:0;height:24px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
+      `.${SLUG}-poolPriceCur{flex:0 0 auto;height:24px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
+      `.${SLUG}-poolPriceError{flex:1 1 100%;margin:0;padding:0 7px;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:16px;overflow-wrap:anywhere}`,
       `.${SLUG}-poolFoot{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:0 0 auto;padding:6px 7px 3px;border-top:1px solid var(--dsw-alias-border-l2,#2a3442);font-size:11px}`,
       `.${SLUG}-poolCount{flex:1 1 auto;min-width:0;color:var(--dsw-alias-label-tertiary)}`,
       `.${SLUG}-poolBtn{flex:0 0 auto;height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px;cursor:pointer}`,
@@ -214,7 +219,66 @@ window.__ModuleLoader__.load({
       const entry = { provider: value.provider, model: value.model };
       if (typeof value.reasoningEffort === 'string' && value.reasoningEffort !== '') entry.reasoningEffort = value.reasoningEffort;
       if (typeof value.note === 'string' && value.note.trim() !== '') entry.note = value.note.trim().slice(0, 80);
+      const price = value.price;
+      if (price !== null && typeof price === 'object' && !Array.isArray(price)
+        && (price.currency === 'USD' || price.currency === 'CNY')) {
+        const next = { currency: price.currency };
+        if (typeof price.input === 'number' && Number.isFinite(price.input)) next.input = price.input;
+        if (typeof price.output === 'number' && Number.isFinite(price.output)) next.output = price.output;
+        if (next.input !== undefined || next.output !== undefined) entry.price = next;
+      }
       return entry;
+    }
+
+    // Optional per-model price (global pool only, never per-session and never
+    // shown to the model). Input strings are NFKC-normalized, trimmed, and then
+    // accepted only as plain decimals: 0–100000 with at most 4 decimals. Both
+    // empty omits the price field entirely; 0 is a real value, not empty.
+    const POOL_PRICE_MAX = 100000;
+    const POOL_PRICE_CURRENCIES = ['USD', 'CNY'];
+    const POOL_PRICE_DECIMAL = /^\d+(?:\.\d{1,4})?$/;
+    const POOL_PRICE_INVALID_TEXT = '只能填 0–100000 的数字，最多 4 位小数（不接受负数、千分位、中文数字、货币符号或科学计数法）';
+
+    function poolPriceTextOf(value) {
+      if (typeof value !== 'string') return { ok: false };
+      const text = value.normalize('NFKC').trim();
+      if (text === '') return { ok: true, empty: true };
+      if (!POOL_PRICE_DECIMAL.test(text)) return { ok: false };
+      const number = Number(text);
+      if (!Number.isFinite(number) || number < 0 || number > POOL_PRICE_MAX) return { ok: false };
+      return { ok: true, value: number };
+    }
+
+    function poolPriceOfDraft(draft) {
+      if (draft === null || typeof draft !== 'object') return { ok: true };
+      const input = poolPriceTextOf(typeof draft.input === 'string' ? draft.input : '');
+      if (!input.ok) return { ok: false, field: 'input' };
+      const output = poolPriceTextOf(typeof draft.output === 'string' ? draft.output : '');
+      if (!output.ok) return { ok: false, field: 'output' };
+      if (input.empty && output.empty) return { ok: true };
+      const currency = draft.currency === undefined ? 'USD' : draft.currency;
+      if (!POOL_PRICE_CURRENCIES.includes(currency)) return { ok: false, field: 'currency' };
+      return {
+        ok: true,
+        price: {
+          ...(input.empty ? {} : { input: input.value }),
+          ...(output.empty ? {} : { output: output.value }),
+          currency,
+        },
+      };
+    }
+
+    function poolPriceDraftOf(entry) {
+      const price = entry !== null && typeof entry === 'object' ? entry.price : undefined;
+      return {
+        input: price !== null && typeof price === 'object' && typeof price.input === 'number' ? String(price.input) : '',
+        output: price !== null && typeof price === 'object' && typeof price.output === 'number' ? String(price.output) : '',
+        currency: price !== null && typeof price === 'object' && price.currency === 'CNY' ? 'CNY' : 'USD',
+      };
+    }
+
+    function poolPriceDraftsOf(entries) {
+      return Object.fromEntries(entries.map(entry => [pathOf(entry.provider, entry.model), poolPriceDraftOf(entry)]));
     }
 
     function selectionOf(value) {
@@ -1118,6 +1182,8 @@ window.__ModuleLoader__.load({
         const [sessionPool, setSessionPool] = useState([]);
         const [draft, setDraft] = useState([]);
         const [noteDraft, setNoteDraft] = useState({});
+        const [priceDraft, setPriceDraft] = useState({});
+        const [priceError, setPriceError] = useState(null);
         const [overrideLoaded, setOverrideLoaded] = useState(false);
         const [catalog, setCatalog] = useState(null);
         const [open, setOpen] = useState(false);
@@ -1178,6 +1244,8 @@ window.__ModuleLoader__.load({
           setSessionPool([]);
           setDraft([]);
           setNoteDraft({});
+          setPriceDraft({});
+          setPriceError(null);
           setPending(value => value + 1);
           call('get', { sessionId }).then(data => {
             if (!mounted.current || ticket !== readTicket.current) return;
@@ -1188,6 +1256,7 @@ window.__ModuleLoader__.load({
             setSessionPool(sessionIncoming);
             setDraft(sessionIncoming.map(entry => ({ ...entry })));
             setNoteDraft(Object.fromEntries(incoming.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : ''])));
+            setPriceDraft(poolPriceDraftsOf(incoming));
             setOverrideLoaded(true);
           }).catch(() => {
             if (mounted.current && ticket === readTicket.current) {
@@ -1559,22 +1628,54 @@ window.__ModuleLoader__.load({
           // (setPool keeps every surviving selection and override).
           const savedPool = pool.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));
           const globalKeys = new Set(savedPool.map(entry => pathOf(entry.provider, entry.model)));
+          // Prices are validated up front: any invalid value rejects the whole
+          // batch inline, with no request and no partial write.
+          const priceErrorFor = entry => {
+            const key = pathOf(entry.provider, entry.model);
+            if (!Object.prototype.hasOwnProperty.call(priceDraft, key)) return null;
+            const parsed = poolPriceOfDraft(priceDraft[key]);
+            if (parsed.ok) return null;
+            const field = parsed.field === 'input' ? '输入单价' : parsed.field === 'output' ? '输出单价' : '币种';
+            return `${field}无效（${entry.provider}/${entry.model}）：${POOL_PRICE_INVALID_TEXT}`;
+          };
+          for (const entry of [...savedPool, ...activeDraft]) {
+            const message = priceErrorFor(entry);
+            if (message !== null) {
+              setError(null);
+              setPriceError(message);
+              return;
+            }
+          }
+          const priceOf = (entry, key) => {
+            if (!Object.prototype.hasOwnProperty.call(priceDraft, key)) {
+              return entry.price !== null && typeof entry.price === 'object' ? { ...entry.price } : undefined;
+            }
+            const parsed = poolPriceOfDraft(priceDraft[key]);
+            return parsed.ok ? parsed.price : undefined;
+          };
           const globalModels = savedPool.map(entry => {
             const key = pathOf(entry.provider, entry.model);
             const note = Object.prototype.hasOwnProperty.call(noteDraft, key) ? noteOf(key) : (entry.note ?? '');
+            const price = priceOf(entry, key);
             return {
               provider: entry.provider, model: entry.model,
               ...(typeof entry.reasoningEffort === 'string' && entry.reasoningEffort !== '' ? { reasoningEffort: entry.reasoningEffort } : {}),
               ...(note !== '' ? { note } : {}),
+              ...(price !== undefined ? { price } : {}),
             };
           });
           for (const entry of activeDraft) {
             const key = pathOf(entry.provider, entry.model);
             if (globalKeys.has(key)) continue;
             const note = noteOf(key);
-            globalModels.push({ provider: entry.provider, model: entry.model, ...(note !== '' ? { note } : {}) });
+            const price = priceOf(entry, key);
+            globalModels.push({
+              provider: entry.provider, model: entry.model,
+              ...(note !== '' ? { note } : {}), ...(price !== undefined ? { price } : {}),
+            });
           }
           setError(null);
+          setPriceError(null);
           const ticket = ++saveTicket.current;
           readTicket.current += 1;
           setPending(value => value + 1);
@@ -1584,6 +1685,7 @@ window.__ModuleLoader__.load({
             if (!mounted.current || ticket !== saveTicket.current) return;
             setPool(globalModels.map(entry => ({ ...entry })));
             setNoteDraft(Object.fromEntries(globalModels.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : ''])));
+            setPriceDraft(poolPriceDraftsOf(globalModels));
             setSessionPool(selectionModels.map(entry => ({ ...entry })));
             setDraft(selectionModels.map(entry => ({ ...entry })));
             closeMenu();
@@ -1610,6 +1712,13 @@ window.__ModuleLoader__.load({
         };
         const setDraftNote = (choice, note) => {
           setNoteDraft(current => ({ ...current, [choice.key]: note }));
+        };
+        const setDraftPrice = (choice, patch) => {
+          setPriceDraft(current => ({
+            ...current,
+            [choice.key]: { input: '', output: '', currency: 'USD', ...(current[choice.key] ?? {}), ...patch },
+          }));
+          setPriceError(null);
         };
 
         // Mirrors the built-in selector's two-level choice semantics: picking
@@ -1718,7 +1827,27 @@ window.__ModuleLoader__.load({
                 type: 'text', className: `${SLUG}-poolNote`, placeholder: '留句备注（给大脑参考，不是硬规则）',
                 'aria-label': `${name} 的备注`, maxLength: 80, value: noteDraft[listed.key] ?? savedEntry?.note ?? '',
                 disabled: busy || !(savedEntry !== undefined || checked), onChange: event => setDraftNote({ key: listed.key }, event.target.value),
-              })));
+              }),
+              // Price row exists only where the note is editable; values are
+              // informational and never sent into any prompt.
+              !(busy || !(savedEntry !== undefined || checked)) && h('div', {
+                key: 'price', className: `${SLUG}-poolPrice`, 'data-pool-price': ref,
+              },
+              h('input', {
+                type: 'text', className: `${SLUG}-poolPriceInput`, placeholder: '输入单价', inputMode: 'decimal',
+                'aria-label': `${name} 的输入单价`, value: priceDraft[listed.key]?.input ?? '',
+                onChange: event => setDraftPrice({ key: listed.key }, { input: event.target.value }),
+              }),
+              h('input', {
+                type: 'text', className: `${SLUG}-poolPriceInput`, placeholder: '输出单价', inputMode: 'decimal',
+                'aria-label': `${name} 的输出单价`, value: priceDraft[listed.key]?.output ?? '',
+                onChange: event => setDraftPrice({ key: listed.key }, { output: event.target.value }),
+              }),
+              h('select', {
+                className: `${SLUG}-poolPriceCur`, 'aria-label': `${name} 的币种`,
+                value: priceDraft[listed.key]?.currency ?? 'USD',
+                onChange: event => setDraftPrice({ key: listed.key }, { currency: event.target.value }),
+              }, h('option', { value: 'USD' }, 'USD'), h('option', { value: 'CNY' }, 'CNY')))));
           }
           if (addGroups.length > 0) {
             poolNodes.push(h('div', { key: 'add-heading', className: `${SLUG}-heading`, role: 'presentation' }, '从模型目录添加'));
@@ -1748,7 +1877,25 @@ window.__ModuleLoader__.load({
                     type: 'text', className: `${SLUG}-poolNote`, placeholder: '留句备注（给大脑参考，不是硬规则）',
                     'aria-label': `${choice.name} 的备注`, maxLength: 80, value: noteDraft[choice.key] ?? '',
                     disabled: busy || !checked, onChange: event => setDraftNote(choice, event.target.value),
-                  }));
+                  }),
+                  !(busy || !checked) && h('div', {
+                    key: 'price', className: `${SLUG}-poolPrice`, 'data-pool-price': choice.key,
+                  },
+                  h('input', {
+                    type: 'text', className: `${SLUG}-poolPriceInput`, placeholder: '输入单价', inputMode: 'decimal',
+                    'aria-label': `${choice.name} 的输入单价`, value: priceDraft[choice.key]?.input ?? '',
+                    onChange: event => setDraftPrice(choice, { input: event.target.value }),
+                  }),
+                  h('input', {
+                    type: 'text', className: `${SLUG}-poolPriceInput`, placeholder: '输出单价', inputMode: 'decimal',
+                    'aria-label': `${choice.name} 的输出单价`, value: priceDraft[choice.key]?.output ?? '',
+                    onChange: event => setDraftPrice(choice, { output: event.target.value }),
+                  }),
+                  h('select', {
+                    className: `${SLUG}-poolPriceCur`, 'aria-label': `${choice.name} 的币种`,
+                    value: priceDraft[choice.key]?.currency ?? 'USD',
+                    onChange: event => setDraftPrice(choice, { currency: event.target.value }),
+                  }, h('option', { value: 'USD' }, 'USD'), h('option', { value: 'CNY' }, 'CNY'))));
               })));
           }
           if (poolNodes.length > 0) {
@@ -1756,11 +1903,17 @@ window.__ModuleLoader__.load({
           } else if (catalogShownReady) {
             menuItems.push(h('div', { key: 'empty', className: `${SLUG}-empty`, role: 'status' }, choices.length === 0 ? '暂无可用模型' : '没有匹配的模型。'));
           }
+          if (priceError) {
+            menuItems.push(h('p', {
+              key: 'pool-price-error', role: 'alert', 'data-pool-price-error': 'true',
+              className: `${SLUG}-poolPriceError`,
+            }, priceError));
+          }
           menuItems.push(h('div', { key: 'pool-foot', className: `${SLUG}-poolFoot` },
             h('span', { className: `${SLUG}-poolCount`, 'aria-live': 'polite' }, activeDraft.length === 0 ? '未选择模型' : `已选 ${activeDraft.length} 个模型`),
-            h('button', { key: 'cancel', type: 'button', className: `${SLUG}-poolBtn`, disabled: busy, onClick: () => { setDraft(sessionPool.map(entry => ({ ...entry }))); setNoteDraft(Object.fromEntries(pool.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : '']))); closeMenu(); } }, '取消'),
+            h('button', { key: 'cancel', type: 'button', className: `${SLUG}-poolBtn`, disabled: busy, onClick: () => { setDraft(sessionPool.map(entry => ({ ...entry }))); setNoteDraft(Object.fromEntries(pool.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : '']))); setPriceDraft(poolPriceDraftsOf(pool)); setPriceError(null); closeMenu(); } }, '取消'),
             h('button', { key: 'save', type: 'button', className: `${SLUG}-poolBtn ${SLUG}-poolSave`, disabled: busy || activeDraft.length === 0, onClick: () => { void savePool(); } }, '保存')));
-          menuItems.push(h('p', { key: 'pool-help', id: helpId, className: `${SLUG}-help` }, '可多选模型：勾选与推理等级只对当前会话生效；备注全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。'));
+          menuItems.push(h('p', { key: 'pool-help', id: helpId, className: `${SLUG}-help` }, '可多选模型：勾选与推理等级只对当前会话生效；备注与单价全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。'));
           if (panelRelocated) {
             menuItems.push(h('button', {
               key: 'session-panel', type: 'button', role: 'menuitem',
@@ -1879,6 +2032,8 @@ window.__ModuleLoader__.load({
                 refreshCatalog(false);
                 setDraft(sessionPool.map(entry => ({ ...entry })));
                 setNoteDraft(Object.fromEntries(pool.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : ''])));
+                setPriceDraft(poolPriceDraftsOf(pool));
+                setPriceError(null);
                 setPane('root');
                 setQuery('');
                 setHighlightedIndex(null);

@@ -67,8 +67,10 @@ import {
 import {
   bucketOfTokenLimit,
   capabilityLineFor,
+  capabilityPoolTagOf,
   cleanupCapabilitySession,
   noteCapabilityDispatch,
+  readCapabilityLedger,
 } from './blackpig-capabilities.mjs'
 // 批次 2（改动 11）：`blackpig_query` 的 `near` 模式直接读记账员的记录。
 // 这里 import 的是**叶子式**函数（`readWorklogOf` / `WORKLOG_TTL_MS` / `WORKLOG_ITEMS_MAX`，
@@ -1226,11 +1228,16 @@ const PTC_EXPLANATION = [
  * 名册里的 Model pool 段（首回合注入与 blackpig_query({refresh:true}) 共用同一渲染源）：
  * 逐条输出 1-based 序号 + provider/model + 用户备注 + 该模型可用 efforts。
  * 池读不到 ⇒ 空段；单模型 efforts 读不到 ⇒ 省略它的 efforts（不编造）。
+ * 行尾另附本地能力账本摘要 `[cap n=.. del=..% burn=..%]`：仅池内模型、且该模型有
+ * ≥3 样本的预算档才输出（档取样本数最多且 n≥3 的 bucket，见 capabilityPoolTagOf）；
+ * 账本读失败一律省略，不影响模型池本身。不在 GATE/pending-workers/budget 重复此摘要。
  */
 export async function modelPoolRosterLines(ctx, sessionId, signal) {
   const pool = await readRootModelPool(ctx, sessionId)
   if (!Array.isArray(pool) || pool.length === 0) return []
   const lines = ['Model pool (for model_index):']
+  let capLedger = null
+  try { capLedger = readCapabilityLedger() } catch { capLedger = null }
   for (let i = 0; i < pool.length; i++) {
     const entry = pool[i] ?? {}
     let efforts = ''
@@ -1245,7 +1252,12 @@ export async function modelPoolRosterLines(ctx, sessionId, signal) {
       }
     } catch { /* omit efforts when the catalog cannot be read */ }
     const note = typeof entry.note === 'string' && entry.note !== '' ? ` — ${entry.note}` : ''
-    lines.push(`${i + 1}. ${entry.provider}/${entry.model}${note}${efforts}`)
+    let capTag = ''
+    try {
+      if (capLedger !== null) capTag = capabilityPoolTagOf(capLedger, { provider: entry.provider, model: entry.model })
+    } catch { capTag = '' }
+    const capSuffix = capTag === '' ? '' : ` ${capTag}`
+    lines.push(`${i + 1}. ${entry.provider}/${entry.model}${note}${efforts}${capSuffix}`)
   }
   return lines
 }
@@ -1266,7 +1278,7 @@ function renderRows(rows) {
   }
 
   const lines = [
-    'Tool roster (A numbering: first-seen order across presets; a needed mode not listed: ask the user, never guess).',
+    'Tool roster (A numbering: first-seen order across presets; an unlisted needed mode: ask the user, never guess).',
     // 工具优先（用户要求）：初始名册只列全局工具编号 + 必要功能说明 + 可选技能索引，
     // 绝不出现任何模式行。选模式由 blackpig_query({match}) 依据所需编号程序化完成。
     '',
@@ -5157,6 +5169,7 @@ export function apply(ctx, config) {
               effort: reuseEffortCap ?? '',
               tokenLimit: budgetChoice.tokenLimit,
               dispatchedAt: reuseDispatchedAt,
+              deadlineMs: resolvedDeadlineMs,
             })
             reuseCapLine = capabilityLineFor({
               sessionId: callerSessionId,
@@ -5476,6 +5489,7 @@ export function apply(ctx, config) {
           effort: newEffortCap,
           tokenLimit: budgetChoice.tokenLimit,
           dispatchedAt: dispatchNow,
+          deadlineMs: resolvedDeadlineMs,
         })
         newCapLine = capabilityLineFor({
           sessionId: callerSessionId,

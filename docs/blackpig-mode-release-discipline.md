@@ -2,9 +2,12 @@
 
 # 黑猪模式插件发布纪律(dsh-blackpig-mode)
 
-本卡最近全文复核:2026-12-29 〔2026-12-29 改·事实〕
+本卡最近全文复核:2026-12-31 〔2026-12-31 改·事实〕
 
 现值按 `package.json`,`verify.ps1`,`tools\build-blackpig-tgz.mjs`,`CHANGELOG.md`,npm/gh 现查.改完按十二步发到 npm+GitHub,重装,重启验证;判据是逐文件 sha256,非 exit 0.
+
+## 工具入口
+发布用 `node tools\blackpig-release.mjs`（`--help` 自描述全部子命令）：先 `all --dry-run` 看计划，`check` 只读核对，执行 `all --yes`，重启需 `--authorize-restart`；十二步与铁律仍是判据，工具按其校验。 〔2026-12-31 改·事实〕
 
 ## 安装源与装后判据
 - 主安装源是 npm(`dsh.cmd plugin --profile desktop add dsh-blackpig-mode`);禁用本地 `file:`.npm 装入判据:registry `dist-tags.latest`(或显式版本)== 目标版本 == 落盘 version;GitHub URL 装入判据:URL 版本 == 目标版本 == 落盘 version.同 URL 换资产会 exit 0 但落盘旧内容,判据看落盘字节 / sha;GitHub URL 装时 lock integrity = 新 tgz sha512、落盘逐文件 sha == 本次所装源 tgz(`bad=0`)、`gh release view` digest == 本地 sha256.
@@ -15,6 +18,9 @@
 - desktop 已从 npm 重装 1.2.30:30 文件 sha 全一致、deps 22、bundles 33;`verify.ps1 -Profile desktop -StrictSizes` FAIL0/WARN0,`check.ps1` READY.**待用户重启生效**(重启前只能说已装入).
 - 装前 `dsh-verify` 基线条目漂移 279→298:用临时期望 298 复跑 PASS,官方 baseline 未改(2026-12-29 当次实测;条目数会变,现跑现查).
 - 1.2.30 新增点:冷恢复成本提示、`budget_add` 预留 / 回滚、`[BUDGET-ALERT]` 定时器清理(机制细节在插件本体、运行时自提示,本卡不复述). 〔2026-12-29 改·事实〕
+
+## 1.2.35 现状（2026-12-31，未发布）
+- 版本号 1.2.35；注入面精简 + 能力卡/模型池补强：persona 7,766 字符（10 段，末段追加 `[cap]`/Model pool 备注使用规则），`budgetContractText` 固定 593 字符 + token 上限十进制位数（5 位如 50000 为 598，limit=100 为 596）；能力卡按身份×预算档去重、n≥1、纯失败组渲染、样本 `deadlineMs`/`elapsed` 与 `dur/dl`、Model pool 行尾 `[cap …]`；`files[]` 30 项、字节表 31 项；`verify.ps1` 字节表与 persona/能力卡探针/模板/工具描述 needle 同批同步；模型池加可选单价栏（全局池 `price:{input?,output?,currency}`，`overrides.json` FORMAT_VERSION 2→3，兼容读 v1/v2/v3，旧版 ≤1.2.34 读新文件会因版本号/未知 `price` 键整份存储不可读，降级前须备份、移除 `price` 并把 `version` 改回 2；`price` 不进任何提示词；`verify.ps1` 新增单价白盒探针，离线 livetest FAIL0/WARN0/exit0；浏览器 UI 单价栏离线 e2e 11/11 PASS（2026-12-31，Chrome 无头 CDP），保存后 root 请求+工具 schema 45.6 万字符 leakCount=0；bp-e2e 40/40（测试侧过滤 reply OK 探针+更新断言，非插件回归），能力卡独立探针 6/6，差异盲测 12/12，persona 首请求 7,766 字符/10 段）。未发布、未安装、未重启、未改生产 profile；发布仍按十二步。 〔2026-12-31 改·事实〕
 
 ## 铁律
 1. 版本号唯一:先 bump `package.json` version;npm 同版本不可重发/覆盖.默认仅升末位 patch(未说明即默认),用户明确要求才升 minor/major;禁原地覆盖,同 URL 换资产,复用旧 tag;出问题修源码后默认再发 patch,不靠 `npm unpublish`.

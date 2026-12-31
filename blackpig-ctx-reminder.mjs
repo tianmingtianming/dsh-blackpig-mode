@@ -28,8 +28,8 @@ export const inject = []
 export const CTX_MARKER = '[CONTEXT-STATE]'
 /** 提醒正文（英文，逐字要求）。 */
 export const CTX_REMINDER_TEXT =
-  '[CONTEXT-STATE] Context compacted / nearly full — memory may be unreliable. '
-  + 'Verify with blackpig_query({search: "<keyword>"}).'
+  '[CONTEXT-STATE] Context compacted / nearly full — memory may be unreliable; '
+  + 'check blackpig_query({search: "<keyword>"}).'
 /** 注册的 context 名。 */
 export const CTX_CONTEXT_NAME = 'blackpig:context-state'
 

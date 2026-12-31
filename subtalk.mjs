@@ -699,11 +699,9 @@ export function apply(ctx, config) {
             description:
               `Optional ADDITIONAL token limit (\`{ token_limit: 1..${BUDGET_TOKEN_LIMIT_MAX} }\`): ` +
               'adds to the current limit, never resets used tokens; the new balance is appended to the message and receipt. ' +
-              'Soft limit: a 100% stop blocks the next tool call and alerts after 60s; it never interrupts or truncates. ' +
-              'A grant clears the stop and checkpoint state but never resets used tokens or the 3/10 soft-stop review counts. ' +
-              'A finished target cold-resumes by re-reading the full history; an add below that cost can be eaten before its first tool call — grant used+context+margin, or start a new worker. ' +
+              'A grant clears the stop/checkpoint state but never resets used tokens or the 3/10 soft-stop review counts; invalid values are refused with `budget-invalid` before any side effect. ' +
               'Use after the worker asked for more budget (NEED +n: reason), or after a [BUDGET-WAKE]/[BUDGET-ALERT] when the work is still needed; amount ≤ justified need; the message must state the remaining items and what to cut. ' +
-              'Invalid values are refused with `budget-invalid` before any side effect.',
+              'A finished target cold-resumes by re-reading the full history; an add below that cost can be eaten before its first tool call — grant used+context+margin, or start a new worker.',
             properties: {
               token_limit: { type: 'integer', minimum: 1, maximum: BUDGET_TOKEN_LIMIT_MAX },
             },

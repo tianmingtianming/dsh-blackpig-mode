@@ -27,7 +27,7 @@ export const inject = [];
 export const CHANNEL = '/blackpig-subagent-model';
 export const PANEL_CHANNEL = '/blackpig-session-panel';
 export const FORMAT = 'dsh-blackpig-mode/subagent-model-overrides';
-export const FORMAT_VERSION = 2;
+export const FORMAT_VERSION = 3;
 export const DATA_CATEGORY = 'data';
 export const CHANGED_EVENT = 'blackpig-subagent-model/changed';
 
@@ -35,6 +35,8 @@ const PRESET_ID = 'blackpigmodel';
 const MAX_ID_LENGTH = 256;
 const MAX_POOL_MODELS = 32;
 const MAX_NOTE_LENGTH = 80;
+const MAX_PRICE = 100000;
+const PRICE_CURRENCIES = ['USD', 'CNY'];
 // Root lookup follows persisted parentSession links only a bounded number of
 // hops. A normal delegation chain is much shorter; anything deeper falls back
 // to the direct parent rather than risking an unbounded or cyclic walk.
@@ -46,9 +48,51 @@ function modelKeyOf(provider, model) {
   return JSON.stringify([provider, model]);
 }
 
+// A pool price is informational only (never enters prompts or selections).
+// Numbers must be plain JSON decimals: finite, 0..100000, at most 4 decimals,
+// no negative zero and no exponent spelling. Currency is required and exact.
+function priceValueOf(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || Object.is(value, -0)) return false;
+  if (value < 0 || value > MAX_PRICE) return false;
+  const text = String(value);
+  if (/[eE]/.test(text)) return false;
+  const dot = text.indexOf('.');
+  return dot === -1 || text.length - dot - 1 <= 4;
+}
+
+function priceOf(value) {
+  if (!isRecord(value)) return null;
+  if (!Object.keys(value).every(key => key === 'input' || key === 'output' || key === 'currency')) return null;
+  if (!PRICE_CURRENCIES.includes(value.currency)) return null;
+  const price = { currency: value.currency };
+  for (const key of ['input', 'output']) {
+    if (value[key] !== undefined) {
+      if (!priceValueOf(value[key])) return null;
+      price[key] = value[key];
+    }
+  }
+  // Both numbers empty: the field is omitted instead of storing an empty price.
+  if (price.input === undefined && price.output === undefined) return null;
+  return price;
+}
+
+function priceCopy(price) {
+  if (!isRecord(price)) return undefined;
+  if (price.currency !== 'USD' && price.currency !== 'CNY') return undefined;
+  const copy = { currency: price.currency };
+  if (typeof price.input === 'number' && Number.isFinite(price.input)) copy.input = price.input;
+  if (typeof price.output === 'number' && Number.isFinite(price.output)) copy.output = price.output;
+  return copy.input === undefined && copy.output === undefined ? undefined : copy;
+}
+
+function samePrice(left, right) {
+  if (left === undefined || right === undefined) return left === right;
+  return left.currency === right.currency && left.input === right.input && left.output === right.output;
+}
+
 function poolEntryOf(value) {
   if (!isRecord(value)) return null;
-  if (!Object.keys(value).every(key => key === 'provider' || key === 'model' || key === 'reasoningEffort' || key === 'note')) return null;
+  if (!Object.keys(value).every(key => key === 'provider' || key === 'model' || key === 'reasoningEffort' || key === 'note' || key === 'price')) return null;
   if (!isValueId(value.provider) || !isValueId(value.model)) return null;
   if (value.reasoningEffort !== undefined
     && (typeof value.reasoningEffort !== 'string' || value.reasoningEffort.length === 0)) return null;
@@ -58,21 +102,31 @@ function poolEntryOf(value) {
     note = value.note.trim();
     if (note.length > MAX_NOTE_LENGTH || /[\u0000-\u001f\u007f]/.test(note)) return null;
   }
+  let price;
+  if (value.price !== undefined) {
+    price = priceOf(value.price);
+    if (price === null) return null;
+  }
   return {
     provider: value.provider,
     model: value.model,
     ...(typeof value.reasoningEffort === 'string' ? { reasoningEffort: value.reasoningEffort } : {}),
     ...(note !== undefined && note !== '' ? { note } : {}),
+    ...(price !== undefined ? { price } : {}),
   };
 }
 
 function poolCopy(state) {
-  return [...state.pool.values()].map(entry => ({
-    provider: entry.provider,
-    model: entry.model,
-    ...(typeof entry.reasoningEffort === 'string' ? { reasoningEffort: entry.reasoningEffort } : {}),
-    ...(typeof entry.note === 'string' && entry.note !== '' ? { note: entry.note } : {}),
-  }));
+  return [...state.pool.values()].map(entry => {
+    const price = priceCopy(entry.price);
+    return {
+      provider: entry.provider,
+      model: entry.model,
+      ...(typeof entry.reasoningEffort === 'string' ? { reasoningEffort: entry.reasoningEffort } : {}),
+      ...(typeof entry.note === 'string' && entry.note !== '' ? { note: entry.note } : {}),
+      ...(price !== undefined ? { price } : {}),
+    };
+  });
 }
 
 // One entry of a per-session pool selection: a model that must exist in the
@@ -126,11 +180,13 @@ function sessionPoolCopy(state, sessionId) {
   for (const entry of state.pool.values()) {
     const selected = chosen.get(modelKeyOf(entry.provider, entry.model));
     if (selected === undefined) continue;
+    const price = priceCopy(entry.price);
     out.push({
       provider: entry.provider,
       model: entry.model,
       ...(typeof selected.reasoningEffort === 'string' ? { reasoningEffort: selected.reasoningEffort } : {}),
       ...(typeof entry.note === 'string' && entry.note !== '' ? { note: entry.note } : {}),
+      ...(price !== undefined ? { price } : {}),
     });
   }
   return out;
@@ -281,9 +337,9 @@ function warn(ctx, message, error) {
 }
 
 function toStoredState(raw) {
-  if (!isRecord(raw) || raw.format !== FORMAT || (raw.version !== 1 && raw.version !== FORMAT_VERSION)
+  if (!isRecord(raw) || raw.format !== FORMAT || (raw.version !== 1 && raw.version !== 2 && raw.version !== FORMAT_VERSION)
     || !Array.isArray(raw.selected) || !Array.isArray(raw.seen)) {
-    throw new Error('expected format version 1 or 2');
+    throw new Error('expected format version 1, 2 or 3');
   }
   const allowedTop = raw.version === 1
     ? ['format', 'version', 'selected', 'seen']
@@ -692,9 +748,11 @@ export function apply(ctx) {
     };
     const key = modelKeyOf(entry.provider, entry.model);
     const existing = next.pool.get(key);
+    const keptPrice = priceCopy(existing?.price);
     next.pool.set(key, {
       ...entry,
       ...(typeof existing?.note === 'string' ? { note: existing.note } : {}),
+      ...(keptPrice !== undefined ? { price: keptPrice } : {}),
     });
     next.overrides.set(sessionId, entry);
   }, validate);
@@ -860,18 +918,18 @@ export function apply(ctx) {
     }
     if (endpoint === 'set-pool') {
       if (Object.keys(payload).length !== 2 || !Object.prototype.hasOwnProperty.call(payload, 'models')) {
-        return failure('invalid-request', 'set-pool requires sessionId and models: an array of {provider, model, optional reasoningEffort, optional note}.');
+        return failure('invalid-request', 'set-pool requires sessionId and models: an array of {provider, model, optional reasoningEffort, optional note, optional price}.');
       }
       const models = normalizePoolInput(payload.models);
       if (models === null) {
-        return failure('invalid-request', 'models: at most 32 unique provider/model entries; each allows provider, model, optional non-empty reasoningEffort, optional note <=80 chars.');
+        return failure('invalid-request', 'models: at most 32 unique provider/model entries; each allows provider, model, optional non-empty reasoningEffort, optional note <=80 chars, optional price {input?, output?, currency: USD|CNY} with 0-100000 numbers of at most 4 decimals.');
       }
       try {
         await setPool(models, next => {
           if (next.pool.size !== models.length) throw new Error('model pool was not persisted');
           for (const model of models) {
             const saved = next.pool.get(modelKeyOf(model.provider, model.model));
-            if (saved === undefined || saved.reasoningEffort !== model.reasoningEffort || (saved.note ?? '') !== (model.note ?? '')) {
+            if (saved === undefined || saved.reasoningEffort !== model.reasoningEffort || (saved.note ?? '') !== (model.note ?? '') || !samePrice(saved.price, model.price)) {
               throw new Error('model pool entry was not persisted');
             }
           }
