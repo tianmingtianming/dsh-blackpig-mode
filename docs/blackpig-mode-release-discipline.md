@@ -30,7 +30,15 @@
 - desktop 已从 npm 重装 1.2.37：deps 21、bundles 32（`dsh-chat-embed` 已由用户在另一操作中卸载，bundles/deps 同步移除，非本版变动、未恢复）、spec=`1.2.37`、落盘 31 文件逐文件 sha==仓库（bad=0）、`guard-v10.mjs` 218,834 B；`verify.ps1 -Profile desktop -StrictSizes` FAIL0/WARN0/exit0、`check.ps1` READY（FAIL0/WARN0/exit0）。**状态：已装入，待用户重启生效**（重启前只说已装入）。
 - 装后 `dsh-verify`：临时 baseline 297 条 PASS/exit0（官方 `tools\dsh-verify\baseline.json` sha256 `ed5e4d4201fd46a0e793d1a97a1ebc90de9c1cef504fe6d3ec6bd9c97ffe8b46` 未改）；装前 297 → 装后 297；临时 baseline sha256 `14f60ab1cb073530a2d75fc9d358f7430eec415e724b6242fec221d95503fa11`。
 - 功能：版本号 1.2.37；失败步骤门禁修复「重试原工具成功即清除」（同一协调者会话某工具成功结果按 sessionId 删除同工具失败条目；被豁免失败不误清；机制细节见 `docs/blackpig-six-dispatch-gates.md`）。 〔2027-01-01 改·事实〕
-- 1.2.38 未发版（无独立 release/tag/npm 条目），合入 1.2.39；1.2.39 截至 2027-01-01 仅文档同步，**未发布/未装入**（发布事实待十二步执行后回填）。 〔2027-01-01 改·事实〕
+- 1.2.38 未发版（无独立 release/tag/npm 条目），合入 1.2.39。 〔2027-01-01 改·事实〕
+
+## 1.2.39 发布事实（2027-01-01 实测；现行值按 profile / 包 / npm / gh 现查）
+- 源码 commit `004d1b6822`（HEAD）；annotated tag `v1.2.39`（`git cat-file -t`=`tag`，指向发布 commit，已推）；GitHub Release `v1.2.39` 非 draft/prerelease，资产 `dsh-blackpig-mode-1.2.39.tgz` sha256 `5e6571a5ae1390f9f622642d678dbd8b6aebd8a54e03e51f7109017576a59690`；npm `dsh-blackpig-mode@1.2.39` 已发一次，latest=1.2.39。
+- desktop 已从 npm 装入 1.2.39：31 文件 sha 与仓库/tgz 全一致（sha_mismatch=0）；`verify.ps1 -Profile desktop -StrictSizes` FAIL0/WARN0/exit0、`check.ps1` READY；已重启完成（`dsh-restart.ps1 -Force` done 2027-01-01 06:47），DSH 运行正常：Electron PID 59124（窗口 session-ce78594b…）、node server PID 67692 监听 127.0.0.1:28949（旧 1296 判据已过时）。
+- 装后 `dsh-verify`：临时 baseline 297 条 PASS（`evidence\baseline-temp-1.2.39-297.json`，entryCount=297，sha `4A5690E8…F3FE`）；官方 `tools\dsh-verify\baseline.json` 未改（178 B，entryCount=279，sha256 `ED5E4D42…8B46`）；279→297 为生产 profile cordis 顶层 id 20→26 的正常漂移；官方基线刷新待用户批准。
+- 基础设施：`tools\blackpig-release.mjs` 修复 Windows 调 `dsh.cmd` 引号 bug（`windowsVerbatimArguments`，备份 `evidence\blackpig-release.mjs.bak-before-cmdquote`），新增 `BLACKPIG_DSH_VERIFY_BASELINE` 传临时基线（未设保持原行为，备份 `.bak-before-temp-baseline`）。
+- app.asar：2027-01-01 复核仍为补丁版 sha256 `92436c380e5920a95934e471527dbcd7d9d10424331ca4558c799e7f551391e6`，原件备份 `tools\app-asar-sessionid-patch\backup\app.asar.d2be2659c803.orig`（sha `d2be2659…`）。
+- 收尾：post-restart-check 挂起进程已清；staging/pack/4 个 dsh-verify run 目录共 2558 文件+1824 目录已送回收站（manifest `tools\_bp-vhome\evidence\_bp-1.2.39-20270101\post-cleanup-manifest.json`，allAbsent=true）。 〔2027-01-01 改·事实〕
 
 ## 铁律
 1. 版本号唯一:先 bump `package.json` version;npm 同版本不可重发/覆盖.默认仅升末位 patch(未说明即默认),用户明确要求才升 minor/major;禁原地覆盖,同 URL 换资产,复用旧 tag;出问题修源码后默认再发 patch,不靠 `npm unpublish`.
