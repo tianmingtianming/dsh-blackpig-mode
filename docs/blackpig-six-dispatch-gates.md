@@ -2,11 +2,11 @@
 场景:核对黑猪派活/续派闸门、清单、待齐 worker、预算/用量指标/面板口径时读;历史见 records/blackpig-six-dispatch-gates-台账-2026.md.
 
 # 黑猪派活硬闸(dsh-blackpig-mode)
-本卡最近全文复核:2026-12-31(按工作区源码;版本/字节见 package.json、verify.ps1、blackpig-*.mjs)。〔2026-12-31 改·事实〕
+本卡最近全文复核: 2027-01-01(按工作区源码;版本/字节见 package.json、verify.ps1、blackpig-*.mjs)。〔2027-01-01 改·事实〕
 
 ## 一、入口与派活闸
 - 入口 blackpig_start_task 新派、一次一项;必填 items({text}->系统分配 q<n>,拒 0/多条与手填 id/task)、brief、requirement(open/working r<n>)、report_limit、budget.token_limit、deadlineMs、model_index,tools/reuse_worker 二选一(同传拒 dispatch-choice-conflict);reuse_worker 只收合法 UUID/8 位 id8,哨兵拒 reuse-worker-invalid。blackpig_requirement 建/改 r;send_to_subagent(agent_id+message)跟唯一未结任务(无 task-not-active,多条 task-ambiguous);progress_update 用 updates[{id:q<n>,status,note?}]。
-- brief 缺 TASK/INPUT/OUT 拒 brief-not-structured(只验格式);INPUT 有内容无绝对路径拒 input-paths-unparseable。失败分支:刚有工具失败,下次派活(start_task/send 文本)须含失败原文 entry.snippet 或 ≥16 连续字符(大小写/空白归一);缺/空 fail-closed;仅错误码/工具名不算;立刻重试同工具算已处理;豁免 ask_user_question、派活工具自身失败、blackpig_requirement、黑猪策略拒绝、ABORTED 系、权限拒绝码;违反拒 failure-not-delegated。坑:blackpig_file_info 查不存在路径 isError=false,不记失败。
+- brief 缺 TASK/INPUT/OUT 拒 brief-not-structured(只验格式);INPUT 有内容无绝对路径拒 input-paths-unparseable。失败分支:刚有工具失败,下次派活(start_task/send 文本)须含失败原文 entry.snippet 或 ≥16 连续字符(大小写/空白归一);缺/空 fail-closed;仅错误码/工具名不算;立刻重试原工具成功即按 sessionId 清除该工具失败条目(1.2.37 修,被豁免失败结果不算成功);豁免 ask_user_question、派活工具自身失败、blackpig_requirement、黑猪策略拒绝、ABORTED 系、权限拒绝码;违反拒 failure-not-delegated。坑:blackpig_file_info 查不存在路径 isError=false,不记失败。〔2027-01-01 改·事实〕
 - 复用:reuse_worker 只收合法 worker id(完整 UUID/8 位 id8)且只收空闲/已结束 worker;哨兵/乱串拒 reuse-worker-invalid;在跑 worker-busy、未结 worker-has-open-task、占用闸 reuse-task-occupancy-blocked、解析失败 reuse-id-unresolved、冷恢复缺 provider reuse-provider-unavailable;保留冻结模式;派发失败回滚已建 q、R.children 与 report limit 并抛 isError。〔2026-12-31 改·事实〕
 - 预算与软停:机制在插件本体(blackpig-budget.mjs),运行时自提示;文档只留设计结论——预算/软停靠机制不靠提示词。token_limit 正整数、显式必填无默认。deadlineMs<60000 取 60000,到点标 timeout、followup 一次 [TIMEOUT],不停 worker。 〔2026-12-29 改·事实〕
 - 模型/档位:model_index 为会话 Model pool 1 起索引(缺 model-index-required、越界 model-index-invalid);reasoning_effort 多档必填真实 id(缺 reasoning-effort-required、非法 reasoning-effort-invalid);超用户上限 effort-ceiling-exceeded/effort-ceiling-unverifiable,不静默降档;其余拒绝码见 blackpig-roster.mjs。

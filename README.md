@@ -42,8 +42,9 @@
 - **面板把状态说人话**：根会话右上标题栏有「会话」入口，点开显示已派活任务、worker 真实状态、token 用量 / 额度与 usage 缺失标记（不再显示依据 / 理由或明细 metrics）；原始请求只在任务台账内部用于关联，面板不显示该字段或请求正文。进行中、待派活、待用户、已暂缓、已回报·待验收、失败、超时、已完成、已放弃各有独立标签；空报告、回报异常、超时不会伪装成成功；超时只是「未回报」标记，worker 可能仍在运行，不会显示成已停止。每个 worker 行有「打开会话」按钮（走宿主界面导航打开该子会话，不发送消息、不中断、不调档）。摘要统一给未结、进行中任务、运行中 worker、超时标记 worker、已完成、已放弃六项计数。任务按显示分组排列：未决任务恒在已关闭（已完成/已放弃）之前，组内新建的在前；这只是一份显示副本，不改源顺序、ID、计数或存储。 〔2026-12-27 改·事实〕
 - **窄屏与拥挤时让位**：标题栏空间不足时，黑猪只缩小自己的入口（先变状态圆点，再在会挡住原生按钮时把自己的入口移到底部「子代理」菜单里的「会话面板」动作）；空间恢复自动回到标题栏，不隐藏或挪动其他按钮。展开面板后尺寸变化会重算位置，不重复挂载。
 
-### 现行口径（1.2.36，2026-12-31）
+### 现行口径（1.2.37，2027-01-01）
 
+- **1.2.37：失败步骤门禁「重试原工具成功即清除」修复**：`guard-v10.mjs` 的失败步骤账本原先只记失败、从不清账，协调者重试原工具成功后仍被 `failure-not-delegated` 拦住；现同一协调者会话某工具调用成功（`failureFrom(result)===undefined` 且不是 `isError` 错误结果、非豁免工具）时，按 `sessionId` 删除账本里 `entry.tool===toolName` 的条目（本会话×本工具）。被豁免的失败（权限拒绝/`ABORTED` 系/黑猪策略拒绝）不会误清；只记协调者、FIFO(5)/TTL(30min)/会话销毁清理、多会话隔离、`inspect` 只拦 `blackpig_start_task`/`blackpig_send_to_subagent`、brief 必须含失败原文 ≥16 连续字符与豁免表均不变。`verify.ps1` 新增白盒探针按 ①失败入账拒派→②同工具成功清除放行→③其他工具/会话仍拦→④豁免/非协调者不误删→⑤FIFO/TTL 保留 五组断言回归。
 - **1.2.36：模型池价格分 0–100（0=免费/无成本，取消 1.2.35 的精确单价栏）+ 能力指标绝对数 + persona 宗旨/规则**：`client.js` 在备注下方加入条目级可选「价格分 0–100（0=免费/无成本，100最贵；留空=未知）」输入（仅可编辑条目；回填/保存/行内错误同备注逻辑；NFKC+trim 后只接受 0–100 整数（0=免费/无成本；全角数字经 NFKC 归一后为合法，如 `２０`→20、`０`→0），拒负数/小数/>100/非数字/科学计数/中文；非法整批不发请求）；`blackpig-subagent-model.mjs` 白名单加 `priceScore`（同规则；0 合法保存/回填/保留，留空=未知不默认 0），`set()` 保留 `priceScore`+`note`，`set-selection` 不带价格分，`overrides.json` 写 `FORMAT_VERSION=4`，读取兼容 v1/v2/v3/v4（v3 旧 `price` 对象丢弃、v1/v2 无 `priceScore` 正常），写 v4 不带旧 price 对象；v4 文件若仍含旧 `price` 对象会 fail-closed（整份 `overrides.json` 不可读），手改/降级前须先移除；旧精确单价实现已取消，但价格分输入仍复用 `priceDraft`/`priceError` 同名变量；`set-pool` 仍拒绝旧 `price` 键（整批 `invalid-request` 零写入）；`blackpig-capabilities.mjs` 的 `steps`/`calls` 改为已交付样本绝对中位数（`steps=4 calls=7`），新增 `tok`（有效 token 中位数，<1000 整数 / ≥1000 用 k 一位小数）、`price`/`cost`（`cost=round(tok/1000×priceScore)`，无量纲，priceScore=0 时正常显示 `price=0`、tok 有效时 `cost=0`，缺一不显示且不把无 price 当 0）；`[cap]` 字段顺序固定（steps/calls → tok → price → cost → eff/step → burn，保留 burn/softstop/budgetAdds/dur/dl/speed/outcome）；名册 Model pool 行尾摘要 `[cap <bucket> n=.. del=..% tok=.. price=.. cost=.. speed=..]`（缺项省略、del=0 省 tok/cost、去 burn、仅 n≥3、≤90 字符、读失败省略），roster 传入该模型 `priceScore`；persona 原 `[cap]` 句替换为 Mission 宗旨 + 最终规则（9,270 字符，仍 10 段）；`verify.ps1` 同步 needle/白盒探针（priceScore 0–100 与 v1–v4、set-pool 旧 price 拒绝、tok/steps/calls/cost/pool tag 新格式、旧样本兼容、输入非法样例、提示面允许 price/cost 但禁 UI 文案/旧对象）。
 - **1.2.35：注入面精简 + 能力卡/模型池补强（不改工具名/参数）**：协调者 persona 9,182 → 7,766 字符（10 段，末段追加 `[cap]`/Model pool 备注使用规则）；预算契约 667 → 598 字符（固定文案 593 字符 + token 上限十进制位数：5 位如 50000 为 598、100 为 596；保留 N/缓存口径、先估算、不等 100% 即报 NEED、brain 续同一 q、守 brief 范围、20/40/60/80/100% 检查点、80% 交 OUT、100% 禁工具）；20/40/60/80% 提醒去重但保留 pct、used/limit/left、NEED 语法、80% OUT 三件套与无 budget_add 硬停说明；`[GATE]` 用户回合保留固定发言句、内部回合缩短，pending-workers 头保留“未回不结论/等用户动作”、CONTEXT-STATE、msg-ack legend、shell 开场提示、名册索引头与 `start_task` 的 `reuse_worker`/`report_limit` 字段、`budget_add` 描述去重；独立验收后补回全文落盘/清理、慢 worker 停机丢工作、派活后安静三条规则；例子审计补回 `blackpig_requirement({"id":"r5","status":"done"})` 示例、`never resets used tokens` 与 checkLine 的 “Stop anytime with `NEED +n: reason` if more is needed.”（详见 CHANGELOG 1.2.35）。
 - **1.2.34：重启后任务清单按 live 状态核对 worker**：重启后任务清单恢复与刷新（`blackpig_progress_update` 入口）按宿主 `agents` 服务的 live 状态核对 worker（与 `blackpig_query` 同源）：live idle 或查无此 agent ⇒ 恢复/降级为 `failed`（`[STALE-RUNNING]`、crashed/no report），不再显示 running、不阻断 answered；live running 或状态不可得/抛错 ⇒ 保持 running（保守，answered 仍被拦）。
@@ -62,11 +63,11 @@
 - **非黑猪树隔离（1.2.31）**：`blackpig-msg-ack.mjs` / `blackpig-watchdog.mjs` / `blackpig-worklog.mjs` / `blackpig-roster.mjs` 都先判 tree（自身或祖先 preset 为 `blackpigmodel` / `blackpig-worker` 才算，读不到一律当不是）；非黑猪会话零 `[MSG-STATE]` 注入、零 settle-ledger / followup、零 worklog 写盘、零名册注入。
 - **模型池面板（1.2.32；1.2.36 起价格分输入）**：每次打开强制刷新共享模型目录并按最新目录重塑列表：只显示目录内现存模型（旧模型移除、新模型自动出现）；已勾选在前、未勾选沉底（组内保持稳定顺序）；保存只写目录内模型并清理已删条目的会话选择/覆盖引用，仍存在的勾选、备注与价格分按 provider+model 保留；标签换行不截断。1.2.36 起模型池条目在面板里有勾选、推理等级、备注与可选价格分 0–100（0=免费/无成本，100 最贵，留空=未知；精确单价/币种输入已取消）。**兼容性**：`overrides.json` 写回格式 4；读取兼容 v1/v2/v3/v4，旧 v3（带 `price` 对象）可正常加载并在下次保存时剥掉 price 写回 v4；v1/v2 无 `priceScore` 正常；旧版（≤1.2.35）可读 v2 文件；v4 文件若仍含旧 `price` 对象会 fail-closed（整份 `overrides.json` 不可读），手改/降级前须先移除；价格分输入经 NFKC 归一，全角数字合法（如 `２０`→20），非法仍拒；旧精确单价实现已取消，但价格分输入仍复用 `priceDraft`/`priceError` 同名变量。
 - **file-guard A/B/C（1.2.31）**：工具面连续 3 次读不到才放行本次调用，同时发 `[SCOPE-GUARD]` 通知协调者提醒用户（按根会话 60 秒限流）；本闸自拒或下游抛错时退回扣掉的 `uses`（按调用幂等）；tree 判定缓存对 composedPreset/工具面来源只保留 15 秒，按会话精确清理，树判回黑猪时先恢复被摘掉的 `blackpig_scope`，恢复不了保持 fail-closed。
-- 下文 `已发布的能力` 中 1.2.13 及更早段落与各历史版本小节是发布时点的记录，旧参数名只在历史语境出现；本节是现行契约。 〔2026-12-31 改·事实〕
+- 下文 `已发布的能力` 中 1.2.13 及更早段落与各历史版本小节是发布时点的记录，旧参数名只在历史语境出现；本节是现行契约。 〔2027-01-01 改·事实〕
 
-### 已发布的能力与 1.2.36 当前版本
+### 已发布的能力与 1.2.37 当前版本
 
-当前版本为 **1.2.36**：1.2.36 模型池条目级可选「价格分 0–100」（0=免费/无成本、100 最贵、留空=未知；精确单价/币种栏取消；`client.js` 补回输入/回填/整批校验与行内错误；`overrides.json` FORMAT_VERSION=4，读取兼容 v1/v2/v3/v4，v3 旧 `price` 对象丢弃写回 v4（v4 文件若仍含旧 `price` 对象 fail-closed、整份存储不可读；全角数字经 NFKC 归一后合法，非法仍拒），`set-pool` 仍拒绝旧 `price` 键整批 `invalid-request` 零写入，`set()` 保留备注与价格分）；能力卡 `steps`/`calls`/`tok` 改为已交付样本绝对中位数，`[cap]` 与模型池摘要加入 `tok`/`price`/`cost`（`cost=round(tok/1000×priceScore)`）并固定字段顺序；persona 写入 Mission 宗旨与最终规则（9,270 字符，10 段）；1.2.35 注入面精简（persona 7,766 字符、预算契约 593+limit 位数（5 位 limit 为 598，100 为 596）；能力卡按身份×预算档去重、n≥1 显示纯失败组并附耗时/deadline、Model pool 行尾能力摘要；[GATE]/pending-workers/CONTEXT-STATE/msg-ack legend/shell 开场提示/名册索引头与工具字段描述去重）；1.2.34 重启后任务清单恢复与刷新按宿主 `agents` 服务的 live 状态核对 worker；1.2.33 非黑猪模式名册/注入隔离修复与全部模型可见文本审计修正；1.2.32/1.2.31 模型池面板重塑、三隐患修复、名册只投一次、能力卡、非黑猪树隔离、`reuse_worker` 哨兵前置拒绝；1.2.30–1.2.16 各版能力保留；细节见各节与 `CHANGELOG.md`。 〔2026-12-31 改·事实〕
+当前版本为 **1.2.37**：1.2.37 修复失败步骤门禁「重试原工具成功即清除」（`guard-v10.mjs` 成功结果按 sessionId 删除同工具失败条目，豁免/权限码/`ABORTED` 不误清，FIFO/TTL/多会话/仅拦派活入口不变；`verify.ps1` 新增白盒探针）；1.2.36 模型池条目级可选「价格分 0–100」（0=免费/无成本、100 最贵、留空=未知；精确单价/币种栏取消；`client.js` 补回输入/回填/整批校验与行内错误；`overrides.json` FORMAT_VERSION=4，读取兼容 v1/v2/v3/v4，v3 旧 `price` 对象丢弃写回 v4（v4 文件若仍含旧 `price` 对象 fail-closed、整份存储不可读；全角数字经 NFKC 归一后合法，非法仍拒），`set-pool` 仍拒绝旧 `price` 键整批 `invalid-request` 零写入，`set()` 保留备注与价格分）；能力卡 `steps`/`calls`/`tok` 改为已交付样本绝对中位数，`[cap]` 与模型池摘要加入 `tok`/`price`/`cost`（`cost=round(tok/1000×priceScore)`）并固定字段顺序；persona 写入 Mission 宗旨与最终规则（9,270 字符，10 段）；1.2.35 注入面精简（persona 7,766 字符、预算契约 593+limit 位数（5 位 limit 为 598，100 为 596）；能力卡按身份×预算档去重、n≥1 显示纯失败组并附耗时/deadline、Model pool 行尾能力摘要；[GATE]/pending-workers/CONTEXT-STATE/msg-ack legend/shell 开场提示/名册索引头与工具字段描述去重）；1.2.34 重启后任务清单恢复与刷新按宿主 `agents` 服务的 live 状态核对 worker；1.2.33 非黑猪模式名册/注入隔离修复与全部模型可见文本审计修正；1.2.32/1.2.31 模型池面板重塑、三隐患修复、名册只投一次、能力卡、非黑猪树隔离、`reuse_worker` 哨兵前置拒绝；1.2.30–1.2.16 各版能力保留；细节见各节与 `CHANGELOG.md`。 〔2026-12-31 改·事实〕
 
 ### 亮点（为什么用黑猪）
 
@@ -169,13 +170,13 @@ o-mode-covers`。
 
 ## 开始使用
 
-环境：DeepSeek Harness（DSH）桌面版，已验证 0.4.0-rc.1；版本号 `1.2.36`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
+环境：DeepSeek Harness（DSH）桌面版，已验证 0.4.0-rc.1；版本号 `1.2.37`，MIT。安装或升级以 npm 为主安装源（不用本地 `file:` 路径），npm 不可用时改用 GitHub Release 备用地址：
 
 ```powershell
 # 主源（npm）
-dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.36
-# 备用（GitHub Release v1.2.36）
-dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.36/dsh-blackpig-mode-1.2.36.tgz
+dsh.cmd plugin --profile desktop add dsh-blackpig-mode@1.2.37
+# 备用（GitHub Release v1.2.37）
+dsh.cmd plugin --profile desktop add https://github.com/tianmingtianming/dsh-blackpig-mode/releases/download/v1.2.37/dsh-blackpig-mode-1.2.37.tgz
 ```
 
 安装后从 DSH 窗口选择「黑猪模式」根会话。第一次使用建议先问一个普通问题确认对话正常，再让它派一个只读核对任务，观察面板中的任务状态、worker 状态和报告。更新包后通常需要关闭并重开 DSH 窗口；重启由用户自行决定，升级前先备份 profile 与旧包。

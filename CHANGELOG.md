@@ -1,7 +1,12 @@
 # Changelog — dsh-blackpig-mode
 
-本卡最近全文复核：2026-12-31
+本卡最近全文复核：2027-01-01
 
+## 2027-01-01（1.2.37：失败步骤门禁「重试原工具成功即清除」修复）
+
+- **修复**：`guard-v10.mjs` 失败步骤账本原先只在 `tools/post-execute` 记失败、从不因重试成功而清账，协调者重试原工具成功后仍被 `failure-not-delegated` 拦住，与拒绝文案「retry the original tool first」不符。现在同一协调者会话某工具调用结果非失败（`failureFrom(result)===undefined` 且不是 `isError` 错误结果）且该工具属于会入账类别（不在 `FAILED_STEPS_EXEMPT`）时，按 `sessionId` 删除账本里 `entry.tool===toolName` 的条目（本会话×本工具）。被豁免的失败（权限拒绝/`ABORTED` 系/黑猪策略拒绝）是 `isError` 结果，不会误清；其余不变：只记协调者、FIFO(5)/TTL(30min)/agent disposed 清理/进程重启语义、多会话隔离、`inspect` 只拦 `blackpig_start_task`/`blackpig_send_to_subagent`、brief 16 字符原文规则与豁免表。
+- **回归测试**：`verify.ps1` 新增直接驱动 `installFailedStepsGate` 注册的真实 post/pre 监听器白盒探针：file_info 失败→start_task 拒 `failure-not-delegated`；同工具成功→条目清除→放行；其他工具/其他会话不受影响仍拦；豁免工具、被豁免失败结果、非协调者不误删；FIFO(5)/TTL/只拦派活入口/brief 原文命中照旧；并断言成功清除代码与 `record(exec, result)` 存在（非死代码）。
+- **版本/文档**：`package.json` version=1.2.37；README/CHANGELOG 顶部条目、`docs/blackpig-six-dispatch-gates.md` 现行卡（复核日期 2027-01-01）、records 六字段台账与工作区 `docs/全库插件补丁索引.md` 同步；`verify.ps1` 字节表/needle 更新，BOM 保留，WS5.1+pwsh7 Parser 0 errors；离线临时 profile `verify.ps1 -StrictSizes` exit0/FAIL0/WARN0；未发布、未安装、未改生产 profile。
 ## 2026-12-31（1.2.36：模型池价格分 0–100（0=免费/无成本）/ 能力指标绝对数 / persona 宗旨与规则）
 
 - **取消旧精确单价实现、改为可选价格分 0–100（0=免费/无成本）**：1.2.35 的模型池条目输入/输出单价与币种栏（`.poolPrice` 等旧精确单价实现）已取消；当前价格分输入仍复用 `priceDraft`/`priceError` 同名变量（草稿与行内错误状态）；`client.js` 在备注下方加入条目级可选「价格分 0–100（0=免费/无成本，100最贵；留空=未知）」输入（仅可编辑条目；回填/保存/行内错误同备注逻辑；NFKC+trim 后必须是 0–100 整数，0 合法保存（0=免费/无成本），全角数字经 NFKC 归一后为合法，如 `２０`→20、`０`→0，非法仍拒：负数/小数/>100/非数字/科学计数/中文；非法整批不发请求，零部分写入）。

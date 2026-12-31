@@ -1521,6 +1521,8 @@ function ownerPresetId(ctx, agent, warn) {
 // 要解决的问题：大脑把一个步骤做失败了（工具报错），下一句却换个话题继续派活，
 // 失败证据就此蒸发，用户只看到「已完成」。机制化：
 //   · 记录 —— `tools/post-execute` 里把**协调者会话**的失败工具调用记进一本进程内账本；
+//     同一个协调者把**原工具**重试成功（1.2.37）时，按同一 sessionId 删掉账本里该工具的历史失败
+//     条目（「立刻重试同一工具视为已处理」真正落地）；失败入账/豁免规则不变；
 //   · 闸门 —— `tools/pre-execute` 里在派活入口（`blackpig_start_task` / `blackpig_send_to_subagent`）
 //     校验这次 brief 是否带上了那段失败：带上了 → 视为已处理，清除并放行；
 //     没带上 → 拒绝（code `failure-not-delegated`），并给出两条可执行修法。
@@ -1709,6 +1711,24 @@ function failureFrom(result) {
   }
 }
 
+/**
+ * 归一化结果是否被宿主标成错误（1.2.37）。
+ *
+ * `failureFrom` 对被豁免的失败（权限拒绝 / `ABORTED` 系 / 黑猪策略拒绝）也返回 undefined，
+ * 但它们仍是 `isError: true` 的错误结果，**不是成功**——不能因为重试又得到一次被豁免的失败
+ * 就把账本里尚未处理的真失败清掉。所以「重试成功即清除」只在 failureFrom===undefined
+ * **且**结果不是错误时生效。判据与 `failureFrom` 的基础错误判定同源，getter 抛错当非错误。
+ */
+function isErrorResult(result) {
+  if (result === null || typeof result !== 'object') return false
+  try {
+    if (result.isError === true) return true
+    return result.isError === undefined && result.error !== undefined && result.error !== null
+  } catch {
+    return false
+  }
+}
+
 /** 本次调用能当 brief 用的文本（`blackpig_start_task` 的 prompt / `blackpig_send_to_subagent` 的 message）。 */
 function delegationBriefText(exec) {
   const args = exec?.arguments
@@ -1796,13 +1816,18 @@ function installFailedStepsGate(options) {
     warn(`failed-steps gate DISABLED — the whole mechanism is off (no half-installed state): ${why}`)
   }
 
-  /** 记一条失败（只给协调者会话；豁免表 / 权限拒绝 / 取不到 sessionId 都直接返回）。 */
+  /**
+   * 记一条失败 / 成功时清掉同工具的历史失败（只给协调者会话；豁免表 / 取不到 sessionId 都直接返回）。
+   *
+   * 1.2.37：`failureFrom(result) === undefined` 且结果不是错误（isErrorResult 为 false）时，
+   * 说明协调者把**原工具**重试成功了 ⇒ 从本会话账本删掉 `entry.tool === toolName` 的条目。
+   * 只删「本会话 × 本工具」：其他工具、其他会话、FIFO/TTL 语义都不受影响。
+   */
   const record = (exec, result) => {
     const toolName = exec?.name
     if (typeof toolName !== 'string' || toolName === '') return
     if (FAILED_STEPS_EXEMPT.has(toolName)) return
     const failure = failureFrom(result)
-    if (failure === undefined) return
     const agent = exec?.agent
     const sessionId = sessionIdOf(agent)
     if (sessionId === undefined) return
@@ -1810,6 +1835,18 @@ function installFailedStepsGate(options) {
     const store = failedStepsStore()
     const now = Date.now()
     pruneFailedSteps(store, now)
+    if (failure === undefined) {
+      // 被豁免的失败（权限拒绝 / ABORTED / 黑猪策略拒绝）也返回 undefined，但 isErrorResult 拦下它们，
+      // 不把「又失败一次」误当成功去清账。
+      if (isErrorResult(result)) return
+      const existing = store.get(sessionId)
+      if (!Array.isArray(existing)) return
+      const left = existing.filter((entry) => entry?.tool !== toolName)
+      if (left.length === existing.length) return
+      if (left.length === 0) store.delete(sessionId)
+      else store.set(sessionId, left)
+      return
+    }
     const current = store.get(sessionId)
     const entries = Array.isArray(current) ? current : []
     entries.push({ tool: toolName, code: failure.code, snippet: failure.snippet, at: now })

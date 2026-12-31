@@ -121,7 +121,7 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-31 对齐 1.2.36）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
+    # 覆盖口径（2027-01-01 对齐 1.2.37）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
     # **全部**在这张表里；表内共 31 项（files[] 30 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
@@ -129,7 +129,7 @@ $expected = [ordered]@{
     'cordis.patch.yml'    = 56232  # 2026-12-31 实测（1.2.36：persona 9,270 字符；Mission 宗旨 + cap/价格分 0–100 规则；skipSizeCheck）
     'blackpig-subagent-model.mjs' = 58268  # 2026-12-31 实测（1.2.36：priceScore 0-100（0=免费/无成本）/FORMAT_VERSION=4，读 v1-v4，v3 剥离旧 price；set-selection 文案含 notes/priceScore）
     'client.js'           = 131670  # 2026-12-31 实测（1.2.36：模型池价格分 0-100（0=免费/无成本）输入/回填/整批校验与行内错误）
-    'guard-v10.mjs'       = 216833  # 2026-12-29 实测（1.2.27：failedStepDenialReason 文案）
+    'guard-v10.mjs'       = 218834  # 2027-01-01 实测（1.2.37：失败步骤重试成功即清除）
     'blackpig-roster.mjs' = 300286  # 2026-12-31 实测（1.2.36：Model pool 行尾能力摘要传 priceScore，[cap] 传 priceScore）
     'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
@@ -151,9 +151,9 @@ $expected = [ordered]@{
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
     'blackpig-capabilities.mjs' = 36726  # 2026-12-31 实测（1.2.36：steps/calls/tok 绝对中位数 + price/cost（0 合法显示 price=0/cost=0）+ 池摘要新格式）
-    'package.json'        = 1935  # 2026-12-31 实测（1.2.36：version=1.2.36）；files[] 30 项；无 BOM
-    'README.md'           = 61044  # 2026-12-31 实测（1.2.36：价格分 0–100（0=免费/无成本）/v4 兼容/fail-closed/全角数字 NFKC/priceScore 去重；skipSizeCheck）
-    'CHANGELOG.md'        = 233050  # 2026-12-31 实测（1.2.36：最终价格分 0–100/能力指标/persona 条件/fail-closed/全角数字 NFKC；skipSizeCheck）
+    'package.json'        = 1935  # 2027-01-01 实测（1.2.37：version=1.2.37）；files[] 30 项；无 BOM
+    'README.md'           = 62264  # 2027-01-01 实测（1.2.37：价格分 0–100（0=免费/无成本）/v4 兼容/fail-closed/全角数字 NFKC/priceScore 去重；skipSizeCheck）
+    'CHANGELOG.md'        = 234948  # 2027-01-01 实测（1.2.37：最终价格分 0–100/能力指标/persona 条件/fail-closed/全角数字 NFKC；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -1552,12 +1552,159 @@ console.log('RESULT: PASS (q60 closest-mode + existing)')
         )) {
             if (-not $guardV10Text.Contains($needle)) { [void]$worklogProblems.Add("guard-v10.mjs 缺 2026-12-23 rc.5 收窄/自检断言 $needle") }
         }
+        # 1.2.37：失败步骤账本「重试原工具成功即清除」必须在 post-execute 成功分支兑现（不是死代码）。
+        foreach ($needle in @(
+            'function isErrorResult(result)',
+            'if (isErrorResult(result)) return',
+            'const left = existing.filter((entry) => entry?.tool !== toolName)',
+            'const onPostExecute = async (exec, result, next)',
+            'record(exec, result)',
+            'installFailedStepsGate({'
+        )) {
+            if (-not $guardV10Text.Contains($needle)) { [void]$worklogProblems.Add("guard-v10.mjs 缺 1.2.37 失败步骤清除断言 $needle") }
+        }
         foreach ($legacy in @(
             'tools.visible(', 'tools.names(', 'tools.roots', '.setRoot(', 'setRoot(',
             'restrictableNamesOf(', 'fullToolNames(', 'createFilteredRoot', 'installCoordinatorRoot',
             'releaseRoot(', 'toolRootsOf', 'ROOT_KEEP'
         )) {
             if ($guardV10Code.Contains($legacy)) { [void]$worklogProblems.Add("guard-v10.mjs 仍依赖宿主 TS 私有名或自制过滤根: $legacy") }
+        }
+    }
+    # 1.2.37：失败步骤门禁白盒探针（直接驱动 installFailedStepsGate 注册的真实 post/pre 监听器）。
+    # 覆盖：① file_info 失败 → start_task 拒 failure-not-delegated；② 同工具重试成功 → 账本清除 → 放行；
+    # ③ 其他工具/另一会话不受影响且仍拦；④ 豁免工具、被豁免失败结果、非协调者不误删；⑤ FIFO(5)/TTL/brief 命中/只拦派活入口照旧。
+    $fgProbe = @'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const [guardPath] = process.argv.slice(2)
+const { __testFailureGate: fg } = await import(pathToFileURL(guardPath).href)
+const { installFailedStepsGate } = fg
+const KEY = Symbol.for('dsh-blackpig-mode:failed-steps:v1')
+const store = () => globalThis[KEY]
+const resetStore = () => { globalThis[KEY] = new Map() }
+const agent = (id, opts = {}) => ({ session: { id, seq: 0, header: {} }, role: opts.role ?? 'coordinator' })
+const listeners = {}
+const warnings = []
+const controller = installFailedStepsGate({
+  ctx: { on(name, fn) { listeners[name] = fn } },
+  sessionIdOf: (a) => a?.session?.id,
+  isCoordinator: (a) => a?.role !== 'worker',
+  warn: (m) => warnings.push(m),
+})
+assert.equal(controller.isDisabled(), false, 'gate enabled')
+assert.equal(typeof listeners['tools/post-execute'], 'function', 'post-execute listener registered')
+assert.equal(typeof listeners['tools/pre-execute'], 'function', 'pre-execute listener registered')
+const post = (exec, result) => listeners['tools/post-execute'](exec, result, async () => ({ kind: 'accept' }))
+const pre = (exec) => listeners['tools/pre-execute'](exec, async () => ({ kind: 'allow' }))
+const fn = (name, agentObj, args = {}) => ({ name, agent: agentObj, arguments: args })
+const failResult = (msg, code) => ({ isError: true, error: { message: msg, info: code ? { code } : {} } })
+const okResult = { content: [{ type: 'text', text: 'ok' }], isError: false }
+const startExec = (agentObj) => fn('blackpig_start_task', agentObj, { prompt: 'TASK: probe\nINPUT: none\nOUT: RESULT', message: 'TASK: probe\nINPUT: none\nOUT: RESULT' })
+
+const A = agent('sess-A')
+const B = agent('sess-B')
+const failMsg = 'file_info failed: no such file E:/missing/x.txt'
+const fail = failResult(failMsg, 'FS_NOT_FOUND')
+assert.equal(fg.failureFrom(fail)?.code, 'FS_NOT_FOUND')
+
+resetStore()
+// ① failure recorded -> start_task denied by failure-not-delegated
+await post(fn('blackpig_file_info', A), fail)
+assert.equal(store().get('sess-A')?.length, 1)
+assert.equal(store().get('sess-A')[0].tool, 'blackpig_file_info')
+let deny = await pre(startExec(A))
+assert.equal(deny.kind, 'deny'); assert.equal(deny.info.code, 'failure-not-delegated')
+assert.ok(deny.reason.includes('blackpig_file_info'), deny.reason)
+assert.ok(deny.reason.includes('no worker was created (0)'), deny.reason)
+
+// ② same tool succeeds -> entry cleared -> start_task passes to next()
+const okOut = await post(fn('blackpig_file_info', A), okResult)
+assert.deepEqual(okOut, { kind: 'accept' })
+assert.equal(store().get('sess-A'), undefined, 'entry cleared after successful retry')
+assert.deepEqual(await pre(startExec(A)), { kind: 'allow' })
+
+// ③ another tool failure is not cleared / still blocks; another session isolated
+await post(fn('read_image', A), failResult('read_image failed: ENOENT E:/missing/pic.png'))
+await post(fn('blackpig_file_info', B), fail)
+assert.equal(store().get('sess-A')?.length, 1); assert.equal(store().get('sess-A')[0].tool, 'read_image')
+assert.equal(store().get('sess-B')?.length, 1)
+await post(fn('blackpig_file_info', A), okResult)
+assert.equal(store().get('sess-A')?.length, 1); assert.equal(store().get('sess-A')[0].tool, 'read_image')
+assert.equal(store().get('sess-B')?.length, 1, 'other session untouched')
+deny = await pre(startExec(A))
+assert.equal(deny.kind, 'deny'); assert.ok(deny.reason.includes('read_image'), deny.reason)
+assert.equal((await pre(startExec(B))).kind, 'deny')
+
+// ④ exempt tool success / excluded failure retry / non-coordinator success do not clear entries
+resetStore()
+store().set('sess-A', [
+  { tool: 'ask_user_question', code: 'X', snippet: 'legacy exempt entry long enough', at: Date.now() },
+  { tool: 'blackpig_requirement', code: 'Y', snippet: 'legacy requirement entry long enough', at: Date.now() },
+])
+await post(fn('ask_user_question', A), okResult)
+assert.equal(store().get('sess-A')?.length, 2, 'exempt tool success does not delete entries')
+resetStore()
+await post(fn('update_goal', A), failResult('update_goal failed: storage read-only at slot 3'))
+assert.equal(store().get('sess-A')?.length, 1)
+const permissionDenial = { isError: true, error: { message: 'nope', info: { code: 'GOAL_TOOL_AUTHORITY_REQUIRED', name: 'GOAL_TOOL_AUTHORITY_REQUIRED' } } }
+assert.equal(fg.failureFrom(permissionDenial), undefined)
+await post(fn('update_goal', A), permissionDenial)
+assert.equal(store().get('sess-A')?.length, 1, 'excluded failure is not success')
+await post(fn('update_goal', agent('sess-A', { role: 'worker' })), okResult)
+assert.equal(store().get('sess-A')?.length, 1, 'non-coordinator success does not clear')
+
+// ⑤ FIFO(5) + TTL + brief mention + only delegation entries intercepted
+resetStore()
+for (const t of ['aa_tool', 'bb_tool', 'cc_tool', 'dd_tool', 'ee_tool', 'ff_tool']) await post(fn(t, A), failResult('failure message number ' + t))
+assert.equal(store().get('sess-A').length, 5, 'FIFO cap 5')
+assert.deepEqual(store().get('sess-A').map((e) => e.tool), ['bb_tool', 'cc_tool', 'dd_tool', 'ee_tool', 'ff_tool'])
+await post(fn('cc_tool', A), okResult)
+assert.deepEqual(store().get('sess-A').map((e) => e.tool), ['bb_tool', 'dd_tool', 'ee_tool', 'ff_tool'])
+store().set('sess-A', [{ tool: 'ttl_tool', code: 'T', snippet: 'expired failure long enough', at: Date.now() - 31 * 60 * 1000 }])
+process.env.DSH_BLACKPIG_FAILEDSTEP_TTL_MS = '1000'
+await post(fn('blackpig_file_info', A), okResult)
+assert.equal(store().get('sess-A'), undefined, 'expired entry pruned')
+delete process.env.DSH_BLACKPIG_FAILEDSTEP_TTL_MS
+resetStore()
+await post(fn('aa_tool', A), failResult('failure message long enough here'))
+assert.equal((await pre(fn('blackpig_file_info', A))).kind, 'allow')
+assert.equal((await pre(fn('read_image', A))).kind, 'allow')
+const mention = await pre(fn('blackpig_start_task', A, { prompt: 'TASK: a\nINPUT: failure message long enough here\nOUT: b' }))
+assert.deepEqual(mention, { kind: 'allow' }, 'brief carrying original error clears + passes')
+assert.equal(store().get('sess-A'), undefined)
+await post(fn('aa_tool', A), failResult('failure message long enough here'))
+const sendDeny = await pre(fn('blackpig_send_to_subagent', A, { agent_id: 'x', message: 'TASK: a\nINPUT: none\nOUT: b' }))
+assert.equal(sendDeny.kind, 'deny'); assert.equal(sendDeny.info.code, 'failure-not-delegated')
+console.log('RESULT: PASS (failgate clear-on-success)')
+'@
+    $fgNode = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $fgNode) {
+        [void]$worklogProblems.Add('guard-v10.mjs 失败步骤门禁白盒探针无法执行：找不到 node')
+    } else {
+        $fgOut = New-Object System.Collections.ArrayList
+        $fgExit = -1
+        $oldFgEap = $ErrorActionPreference
+        $oldFgEnc = $OutputEncoding
+        try {
+            $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+            $ErrorActionPreference = 'Continue'
+            $fgProbe | & $fgNode.Source --input-type=module - $guardV10Path 2>&1 | ForEach-Object {
+                if ($null -eq $_) { return }
+                if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$fgOut.Add([string]$_.Exception.Message) }
+                else { [void]$fgOut.Add([string]$_) }
+            }
+            $fgExit = $LASTEXITCODE
+        } catch {
+            [void]$fgOut.Add('调用异常: ' + $_.Exception.Message)
+        } finally {
+            $ErrorActionPreference = $oldFgEap
+            $OutputEncoding = $oldFgEnc
+        }
+        $fgPass = @($fgOut | Where-Object { $_ -match '^RESULT: PASS' }).Count
+        if ($fgExit -ne 0 -or $fgPass -eq 0) {
+            $fgTail = (@($fgOut | Select-Object -Last 3) -join ' | ')
+            [void]$worklogProblems.Add("guard-v10.mjs 失败步骤门禁白盒探针失败（node exit $fgExit）: $fgTail")
         }
     }
     # 2026-12-23：其余模块同样不许再调 TS 私有名 tools.visible() / tools.names()。
