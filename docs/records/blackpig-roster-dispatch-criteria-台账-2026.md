@@ -319,3 +319,15 @@ OUT:
 | 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
 |---|---|---|---|---|---|
 | 2026-12-31 | docs/blackpig-roster-dispatch-criteria.md:22 | 能力卡口径增强 | 同会话同身份一次、30 天事实样本、`[cap]` 回执 | 去重键加预算档（同身份不同档各一次）；n≥1 显示；纯失败组给 n/delivered=0%/outcome、算不出的 n/a；样本 `deadlineMs`/`elapsed` + `dur/dl`；Model pool 行尾仅 ≥3 样本的档附 `[cap n=.. del=..% burn=..%]`（≤55 字符，读失败省略） | blackpig-capabilities.mjs 33440 B；blackpig-roster.mjs 299472 B（1230-1260、5150-5162、5469-5481）；verify.ps1 探针 f/g/h/i |
+
+### 2026-12-31 1.2.36 能力指标绝对数与 price/cost（文档同步）〔2026-12-31 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-31 | docs/blackpig-roster-dispatch-criteria.md:22 | 能力卡口径增强 | steps/calls 相对同档倍率；池摘要 [cap n=.. del=..% burn=..%]（≤55） | steps/calls/tok 已交付样本绝对中位数；[cap] 字段顺序固定并加 tok/price/cost（cost=round(tok/1000×priceScore)）；池摘要 [cap <bucket> n=.. del=..% tok=.. price=.. cost=.. speed=..]（≤90、缺项省略、del=0 省 tok/cost、无 burn）；旧样本缺字段渲染省略 | blackpig-capabilities.mjs 36698 B；blackpig-roster.mjs 300286 B；verify.ps1 探针 e/j/k |
+
+### 2026-12-31 1.2.36 修订：价格分 0–100（0=免费/无成本）与能力卡 0 值（文档同步）〔2026-12-31 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-31 | docs/blackpig-roster-dispatch-criteria.md:22 | 能力卡口径修订 | priceScore=0 非法（按未知省略 price/cost） | priceScore=0 合法：显示 price=0、tok 有效时 cost=0（不省略），无 priceScore 才省略 price/cost；池 tag 同规则 | blackpig-capabilities.mjs 36726 B；verify.ps1 探针 j（price=0/cost=0/pool tag） |

@@ -1228,7 +1228,7 @@ const PTC_EXPLANATION = [
  * 名册里的 Model pool 段（首回合注入与 blackpig_query({refresh:true}) 共用同一渲染源）：
  * 逐条输出 1-based 序号 + provider/model + 用户备注 + 该模型可用 efforts。
  * 池读不到 ⇒ 空段；单模型 efforts 读不到 ⇒ 省略它的 efforts（不编造）。
- * 行尾另附本地能力账本摘要 `[cap n=.. del=..% burn=..%]`：仅池内模型、且该模型有
+ * 行尾另附本地能力账本摘要 `[cap mid n=.. del=..% tok=.. speed=..]`：仅池内模型、且该模型有
  * ≥3 样本的预算档才输出（档取样本数最多且 n≥3 的 bucket，见 capabilityPoolTagOf）；
  * 账本读失败一律省略，不影响模型池本身。不在 GATE/pending-workers/budget 重复此摘要。
  */
@@ -1254,7 +1254,7 @@ export async function modelPoolRosterLines(ctx, sessionId, signal) {
     const note = typeof entry.note === 'string' && entry.note !== '' ? ` — ${entry.note}` : ''
     let capTag = ''
     try {
-      if (capLedger !== null) capTag = capabilityPoolTagOf(capLedger, { provider: entry.provider, model: entry.model })
+      if (capLedger !== null) capTag = capabilityPoolTagOf(capLedger, { provider: entry.provider, model: entry.model, priceScore: entry.priceScore })
     } catch { capTag = '' }
     const capSuffix = capTag === '' ? '' : ` ${capTag}`
     lines.push(`${i + 1}. ${entry.provider}/${entry.model}${note}${efforts}${capSuffix}`)
@@ -5171,12 +5171,21 @@ export function apply(ctx, config) {
               dispatchedAt: reuseDispatchedAt,
               deadlineMs: resolvedDeadlineMs,
             })
+            let reusePriceScore
+            try {
+              const reusePool = await readRootModelPool(ctx, callerSessionId)
+              if (Array.isArray(reusePool)) {
+                const reusePoolEntry = reusePool.find(entry => entry.provider === reuseTargetState.selection.provider && entry.model === reuseTargetState.selection.model)
+                if (reusePoolEntry !== undefined && Number.isInteger(reusePoolEntry.priceScore)) reusePriceScore = reusePoolEntry.priceScore
+              }
+            } catch { /* omit price/cost when the pool cannot be read */ }
             reuseCapLine = capabilityLineFor({
               sessionId: callerSessionId,
               provider: reuseTargetState.selection.provider,
               model: reuseTargetState.selection.model,
               effort: reuseEffortCap ?? '',
               bucket: bucketOfTokenLimit(budgetChoice.tokenLimit),
+              ...(reusePriceScore !== undefined ? { priceScore: reusePriceScore } : {}),
               warn,
             })
           } catch { reuseCapLine = '' }
@@ -5497,6 +5506,7 @@ export function apply(ctx, config) {
           model: newDispatchEffective.selection.model,
           effort: newEffortCap,
           bucket: bucketOfTokenLimit(budgetChoice.tokenLimit),
+          ...(Number.isInteger(poolSelection.priceScore) ? { priceScore: poolSelection.priceScore } : {}),
           warn,
         })
       } catch { newCapLine = '' }

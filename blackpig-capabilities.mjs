@@ -296,6 +296,8 @@ function normalizeSample(raw) {
   if (outcome === '') return null
   if (!Number.isFinite(raw.at)) return null
   const num = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0)
+  // 旧样本缺 steps/calls/tokens.effective 时保留 null（渲染时省略对应项，不编造 0）。
+  const maybeNum = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null)
   const tokens = raw.tokens !== null && typeof raw.tokens === 'object' ? raw.tokens : {}
   const speed = raw.speed !== null && typeof raw.speed === 'object' ? raw.speed : {}
   return {
@@ -314,15 +316,15 @@ function normalizeSample(raw) {
     reportFormat: typeof raw.reportFormat === 'string' ? raw.reportFormat : 'none',
     softStop: num(raw.softStop),
     budgetAdds: num(raw.budgetAdds),
-    steps: num(raw.steps),
-    toolCalls: num(raw.toolCalls),
-    modelCalls: num(raw.modelCalls),
+    steps: maybeNum(raw.steps),
+    toolCalls: maybeNum(raw.toolCalls),
+    modelCalls: maybeNum(raw.modelCalls),
     tokens: {
       input: num(tokens.input),
       cacheRead: num(tokens.cacheRead),
       cacheWrite: num(tokens.cacheWrite),
       output: num(tokens.output),
-      effective: num(tokens.effective),
+      effective: maybeNum(tokens.effective),
     },
     usageMissing: raw.usageMissing === true,
     speed: {
@@ -495,15 +497,19 @@ export function medianOf(values) {
 }
 
 function callsOf(sample) {
-  return (Number.isFinite(sample?.toolCalls) ? sample.toolCalls : 0) + (Number.isFinite(sample?.modelCalls) ? sample.modelCalls : 0)
+  const tool = Number.isFinite(sample?.toolCalls) ? sample.toolCalls : null
+  const model = Number.isFinite(sample?.modelCalls) ? sample.modelCalls : null
+  if (tool === null && model === null) return null
+  return (tool ?? 0) + (model ?? 0)
 }
 
 /**
- * 聚合一个 (identity, bucket) 组：只看 30 天内样本；steps/calls 倍率相对
- * 「同 bucket 所有已交付样本」的中位数；eff/step = 已交付样本 sum(effective)/sum(steps)；
- * burn = 已交付样本 sum(effective)/sum(budgetLimit)。
+ * 聚合一个 (identity, bucket) 组：只看 30 天内样本；steps/calls/tok 为
+ * 「该组已交付样本」的绝对中位数（不与他模型横比）；eff/step = 已交付样本
+ * sum(effective)/sum(steps)；burn = 已交付样本 sum(effective)/sum(budgetLimit)。
+ * 旧样本缺字段 → 对应中位数为 null（渲染时省略）。
  */
-export function capabilitySummaryOf(ledger, { provider, model, effort, bucket, now = Date.now() } = {}) {
+export function capabilitySummaryOf(ledger, { provider, model, effort, bucket, priceScore, now = Date.now() } = {}) {
   try {
     if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') return null
     if (!CAPABILITY_BUCKETS.includes(bucket)) return null
@@ -512,10 +518,6 @@ export function capabilitySummaryOf(ledger, { provider, model, effort, bucket, n
     const effortKey = typeof effort === 'string' ? effort : ''
     const samples = (Array.isArray(ledger?.samples) ? ledger.samples : [])
       .filter((sample) => Number.isFinite(sample?.at) && sample.at >= windowStart)
-    const delivered = samples.filter((sample) => sample.outcome === 'delivered')
-    const baselineDelivered = delivered.filter((sample) => sample.bucket === bucket)
-    const baseSteps = medianOf(baselineDelivered.map((sample) => sample.steps))
-    const baseCalls = medianOf(baselineDelivered.map(callsOf))
     const group = samples.filter((sample) => sample.provider === provider
       && sample.model === model
       && (sample.effort ?? '') === effortKey
@@ -529,6 +531,8 @@ export function capabilitySummaryOf(ledger, { provider, model, effort, bucket, n
     const groupDelivered = group.filter((sample) => sample.outcome === 'delivered')
     const stepsMedian = medianOf(groupDelivered.map((sample) => sample.steps))
     const callsMedian = medianOf(groupDelivered.map(callsOf))
+    const tokMedian = medianOf(groupDelivered.map((sample) => sample.tokens?.effective))
+    const price = priceScoreValueOf(priceScore)
     let effSum = 0
     let stepSum = 0
     let limitSum = 0
@@ -569,8 +573,11 @@ export function capabilitySummaryOf(ledger, { provider, model, effort, bucket, n
       deliveredPct: Math.round((counts.delivered / n) * 100),
       softStop: group.reduce((sum, sample) => sum + (Number.isFinite(sample.softStop) ? sample.softStop : 0), 0),
       budgetAdds: group.reduce((sum, sample) => sum + (Number.isFinite(sample.budgetAdds) ? sample.budgetAdds : 0), 0),
-      stepsMult: baseSteps !== null && baseSteps > 0 && stepsMedian !== null ? stepsMedian / baseSteps : null,
-      callsMult: baseCalls !== null && baseCalls > 0 && callsMedian !== null ? callsMedian / baseCalls : null,
+      stepsMedian,
+      callsMedian,
+      tokMedian,
+      priceScore: price,
+      cost: costOf(tokMedian, price),
       effPerStep: stepSum > 0 ? effSum / stepSum : null,
       burn: limitSum > 0 ? effSum / limitSum : null,
       speed: speedMs > 0 && speedOutput > 0
@@ -587,8 +594,29 @@ export function capabilitySummaryOf(ledger, { provider, model, effort, bucket, n
 
 const isCount = (value) => typeof value === 'number' && Number.isInteger(value) && value >= 0
 
+/** priceScore：用户填的 0–100 相对价格分（0=免费/无成本，100 最贵）；留空/非法 = 未知（null）。 */
+function priceScoreValueOf(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100 ? value : null
+}
+
+/** cost = (已交付样本 tok 有效中位数 / 1000) × priceScore，四舍五入整数；两者缺一不显示。 */
+function costOf(tokMedian, priceScore) {
+  if (typeof tokMedian !== 'number' || !Number.isFinite(tokMedian) || tokMedian < 0) return null
+  if (typeof priceScore !== 'number' || !Number.isInteger(priceScore) || priceScore < 0 || priceScore > 100) return null
+  return Math.round((tokMedian / 1000) * priceScore)
+}
+
+/** tok 绝对数渲染：<1000 显示整数；≥1000 用 k，保留一位小数（.0 省略）。 */
+function formatTok(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return ''
+  const rounded = Math.round(value)
+  if (rounded < 1000) return String(rounded)
+  const k = Math.round(rounded / 100) / 10
+  return (Number.isInteger(k) ? String(k) : k.toFixed(1)) + 'k'
+}
+
 /**
- * 渲染前的严格自检 + 渲染：outcome 分项之和 == n、百分比/倍率合法、字段齐全。
+ * 渲染前的严格自检 + 渲染：outcome 分项之和 == n、百分比/中位数合法、字段齐全。
  * 不满足返回 `{ ok:false, error }`，调用方不显示并写一条 warn。
  */
 export function renderCapabilityLine(summary) {
@@ -616,16 +644,15 @@ export function renderCapabilityLine(summary) {
     const ratioOk = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0
     const hasDelivered = counts.delivered > 0
     if (hasDelivered) {
-      if (summary.stepsMult === null || summary.callsMult === null
-        || !ratioOk(summary.stepsMult) || summary.stepsMult <= 0
-        || !ratioOk(summary.callsMult) || summary.callsMult <= 0) {
-        return { ok: false, error: 'steps/calls multiplier invalid' }
+      for (const key of ['stepsMedian', 'callsMedian', 'tokMedian', 'effPerStep', 'burn']) {
+        const value = summary[key]
+        if (value !== null && value !== undefined && !ratioOk(value)) {
+          return { ok: false, error: key + ' invalid' }
+        }
       }
-      if (!ratioOk(summary.effPerStep)) return { ok: false, error: 'eff/step invalid' }
-      if (!ratioOk(summary.burn)) return { ok: false, error: 'burn invalid' }
     } else {
       // 纯失败组（delivered=0）：steps/calls/eff-step/burn 算不出来，允许为 null 并显示 n/a。
-      for (const key of ['stepsMult', 'callsMult', 'effPerStep', 'burn']) {
+      for (const key of ['stepsMedian', 'callsMedian', 'tokMedian', 'effPerStep', 'burn']) {
         const value = summary[key]
         if (value !== null && value !== undefined && !ratioOk(value)) {
           return { ok: false, error: key + ' invalid' }
@@ -643,14 +670,35 @@ export function renderCapabilityLine(summary) {
     if (summary.usageMissing !== undefined && !isCount(summary.usageMissing)) {
       return { ok: false, error: 'usageMissing invalid' }
     }
+    if (summary.priceScore !== undefined && summary.priceScore !== null
+      && !(Number.isInteger(summary.priceScore) && summary.priceScore >= 0 && summary.priceScore <= 100)) {
+      return { ok: false, error: 'priceScore invalid' }
+    }
+    if (summary.cost !== undefined && summary.cost !== null && !isCount(summary.cost)) {
+      return { ok: false, error: 'cost invalid' }
+    }
     const speedText = typeof summary.speed === 'number' && Number.isFinite(summary.speed) && summary.speed > 0
       ? ` | speed=${summary.speed.toFixed(1)} tok/s`
       : ''
     const usageText = summary.usageMissing > 0 ? ` | usageMissing=${summary.usageMissing}` : ''
-    const metricsText = hasDelivered
-      ? ` | steps=${summary.stepsMult.toFixed(2)}x calls=${summary.callsMult.toFixed(2)}x`
-        + ` | eff/step=${Math.round(summary.effPerStep)} | burn=${Math.round(summary.burn * 100)}%`
-      : ' | steps=n/a calls=n/a | eff/step=n/a | burn=n/a'
+    const priceText = Number.isInteger(summary.priceScore) && summary.priceScore >= 0 && summary.priceScore <= 100
+      ? ` | price=${summary.priceScore}`
+      : ''
+    let metricsText = ' | steps=n/a calls=n/a' + priceText + ' | eff/step=n/a | burn=n/a'
+    if (hasDelivered) {
+      const segments = []
+      const stepCalls = []
+      if (ratioOk(summary.stepsMedian)) stepCalls.push(`steps=${Math.round(summary.stepsMedian)}`)
+      if (ratioOk(summary.callsMedian)) stepCalls.push(`calls=${Math.round(summary.callsMedian)}`)
+      if (stepCalls.length > 0) segments.push(stepCalls.join(' '))
+      const tokText = formatTok(summary.tokMedian)
+      if (tokText !== '') segments.push(`tok=${tokText}`)
+      if (priceText !== '') segments.push(priceText.slice(3))
+      if (isCount(summary.cost)) segments.push(`cost=${summary.cost}`)
+      if (ratioOk(summary.effPerStep)) segments.push(`eff/step=${Math.round(summary.effPerStep)}`)
+      if (ratioOk(summary.burn)) segments.push(`burn=${Math.round(summary.burn * 100)}%`)
+      metricsText = segments.length > 0 ? ' | ' + segments.join(' | ') : ''
+    }
     // 极短耗时信息：dur=中位分钟 m、dl=触线（at>=dispatchedAt+deadlineMs）次数；"dur=…m dl=…" ≤15 字符。
     const durText = typeof summary.elapsedMedianMs === 'number' && Number.isFinite(summary.elapsedMedianMs)
       ? ` | dur=${Math.round(summary.elapsedMedianMs / 60000)}m dl=${isCount(summary.deadlineHits) ? summary.deadlineHits : 0}`
@@ -672,10 +720,13 @@ export function renderCapabilityLine(summary) {
  * 名册 Model pool 行尾的能力摘要（同一 provider/model 跨 effort 聚合）。
  * 预算档选择：只在该模型 30 天内样本数 ≥3 的 bucket 里挑「样本数最多」的档
  * （并列则挑最近仍有样本的档）；没有任何 ≥3 样本的档 → 返回 ''。
- * 输出 `[cap n=12 del=83% burn=64%]`（burn 按该档已交付样本 sum(effective)/sum(budgetLimit)；
- * delivered=0 时 burn 不可算，省略）。整串 ≤55 字符；任何失败/读不到返回 ''。
+ * 输出 `[cap mid n=12 del=83% tok=42k price=20 cost=840 speed=120]`：带预算档、
+ * tok（已交付样本 effective 中位数）、price（模型池 priceScore 0–100，0=免费/无成本）、
+ * cost（= tok/1000 × price 四舍五入整数）与 speed（已交付样本 tok/s）；缺失项
+ * 省略，del=0 时省略 tok/cost。不输出 burn（避免被横比）。整串 ≤90 字符；
+ * 任何失败/读不到返回 ''。
  */
-export function capabilityPoolTagOf(ledger, { provider, model, now = Date.now() } = {}) {
+export function capabilityPoolTagOf(ledger, { provider, model, priceScore, now = Date.now() } = {}) {
   try {
     if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') return ''
     const at = Number.isFinite(now) ? now : Date.now()
@@ -701,17 +752,24 @@ export function capabilityPoolTagOf(ledger, { provider, model, now = Date.now() 
     const n = group.length
     const delivered = group.filter((sample) => sample.outcome === 'delivered')
     const deliveredPct = Math.round((delivered.length / n) * 100)
-    let effSum = 0
-    let limitSum = 0
+    const tokMedian = medianOf(delivered.map((sample) => sample.tokens?.effective))
+    let speedOutput = 0
+    let speedMs = 0
     for (const sample of delivered) {
-      effSum += Number.isFinite(sample.tokens?.effective) ? sample.tokens.effective : 0
-      limitSum += Number.isFinite(sample.budgetLimit) ? sample.budgetLimit : 0
+      speedOutput += Number.isFinite(sample.speed?.outputTokens) ? sample.speed.outputTokens : 0
+      speedMs += Number.isFinite(sample.speed?.ms) ? sample.speed.ms : 0
     }
-    const burnText = limitSum > 0 && delivered.length > 0
-      ? ` burn=${Math.round((effSum / limitSum) * 100)}%`
-      : ''
-    const tag = `[cap n=${n} del=${deliveredPct}%${burnText}]`
-    return tag.length <= 55 ? tag : ''
+    const tokText = tokMedian !== null && delivered.length > 0 ? ` tok=${formatTok(tokMedian)}` : ''
+    const price = priceScoreValueOf(priceScore)
+    const priceText = price !== null ? ` price=${price}` : ''
+    const cost = delivered.length > 0 ? costOf(tokMedian, price) : null
+    const costText = cost !== null ? ` cost=${cost}` : ''
+    const speed = speedMs > 0 && speedOutput > 0
+      ? Math.round((speedOutput / (speedMs / 1000)) * 10) / 10
+      : null
+    const speedText = speed !== null ? ` speed=${Math.round(speed)}` : ''
+    const tag = `[cap ${group[0].bucket} n=${n} del=${deliveredPct}%${tokText}${priceText}${costText}${speedText}]`
+    return tag.length <= 90 ? tag : ''
   } catch {
     return ''
   }
@@ -723,18 +781,19 @@ export function capabilityPoolTagOf(ledger, { provider, model, now = Date.now() 
  * 任何异常/坏数据/无数据/自检失败都返回 ''；自检失败写一条 warn。
  */
 export function capabilityLineFor({
-  sessionId, provider, model, effort, bucket, now = Date.now(), file, warn,
+  sessionId, provider, model, effort, bucket, priceScore, now = Date.now(), file, warn,
 } = {}) {
   try {
     if (typeof sessionId !== 'string' || sessionId === '') return ''
     const identity = identityKeyOf({ provider, model, effort: typeof effort === 'string' ? effort : '' })
     if (identity === '') return ''
-    const seenKey = identity + '\u0000' + (typeof bucket === 'string' ? bucket : '')
+    const price = priceScoreValueOf(priceScore)
+    const seenKey = identity + '\u0000' + (typeof bucket === 'string' ? bucket : '') + '\u0000' + (price === null ? '' : String(price))
     const seen = seenState()
     let set = seen.sessions.get(sessionId)
     if (set instanceof Set && set.has(seenKey)) return ''
     const ledger = readCapabilityLedger(file)
-    const summary = capabilitySummaryOf(ledger, { provider, model, effort: typeof effort === 'string' ? effort : '', bucket, now })
+    const summary = capabilitySummaryOf(ledger, { provider, model, effort: typeof effort === 'string' ? effort : '', bucket, priceScore: price, now })
     if (summary === null) return ''
     const rendered = renderCapabilityLine(summary)
     if (rendered.ok !== true) {

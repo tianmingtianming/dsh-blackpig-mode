@@ -121,16 +121,16 @@ function Find-PresetDeclaration {
 #
 # 维护者改完源码、重新打包后，应把这里更新为 `npm pack` 产物里的实测值。
 $expected = [ordered]@{
-    # 覆盖口径（2026-12-31 对齐 1.2.35）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
+    # 覆盖口径（2026-12-31 对齐 1.2.36）：package.json 的 files[] 共 30 项（含 blackpig-capabilities.mjs），
     # **全部**在这张表里；表内共 31 项（files[] 30 + package.json）。
     # 其中 README / CHANGELOG / cordis.patch.yml / check.ps1 / verify.ps1 / blackpig-ctx-reminder.mjs
     # 同时列在下面的 $skipSizeCheck（允许编辑，字节值只作参考）。表里另有 package.json 自己
     # （不在 files[] 里，但 npm 总会打包，也要能核到）。⇒ 包目录里不该再出现「非清单文件」。
-    'cordis.patch.yml'    = 54706  # 2026-12-31 实测（1.2.35：persona 7,766 字符；cap 使用规则；skipSizeCheck）
-    'blackpig-subagent-model.mjs' = 59459  # 2026-12-31 实测（1.2.35：模型池单价 price 字段/校验/FORMAT_VERSION=3 迁移）
-    'client.js'           = 134634  # 2026-12-31 实测（1.2.35：模型池单价栏 .poolPrice 输入/输出/币种 + 整批行内校验）
+    'cordis.patch.yml'    = 56232  # 2026-12-31 实测（1.2.36：persona 9,270 字符；Mission 宗旨 + cap/价格分 0–100 规则；skipSizeCheck）
+    'blackpig-subagent-model.mjs' = 58268  # 2026-12-31 实测（1.2.36：priceScore 0-100（0=免费/无成本）/FORMAT_VERSION=4，读 v1-v4，v3 剥离旧 price；set-selection 文案含 notes/priceScore）
+    'client.js'           = 131670  # 2026-12-31 实测（1.2.36：模型池价格分 0-100（0=免费/无成本）输入/回填/整批校验与行内错误）
     'guard-v10.mjs'       = 216833  # 2026-12-29 实测（1.2.27：failedStepDenialReason 文案）
-    'blackpig-roster.mjs' = 299472  # 2026-12-31 实测（1.2.35：Model pool 行尾能力摘要）
+    'blackpig-roster.mjs' = 300286  # 2026-12-31 实测（1.2.36：Model pool 行尾能力摘要传 priceScore，[cap] 传 priceScore）
     'tool-first-match.mjs' =   12143  # 2026-12-30 实测（q143 / 1.2.24：名册自动注入口径 nextAction）
     'blackpig-retention.mjs' = 5243  # 2026-11-29 新增：三处留存参数 RETAIN 唯一出处 + bootSweep 启动清理
     'blackpig-missions.mjs' = 58848  # 2026-12-30 实测（q55 / 1.2.17：parent 读白名单 + recordDispatch 写入/沿用）
@@ -150,10 +150,10 @@ $expected = [ordered]@{
     'file-info.mjs'       = 40436  # 2026-12-29 实测（1.2.27：list+paths:[] 容忍与示例文案）
     'section-mute.mjs'    =  24512  # 2026-12-30 实测（1.2.19 / q71：黑猪侧屏蔽 Timeline section + required contexts）
     'compat.mjs'          = 77838  # 2026-12-27 实测（1.2.10：todo_write 错误文案改 Timeline）
-    'blackpig-capabilities.mjs' = 33440  # 2026-12-31 实测（1.2.35：bucket 去重/n≥1/纯失败组/耗时与 deadline/池摘要）
-    'package.json'        = 1935  # 2026-12-31 实测（1.2.35：version=1.2.35）；files[] 30 项；无 BOM
-    'README.md'           = 59834  # 2026-12-31 实测（1.2.35：能力卡/人格增强/模型池单价栏同步；skipSizeCheck）
-    'CHANGELOG.md'        = 231302  # 2026-12-31 实测（1.2.35：能力卡/人格增强/模型池单价栏条目；skipSizeCheck）
+    'blackpig-capabilities.mjs' = 36726  # 2026-12-31 实测（1.2.36：steps/calls/tok 绝对中位数 + price/cost（0 合法显示 price=0/cost=0）+ 池摘要新格式）
+    'package.json'        = 1935  # 2026-12-31 实测（1.2.36：version=1.2.36）；files[] 30 项；无 BOM
+    'README.md'           = 61044  # 2026-12-31 实测（1.2.36：价格分 0–100（0=免费/无成本）/v4 兼容/fail-closed/全角数字 NFKC/priceScore 去重；skipSizeCheck）
+    'CHANGELOG.md'        = 233050  # 2026-12-31 实测（1.2.36：最终价格分 0–100/能力指标/persona 条件/fail-closed/全角数字 NFKC；skipSizeCheck）
     'LICENSE'             = 1094   # 2026-11-28：仓库 LICENSE 实测 1094（原 1073）
     'check.ps1'           = 29118  # 2026-12-29 实测；仍在 skipSizeCheck（脚本随检查项增删而变）
     'verify.ps1'          = 0       # 自引用：写死自身字节必然追不上，不参与校验
@@ -767,8 +767,17 @@ $personaNeedles = @(
     # 2026-12-31 1.2.32：BUDGET-WAKE 统一口径——有 NEED 按需追加，否则按剩余工作决定。
     'On [BUDGET-WAKE]: review the last report; if it has a NEED, add only up to it (NEED +n: reason); else decide from the remaining work; when granting state must-finish items and what to cut.'
     '**After you dispatch, stay quiet** — a dispatch is not news. A `[TIMEOUT]` notice means the deadline passed and the worker was NOT stopped — check its work before deciding.'
-    # 2026-12-31 1.2.35：`[cap]` 与 Model pool 备注只是证据/偏好，给出 burn/softstop/steps/speed/n 的使用规则。
-    '`[cap]` and Model pool notes are evidence/preference: burn≥90% or softstop≥1 → add ~25% budget or split the brief; steps/calls>1.2x → that model costs more steps; low speed → quality-critical work only; small n is a hint; delivered≠quality.'
+    # 2026-12-31 1.2.36：Mission 宗旨 + `[cap]`/备注/价格分/tok/steps/calls/cost 的最终规则。
+    'Mission: pick the right model, write tight briefs, size budget and deadline from evidence, and get the same job done simpler, faster, with fewer tokens.'
+    'Quality comes first from Model pool notes; exclude models whose notes fail the task, then compare efficiency.'
+    '`[cap]` and pool notes are evidence, not verdicts: notes hold quality/preferences/cost hints, `[cap]` holds measured history.'
+    'Low `delivered%` or failed counts → unreliable, don''t hand it big work (check whether the brief was too loose first); `timeout` → more deadline or split; `empty-report` → tighten OUT.'
+    '`burn≥90%`, `softstop≥1` or high `budgetAdds` → add ~25% budget or split; low `burn` with enough n → trim budget; `burn%` only says whether your budget fit—never rank cost by it.'
+    '`tok` is the spending quantity (median effective tokens per delivered run); `steps`/`calls` are absolute medians of a delivered run—higher means more tokens and rounds'
+    '`price` is the user''s 0–100 relative cost score (0=free/no cost, 100 most expensive, blank unknown); compare rough cost by `cost = tok × price` (precomputed as `cost=`), never by `tok` or `price` alone; a 0-cost model is preferred when it can do the job; blank `price` → compare `tok` only.'
+    '`dur` is real wait; `dl>0` or `dur` near your deadline → set deadline ≈1.5×dur or split; `speed` only predicts wait (low → time-insensitive work), never quality.'
+    'Pool tags show the bucket and preview; the matching `[cap]` after dispatch wins.'
+    'Histories cover different workloads, no same-task control—not a model ranking. `delivered`≠quality: verify the output.'
     # 2026-12-30 1.2.21 / q94：发言阀门改 soft 提示（不强制禁言；等待/汇报不必要，0 text is fine）。
     '**Speech gate**: internal turns (subagent reports, plugin notices like [BUDGET-WAKE]/[BUDGET-ALERT]/[IDLE-CHECK]/[TIMEOUT]), waiting, relays and confirmations need no text — 0 text is fine; call tools and end.'
     # 2026-12-30 1.2.17 / q52：仅整体请求完成（单个子任务 answered 不算）/ 需用户决定 / 用户发消息时说话。
@@ -1258,7 +1267,8 @@ if (Test-Path -LiteralPath $pkgDir -PathType Container) {
             'efforts = ` [efforts: ${ids.join(''|'')}${def}]`',
             '? `; default=${catalog.defaultEffort}`',
             'lines.push(`${i + 1}. ${entry.provider}/${entry.model}${note}${efforts}${capSuffix}`)',
-            'capabilityPoolTagOf(capLedger, { provider: entry.provider, model: entry.model })',
+            'capabilityPoolTagOf(capLedger, { provider: entry.provider, model: entry.model, priceScore: entry.priceScore })',
+            'Number.isInteger(poolSelection.priceScore) ? { priceScore: poolSelection.priceScore } : {}',
             'const capSuffix = capTag === '''' ? '''' : ` ${capTag}`',
             'blackpig-roster-index',
             "return typeof sid === 'string' && sid !== '' ? 'sid:' + sid : agent",
@@ -2656,8 +2666,12 @@ process.exit(failures === 0 ? 0 : 1)
     if ((Test-Path -LiteralPath $smPath -PathType Leaf) -and (Test-Path -LiteralPath $smClientPath -PathType Leaf)) {
         $smText = Get-Content -LiteralPath $smPath -Raw -Encoding UTF8
         $smClient = Get-Content -LiteralPath $smClientPath -Raw -Encoding UTF8
-        foreach ($needle in @('function isValueId(value)', 'isValueId(value.provider)', 'isValueId(value.model)', '!isId(record.sessionId)', '!isId(payload.sessionId)', 'isValueId(record.provider)', 'isValueId(record.model)', 'MAX_NOTE_LENGTH = 80', 'export async function readRootModelPool(ctx, sessionId)', "endpoint === 'set-pool'", 'set-pool requires sessionId and models', 'Supported endpoints are get, set, clear, set-pool, and set-selection.', 'poolSelection', 'set-selection requires sessionId and models', 'sessionPool: sessionPoolCopy(state, payload.sessionId)', 'const setSelection = (sessionId, models, validate)', 'sessionPoolCopy(next, sessionId)', 'selected model is not in the model pool', 'FORMAT_VERSION = 3', 'MAX_PRICE = 100000', 'PRICE_CURRENCIES', 'function priceValueOf(value)', 'function priceOf(value)', "key === 'price'", 'existing?.price', 'priceCopy(entry.price)', 'samePrice(saved.price, model.price)', 'expected format version 1, 2 or 3', 'optional price {input?, output?, currency: USD|CNY} with 0-100000 numbers of at most 4 decimals.')) {
+        foreach ($needle in @('function isValueId(value)', 'isValueId(value.provider)', 'isValueId(value.model)', '!isId(record.sessionId)', '!isId(payload.sessionId)', 'isValueId(record.provider)', 'isValueId(record.model)', 'MAX_NOTE_LENGTH = 80', 'export async function readRootModelPool(ctx, sessionId)', "endpoint === 'set-pool'", 'set-pool requires sessionId and models', 'Supported endpoints are get, set, clear, set-pool, and set-selection.', 'poolSelection', 'set-selection requires sessionId and models', '(notes/priceScore stay global via set-pool).', 'sessionPool: sessionPoolCopy(state, payload.sessionId)', 'const setSelection = (sessionId, models, validate)', 'sessionPoolCopy(next, sessionId)', 'selected model is not in the model pool', 'FORMAT_VERSION = 4', 'MAX_PRICE_SCORE = 100', 'function priceScoreOf(value)', 'priceScoreOf(value.priceScore)', 'return value >= 0 && value <= MAX_PRICE_SCORE ? value : null;', "key === 'priceScore'", "allowLegacyPrice && key === 'price'", 'poolEntryOf(candidate, raw.version === 3)', 'raw.version !== 1 && raw.version !== 2 && raw.version !== 3 && raw.version !== 4', 'expected format version 1, 2, 3 or 4', 'set-pool requires sessionId and models: an array of {provider, model, optional reasoningEffort, optional note, optional priceScore (integer 0-100)}.', 'optional note <=80 chars, optional integer priceScore 0-100.', 'Number.isInteger(entry.priceScore) ? { priceScore: entry.priceScore } : {}', 'existing?.priceScore', 'saved.priceScore !== model.priceScore')) {
             if (-not $smText.Contains($needle)) { [void]$worklogProblems.Add("blackpig-subagent-model.mjs 缺模型值校验 needle $needle") }
+        }
+        # 1.2.36：模型模块不再保留价格字段的校验/复制/断言实现；legacy 读兼容只剩读取键名与丢弃。
+        foreach ($legacy in @('MAX_PRICE ', 'PRICE_CURRENCIES', 'priceOf(', 'priceCopy', 'samePrice', 'keptPrice', 'optional price {', 'price {input?', '单价', 'poolPrice', 'priceDraft', 'priceError')) {
+            if ($smText.Contains($legacy)) { [void]$worklogProblems.Add("blackpig-subagent-model.mjs 仍含已移除的模型池单价实现 $legacy") }
         }
         # 旧路径式校验不得再用于 provider/model。
         if ($smText -match '!isId\(value\.(provider|model)\)' -or $smText -match '!isId\(record\.(provider|model)\)') {
@@ -2760,7 +2774,7 @@ process.exit(failures === 0 ? 0 : 1)
             'noteDraft',
             'poolEntryOfClient',
             '留句备注（给大脑参考，不是硬规则）',
-            '可多选模型：勾选与推理等级只对当前会话生效；备注与单价全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。',
+            '可多选模型：勾选与推理等级只对当前会话生效；备注与价格分全局共享，只给大脑参考（价格分 0–100，0=免费/无成本，100 最贵，留空=未知），不是硬规则，也不会进入 worker 提示词。',
             '已选 ${activeDraft.length} 个模型',
             'const catalogPresent = key => !catalogShownReady || choiceByKey.has(key);',
             'const activeDraft = draft.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));',
@@ -2787,60 +2801,58 @@ process.exit(failures === 0 ? 0 : 1)
         )) {
             if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 1.2.32 模型池 needle $needle") }
         }
-        # 1.2.35 模型池单价：备注下方 .poolPrice 行（输入/输出单价 + 币种 USD/CNY），
-        # priceDraft 类比 noteDraft，保存前前端 NFKC/十进制校验，非法整批行内报错且不发请求。
+        # 1.2.36：模型池条目级可选价格分 0–100（0=免费/无成本，100 最贵，留空=未知），回填/保存/行内错误同备注逻辑，非法整批不发请求。
         foreach ($needle in @(
-            "const [priceDraft, setPriceDraft] = useState({});",
-            "const [priceError, setPriceError] = useState(null);",
-            'setPriceDraft(poolPriceDraftsOf(incoming))',
-            'setPriceDraft(poolPriceDraftsOf(pool))',
-            'setPriceDraft(poolPriceDraftsOf(globalModels))',
-            'const POOL_PRICE_MAX = 100000;',
-            "const POOL_PRICE_CURRENCIES = ['USD', 'CNY'];",
-            'const POOL_PRICE_DECIMAL = /^\d+(?:\.\d{1,4})?$/;',
-            "value.normalize('NFKC').trim()",
-            'function poolPriceTextOf(value)',
-            'function poolPriceOfDraft(draft)',
-            'function poolPriceDraftOf(entry)',
-            'function poolPriceDraftsOf(entries)',
-            'POOL_PRICE_INVALID_TEXT',
-            "const field = parsed.field === 'input' ? '输入单价' : parsed.field === 'output' ? '输出单价' : '币种';",
-            '`${field}无效（${entry.provider}/${entry.model}）：${POOL_PRICE_INVALID_TEXT}`',
-            "placeholder: '输入单价'",
-            "placeholder: '输出单价'",
-            '''aria-label'': `${name} 的输入单价`',
-            '''aria-label'': `${name} 的输出单价`',
-            '''aria-label'': `${name} 的币种`',
-            "h('option', { value: 'USD' }, 'USD'), h('option', { value: 'CNY' }, 'CNY')",
-            '${SLUG}-poolPrice',
-            '${SLUG}-poolPriceInput',
-            '${SLUG}-poolPriceCur',
-            '${SLUG}-poolPriceError',
-            "'data-pool-price': ref",
-            "'data-pool-price': choice.key",
-            "'data-pool-price-error': 'true'",
-            'const priceErrorFor = entry => {',
-            'setPriceError(message)',
-            'setPriceError(null)',
-            "!(busy || !(savedEntry !== undefined || checked)) && h('div', {",
-            "!(busy || !checked) && h('div', {",
-            'const setDraftPrice = (choice, patch) => {',
-            'const priceOf = (entry, key) => {',
-            '...(price !== undefined ? { price } : {}),'
+            'const [noteDraft, setNoteDraft] = useState({});',
+            'const [priceDraft, setPriceDraft] = useState({});',
+            'const [priceError, setPriceError] = useState(null);',
+            'setNoteDraft(Object.fromEntries(incoming.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === ''string'' ? entry.note : ''''])));',
+            'setPriceDraft(poolPriceScoreDraftsOf(incoming));',
+            'setNoteDraft(Object.fromEntries(globalModels.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === ''string'' ? entry.note : ''''])));',
+            'setPriceDraft(poolPriceScoreDraftsOf(globalModels));',
+            'POOL_PRICE_SCORE_MAX = 100',
+            'POOL_PRICE_SCORE_INVALID_TEXT = ''只能填 0–100 的整数（0=免费/无成本，100 最贵；留空=未知）''',
+            'if (!/^\d+$/.test(text)) return { ok: false };',
+            'if (!Number.isSafeInteger(number) || number < 0 || number > POOL_PRICE_SCORE_MAX) return { ok: false };',
+            'if (Number.isInteger(value.priceScore) && value.priceScore >= 0 && value.priceScore <= 100) entry.priceScore = value.priceScore;',
+            'const priceScoreErrorFor = entry => {',
+            'const priceScoreOf = (entry, key) => {',
+            'setPriceError(message);',
+            'setPriceError(null);',
+            'const setDraftPriceScore = (choice, priceScore) => {',
+            'data-pool-price-score',
+            'data-pool-price-error',
+            '价格分 0–100（0=免费/无成本，100最贵；留空=未知）',
+            '...(priceScore !== undefined ? { priceScore } : {}),',
+            '...(note !== '''' ? { note } : {}), ...(priceScore !== undefined ? { priceScore } : {}),',
+            '可多选模型：勾选与推理等级只对当前会话生效；备注与价格分全局共享，只给大脑参考（价格分 0–100，0=免费/无成本，100 最贵，留空=未知），不是硬规则，也不会进入 worker 提示词。'
         )) {
-            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 1.2.35 单价 needle $needle") }
+            if (-not $smClient.Contains($needle)) { [void]$worklogProblems.Add("client.js 缺 1.2.36 价格分 needle $needle") }
         }
-        foreach ($legacy in @('备注全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。')) {
-            if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含 1.2.35 单价改前的旧提示 $legacy") }
+        foreach ($legacy in @('POOL_PRICE_MAX', 'POOL_PRICE_CURRENCIES', 'POOL_PRICE_DECIMAL', 'poolPriceTextOf', 'poolPriceOfDraft', 'poolPriceDraftOf', 'poolPriceDraftsOf', 'poolPriceInput', 'poolPriceCur', 'poolPriceError', '输入单价', '输出单价', '备注与单价', '单价', 'data-pool-price''', 'priceErrorFor', 'setDraftPrice(')) {
+            if ($smClient.Contains($legacy)) { [void]$worklogProblems.Add("client.js 仍含已取消的模型池单价 UI $legacy") }
         }
-        # price 绝不允许进入名册/persona/[cap]/GATE 等模型可见面（提示零增字符、无重复）。
+        # 1.2.36：提示面允许 price/cost/tok（相对价格分与估算成本），但不得出现 UI 文案或旧 price 对象接口。
         $pricePromptSurfaces = @('cordis.patch.yml', 'blackpig-roster.mjs', 'blackpig-task-list.mjs', 'blackpig-capabilities.mjs', 'subtalk.mjs')
+        $priceAllowedNeedles = @(
+            @('cordis.patch.yml', '`price` is the user''s 0–100 relative cost score (0=free/no cost, 100 most expensive, blank unknown)'),
+            @('blackpig-roster.mjs', 'priceScore: entry.priceScore'),
+            @('blackpig-capabilities.mjs', 'price=${summary.priceScore}'),
+            @('blackpig-capabilities.mjs', 'cost=${summary.cost}'),
+            @('blackpig-capabilities.mjs', 'const tokText = formatTok(summary.tokMedian)')
+        )
+        foreach ($pair in $priceAllowedNeedles) {
+            $pairPath = Join-Path $pkgDir $pair[0]
+            if (-not (Test-Path -LiteralPath $pairPath -PathType Leaf)) { continue }
+            $pairText = Get-Content -LiteralPath $pairPath -Raw -Encoding UTF8
+            if (-not $pairText.Contains($pair[1])) { [void]$worklogProblems.Add("$($pair[0]) 缺 1.2.36 价格分提示面 needle $($pair[1])") }
+        }
         foreach ($surface in $pricePromptSurfaces) {
             $surfacePath = Join-Path $pkgDir $surface
             if (-not (Test-Path -LiteralPath $surfacePath -PathType Leaf)) { continue }
             $surfaceText = Get-Content -LiteralPath $surfacePath -Raw -Encoding UTF8
-            foreach ($banned in @('price', '单价')) {
-                if ($surfaceText.Contains($banned)) { [void]$worklogProblems.Add("$surface 不应把模型池单价写进提示面: $banned") }
+            foreach ($banned in @('输入单价', '输出单价', '币种', '单价', 'price {input', '"price":', 'priceDraft', 'priceError', 'POOL_PRICE', 'data-pool-price', 'currency: ''USD''', 'currency: ''CNY''')) {
+                if ($surfaceText.Contains($banned)) { [void]$worklogProblems.Add("$surface 不应把 UI 文案/旧 price 对象写进提示面: $banned") }
             }
         }
         # 2026-12-30 1.2.17 / q57 面板 v2：R 一级卡 + done 默认折叠一行摘要 + 展开已完成，
@@ -3781,10 +3793,22 @@ console.log('RESULT: PASS (live states=6 recover absent/idle=2 live-running=1 er
             'export function writeCapabilityLedger(ledger, file)',
             'delivered=report received, not quality-verified',
             '~/.dsh/blackpig-capabilities.json',
-            # 1.2.35：bucket 去重 / n≥1 / 纯失败组 n/a / 耗时与 deadline / 池摘要。
+            # 1.2.36：绝对中位数（steps/calls/tok）+ priceScore/cost + 池摘要新格式。
             'if (!isCount(n) || n < 1)',
-            'steps=n/a calls=n/a | eff/step=n/a | burn=n/a',
-            'export function capabilityPoolTagOf(ledger, { provider, model, now = Date.now() } = {})',
+            'steps=n/a calls=n/a',
+            'eff/step=n/a | burn=n/a',
+            'export function capabilityPoolTagOf(ledger, { provider, model, priceScore, now = Date.now() } = {})',
+            'export function capabilitySummaryOf(ledger, { provider, model, effort, bucket, priceScore, now = Date.now() } = {})',
+            'function priceScoreValueOf(value)',
+            'function costOf(tokMedian, priceScore)',
+            'Math.round((tokMedian / 1000) * priceScore)',
+            'return typeof value === ''number'' && Number.isInteger(value) && value >= 0 && value <= 100 ? value : null',
+            'if (summary.priceScore !== undefined && summary.priceScore !== null',
+            'Number.isInteger(summary.priceScore) && summary.priceScore >= 0 && summary.priceScore <= 100',
+            ' | price=${summary.priceScore}',
+            'cost=${summary.cost}',
+            'const tokText = formatTok(summary.tokMedian)',
+            'tag.length <= 90',
             'elapsedMedianMs',
             'deadlineHits',
             'dur=${Math.round(summary.elapsedMedianMs / 60000)}m dl='
@@ -3976,7 +4000,7 @@ try {
   for (let i = 1; i <= 3; i += 1) cap.noteCapabilityDispatch({ childId: 'c2', sessionId: 's1', taskId: 'q' + i, roundId: 'r' + i, provider: 'p', model: 'm', effort: 'high', tokenLimit: 100000 })
   for (let i = 1; i <= 3; i += 1) cap.settleCapability({ childId: 'c2', roundId: 'r' + i, taskId: 'q' + i, outcome: 'reported', at: now + i, file, stats: { budgetLimit: 100000, steps: 4, toolCalls: 4, modelCalls: 4, tokens: { effective: 100 } } })
   const summary = cap.capabilitySummaryOf(cap.readCapabilityLedger(file), { provider: 'p', model: 'm', effort: 'high', bucket: 'mid', now: now + 10 })
-  ok(summary !== null && summary.n === 3 && summary.counts.delivered === 3 && summary.stepsMult === 1, 'summary of 3 delivered')
+  ok(summary !== null && summary.n === 3 && summary.counts.delivered === 3 && summary.stepsMedian === 4 && summary.callsMedian === 8 && summary.tokMedian === 100, 'summary of 3 delivered (absolute medians)')
   const rendered = cap.renderCapabilityLine(summary)
   ok(rendered.ok === true && rendered.line.startsWith('[cap] p/m/high | bucket=mid | n=3'), 'render line ok')
   ok(cap.renderCapabilityLine({ ...summary, counts: { ...summary.counts, delivered: 2 } }).ok === false, 'render self-check rejects count mismatch')
@@ -4045,8 +4069,8 @@ try {
   const sumB = cap.capabilitySummaryOf(eLedger, { provider: 'p', model: 'mB', effort: '', bucket: 'mid', now: now + 10 })
   ok(sumA !== null && sumA.n === 3 && sumA.counts.delivered === 3 && sumA.counts['empty-report'] === 0, 'e: model A n/counts')
   ok(sumB !== null && sumB.n === 3 && sumB.counts.delivered === 3, 'e: model B n/counts')
-  ok(sumA !== null && Math.abs(sumA.stepsMult - 0.2) < 1e-9, 'e: model A baseline uses global same-bucket median (0.2)')
-  ok(sumB !== null && Math.abs(sumB.stepsMult - 1) < 1e-9, 'e: model B baseline uses global same-bucket median (1)')
+  ok(sumA !== null && sumA.stepsMedian === 4 && sumA.callsMedian === 4 && sumA.tokMedian === 100, 'e: model A absolute medians (no cross-model ratio)')
+  ok(sumB !== null && sumB.stepsMedian === 20 && sumB.callsMedian === 20, 'e: model B absolute medians (no cross-model ratio)')
   // 1.2.35 能力卡：纯失败组 / bucket 去重 / 耗时与 deadline / 池摘要 / 旧样本兼容。
   const fileC = join(dir, 'ledger-c.json')
   for (let i = 1; i <= 3; i += 1) {
@@ -4057,7 +4081,7 @@ try {
   const failSummary = cap.capabilitySummaryOf(cap.readCapabilityLedger(fileC), { provider: 'p', model: 'failmodel', effort: 'high', bucket: 'mid', now: now + 10 })
   ok(failSummary !== null && failSummary.n === 3 && failSummary.counts.delivered === 0 && failSummary.deliveredPct === 0, 'f: pure-failure summary n/delivered')
   ok(failSummary.counts.timeout === 1 && failSummary.counts.failed === 1 && failSummary.counts['empty-report'] === 1, 'f: pure-failure outcome counts')
-  ok(failSummary.stepsMult === null && failSummary.burn === null && failSummary.effPerStep === null, 'f: pure-failure uncomputable fields null')
+  ok(failSummary.stepsMedian === null && failSummary.callsMedian === null && failSummary.tokMedian === null && failSummary.burn === null && failSummary.effPerStep === null, 'f: pure-failure uncomputable fields null')
   ok(failSummary.elapsedMedianMs === 60000 && failSummary.deadlineHits === 1, 'f: elapsed median + deadline hit count')
   ok(cap.readCapabilityLedger(fileC).samples.every((s) => s.deadlineMs === 120000 && s.elapsed > 0), 'f: sample deadlineMs/elapsed recorded')
   const failLine = cap.renderCapabilityLine(failSummary)
@@ -4081,9 +4105,42 @@ try {
   ok(cap.renderCapabilityLine(legacySummary).ok === true, 'h: legacy sample renders')
   const poolLedger = cap.readCapabilityLedger(fileD)
   const poolTag = cap.capabilityPoolTagOf(poolLedger, { provider: 'p', model: 'bucketmodel', now: now + 60000 })
-  ok(poolTag.startsWith('[cap n=3 del=100%') && poolTag.includes('burn=') && poolTag.length <= 55, 'i: pool tag picks bucket with most samples (mid n=3)')
+  ok(poolTag === '[cap mid n=3 del=100% tok=1k]' && !poolTag.includes('burn=') && poolTag.length <= 90, 'i: pool tag picks bucket with most samples (mid n=3)')
   ok(cap.capabilityPoolTagOf(poolLedger, { provider: 'p', model: 'onlytwo', now: now + 60000 }) === '', 'i: pool tag empty without a ≥3-sample bucket')
-  ok(cap.capabilityPoolTagOf(cap.readCapabilityLedger(fileC), { provider: 'p', model: 'failmodel', now: now + 10 }) === '[cap n=3 del=0%]', 'i: pool tag omits burn when nothing delivered')
+  ok(cap.capabilityPoolTagOf(cap.readCapabilityLedger(fileC), { provider: 'p', model: 'failmodel', now: now + 10 }) === '[cap mid n=3 del=0%]', 'i: pool tag omits tok/cost when nothing delivered')
+  // 1.2.36: priceScore (0-100, 0=free/no cost) + cost = tok/1000*price; tok formatting; missing fields omitted.
+  ok(cap.capabilityPoolTagOf(poolLedger, { provider: 'p', model: 'bucketmodel', priceScore: 20, now: now + 60000 }) === '[cap mid n=3 del=100% tok=1k price=20 cost=20]', 'j: pool tag price+cost')
+  ok(cap.capabilityPoolTagOf(cap.readCapabilityLedger(fileC), { provider: 'p', model: 'failmodel', priceScore: 20, now: now + 10 }) === '[cap mid n=3 del=0% price=20]', 'j: pool tag del=0 omits tok/cost but keeps price')
+  const mkTok = (model, i, tok) => ({ key: model + '|' + i, at: now - 3000 + i, provider: 'p', model, effort: '', bucket: 'mid', outcome: 'delivered', steps: 4, toolCalls: 3, modelCalls: 4, tokens: { effective: tok }, budgetLimit: 100000, speed: { outputTokens: 1200, ms: 10000 }, softStop: 0, budgetAdds: 0 })
+  const priceLedger = { samples: [mkTok('mP', 1, 42000), mkTok('mP', 2, 42000), mkTok('mP', 3, 42000)] }
+  const priceTag = cap.capabilityPoolTagOf(priceLedger, { provider: 'p', model: 'mP', priceScore: 20, now: now + 10 })
+  ok(priceTag === '[cap mid n=3 del=100% tok=42k price=20 cost=840 speed=120]', 'j: pool tag full format ' + priceTag)
+  const priceSummary = cap.capabilitySummaryOf(priceLedger, { provider: 'p', model: 'mP', effort: '', bucket: 'mid', priceScore: 20, now: now + 10 })
+  const priceLine = cap.renderCapabilityLine(priceSummary)
+  ok(priceLine.ok === true && priceLine.line.includes('| steps=4 calls=7 | tok=42k | price=20 | cost=840 | eff/step='), 'j: cap line order steps/calls/tok/price/cost')
+  ok(priceSummary.cost === 840 && priceSummary.priceScore === 20 && priceSummary.stepsMedian === 4 && priceSummary.callsMedian === 7, 'j: cost/priceScore/steps/calls')
+  const noPriceSummary = cap.capabilitySummaryOf(priceLedger, { provider: 'p', model: 'mP', effort: '', bucket: 'mid', now: now + 10 })
+  const noPriceLine = cap.renderCapabilityLine(noPriceSummary)
+  ok(noPriceSummary.priceScore === null && noPriceSummary.cost === null && noPriceLine.ok === true && !noPriceLine.line.includes('price=') && !noPriceLine.line.includes('cost='), 'j: blank price omits price/cost (never 0)')
+  const zeroSummary = cap.capabilitySummaryOf(priceLedger, { provider: 'p', model: 'mP', effort: '', bucket: 'mid', priceScore: 0, now: now + 10 })
+  ok(zeroSummary.priceScore === 0 && zeroSummary.cost === 0, 'j: priceScore 0 is a real value with cost 0')
+  const zeroLine = cap.renderCapabilityLine(zeroSummary)
+  ok(zeroLine.ok === true && zeroLine.line.includes('| tok=42k | price=0 | cost=0 |'), 'j: priceScore 0 renders price=0 and cost=0, not omitted')
+  ok(cap.capabilityPoolTagOf(priceLedger, { provider: 'p', model: 'mP', priceScore: 0, now: now + 10 }) === '[cap mid n=3 del=100% tok=42k price=0 cost=0 speed=120]', 'j: pool tag keeps price=0 cost=0')
+  ok(cap.capabilityPoolTagOf(cap.readCapabilityLedger(fileC), { provider: 'p', model: 'failmodel', priceScore: 0, now: now + 10 }) === '[cap mid n=3 del=0% price=0]', 'j: pool tag del=0 keeps price=0 and omits cost')
+  for (const badPrice of [101, -1, 1.5, '20', null]) {
+    const s = cap.capabilitySummaryOf(priceLedger, { provider: 'p', model: 'mP', effort: '', bucket: 'mid', priceScore: badPrice, now: now + 10 })
+    ok(s.priceScore === null && s.cost === null, 'j: invalid priceScore ignored ' + String(badPrice))
+  }
+  ok(cap.renderCapabilityLine({ ...priceSummary, priceScore: -1 }).ok === false && cap.renderCapabilityLine({ ...priceSummary, priceScore: 101 }).ok === false && cap.renderCapabilityLine({ ...priceSummary, cost: -1 }).ok === false, 'j: render self-check rejects bad price/cost')
+  ok(cap.capabilityPoolTagOf(priceLedger, { provider: 'p', model: 'mP', priceScore: 101, now: now + 10 }) === '[cap mid n=3 del=100% tok=42k speed=120]', 'j: invalid priceScore omitted from pool tag')
+  const oldOnly = { samples: [{ key: 'anc', at: now, provider: 'p', model: 'anc', effort: '', bucket: 'mid', outcome: 'delivered', budgetLimit: 100000, speed: {} }] }
+  const ancSummary = cap.capabilitySummaryOf(oldOnly, { provider: 'p', model: 'anc', effort: '', bucket: 'mid', now: now + 10 })
+  ok(ancSummary !== null && ancSummary.stepsMedian === null && ancSummary.callsMedian === null && ancSummary.tokMedian === null, 'k: old sample without steps/calls/tokens aggregates to null (not 0)')
+  const ancLine = cap.renderCapabilityLine(ancSummary)
+  ok(ancLine.ok === true && !ancLine.line.includes('steps=') && !ancLine.line.includes('tok='), 'k: old sample omits missing fields')
+  ok(cap.capabilityPoolTagOf(oldOnly, { provider: 'p', model: 'anc', now: now + 10 }) === '', 'k: old sample cannot form pool tag below n>=3')
+  ok(cap.capabilityPoolTagOf({ samples: Array.from({ length: 3 }, (_, i) => ({ key: 'anc|' + i, at: now, provider: 'p', model: 'anc', effort: '', bucket: 'mid', outcome: 'delivered', budgetLimit: 100000, speed: {} })) }, { provider: 'p', model: 'anc', now: now + 10 }) === '[cap mid n=3 del=100%]', 'k: pool tag omits tok/cost/speed for old samples')
   const delivery = roster.__testRosterIndexDeliveryOf
   const visible = roster.__testRosterIndexVisibleForQuery
   const mk = (events) => ({ session: { surface: { nodes: events.map((_, i) => i + 1) }, eventAt: (seq) => events[seq - 1] } })
@@ -4199,10 +4256,12 @@ try {
         }
     }
 
-    # 1.2.35 模型池单价 白盒探针（隔离临时 HOME；覆盖新旧格式迁移、价格校验与整批原子拒绝）。
-    $priceModelPath = Join-Path $pkgDir 'blackpig-subagent-model.mjs'
-    if (Test-Path -LiteralPath $priceModelPath -PathType Leaf) {
-        $priceProbe = @'
+    # 1.2.36 模型池价格分 0–100（0=免费/无成本）+ v1–v4 格式兼容白盒探针（隔离临时 HOME；覆盖 v1/v2/v3/v4 读取、
+    # v3 旧 price 对象加载并剥离写回 v4、set-pool 带 price 键整批拒绝零写入、set() 保留备注+priceScore、
+    # v4 含旧 price 对象 fail-closed、selection 不带 price/priceScore）。
+    $poolModelPath = Join-Path $pkgDir 'blackpig-subagent-model.mjs'
+    if (Test-Path -LiteralPath $poolModelPath -PathType Leaf) {
+        $poolProbe = @'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -4214,10 +4273,11 @@ const mod = await import(pathToFileURL(modelPath).href)
 const { FORMAT, FORMAT_VERSION, CHANNEL } = mod
 let checks = 0
 const ok = (cond, label) => { assert.ok(cond, label); checks += 1 }
+const noOldPrice = text => !text.includes('"price":') && !text.includes('单价')
 
 const homes = []
 const freshHome = () => {
-  const h = mkdtempSync(join(tmpdir(), 'bp-price-'))
+  const h = mkdtempSync(join(tmpdir(), 'bp-pool-'))
   homes.push(h)
   return h
 }
@@ -4255,99 +4315,83 @@ const valid = async (models, label) => {
   const res = await setPool(models)
   ok(res.ok === true, label + ': expected ok, got ' + JSON.stringify(res))
 }
-const invalid = async (models, label) => {
-  const res = await setPool(models)
-  ok(res.ok === false && res.error.code === 'invalid-request', label + ': expected invalid-request, got ' + JSON.stringify(res))
-}
 
 try {
   mount(home)
-  ok(FORMAT_VERSION === 3, 'FORMAT_VERSION is 3')
+  ok(FORMAT_VERSION === 4, 'FORMAT_VERSION is 4')
   ok(typeof handle === 'function', 'RPC handler registered')
 
-  // Empty: absent price and both-empty price are omitted.
-  await valid([{ provider: 'p', model: 'm' }], 'no price accepted')
+  // Note + priceScore save: writes v4, no legacy price object anywhere.
+  await valid([{ provider: 'p', model: 'm', note: 'keep note', priceScore: 20 }], 'note+priceScore pool accepted')
   let g = await call('get', { sessionId: 'root1' })
-  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].price === undefined, 'no price stays absent')
-  await valid([{ provider: 'p', model: 'm' }], 'empty draft still omits price')
-  g = await call('get', { sessionId: 'root1' })
-  ok(g.value.pool[0].price === undefined, 'omitted price is not stored as empty object')
+  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].note === 'keep note', 'note round-trips')
+  ok(g.value.pool[0].priceScore === 20 && g.value.sessionPool[0].priceScore === 20, 'priceScore round-trips to pool and sessionPool')
+  ok(!('price' in g.value.pool[0]) && g.value.sessionPool.every(entry => !('price' in entry)), 'get/sessionPool expose no legacy price object')
+  let fileText = readFileSync(storePathOf(home), 'utf8')
+  ok(noOldPrice(fileText), 'written file has no legacy price object or unit-price text')
+  ok(JSON.parse(fileText).version === 4 && JSON.parse(fileText).pool[0].note === 'keep note' && JSON.parse(fileText).pool[0].priceScore === 20, 'written file is v4 with note+priceScore')
 
-  // Zero is a real value.
-  await valid([{ provider: 'p', model: 'm', price: { input: 0, output: 0, currency: 'USD' } }], 'zero price accepted')
+  // priceScore 0 = free/no cost: a real stored value, never treated as unknown.
+  await valid([{ provider: 'p', model: 'm', note: 'keep note', priceScore: 0 }], 'priceScore 0 pool accepted')
   g = await call('get', { sessionId: 'root1' })
-  ok(g.value.pool[0].price.input === 0 && g.value.pool[0].price.output === 0 && g.value.pool[0].price.currency === 'USD', 'zero price round-trips')
-  ok(JSON.parse(readFileSync(storePathOf(home), 'utf8')).version === 3, 'written format version is 3')
+  ok(g.value.pool.length === 1 && g.value.pool[0].priceScore === 0 && g.value.sessionPool[0].priceScore === 0, 'priceScore 0 round-trips to pool and sessionPool')
+  fileText = readFileSync(storePathOf(home), 'utf8')
+  ok(JSON.parse(fileText).version === 4 && JSON.parse(fileText).pool[0].priceScore === 0, 'written file keeps priceScore 0')
+  await valid([{ provider: 'p', model: 'm', note: 'keep note', priceScore: 20 }], 'back to priceScore 20')
+  fileText = readFileSync(storePathOf(home), 'utf8')
 
-  // Decimal with 4 places and the upper bound.
-  await valid([{ provider: 'p', model: 'm', price: { input: 0.0001, output: 100000, currency: 'CNY' } }], '4-decimal and max accepted')
+  // Blank priceScore = unknown: the field is omitted, never written as 0.
+  await valid([{ provider: 'p', model: 'm', note: 'keep note', priceScore: 20 }, { provider: 'p', model: 'm2' }], 'second model without priceScore accepted')
   g = await call('get', { sessionId: 'root1' })
-  ok(g.value.pool[0].price.input === 0.0001 && g.value.pool[0].price.output === 100000 && g.value.pool[0].price.currency === 'CNY', 'decimal/max round-trip')
+  ok(g.value.pool.length === 2 && !('priceScore' in g.value.pool.find(x => x.model === 'm2')), 'blank priceScore is omitted, not 0')
+  await valid([{ provider: 'p', model: 'm', note: 'keep note', priceScore: 20 }], 'back to one model')
 
-  // Known-good pool, then every invalid case must reject the batch and leave
-  // both the file and the in-memory pool intact.
-  await valid([{ provider: 'p', model: 'm', note: 'keep note', price: { input: 1.25, output: 2.5, currency: 'USD' } }], 'good pool with note+price accepted')
-  const goodBytes = readFileSync(storePathOf(home), 'utf8')
-  const bads = [
-    [{ provider: 'p', model: 'm', price: { input: 0.00001, output: 1, currency: 'USD' } }, '5 decimals input'],
-    [{ provider: 'p', model: 'm', price: { input: 1, output: 12.12345, currency: 'USD' } }, '5 decimals output'],
-    [{ provider: 'p', model: 'm', price: { input: -1, output: 1, currency: 'USD' } }, 'negative'],
-    [{ provider: 'p', model: 'm', price: { input: NaN, output: 1, currency: 'USD' } }, 'NaN'],
-    [{ provider: 'p', model: 'm', price: { input: 1, output: Infinity, currency: 'USD' } }, 'Infinity'],
-    [{ provider: 'p', model: 'm', price: { input: 1e-7, output: 1, currency: 'USD' } }, 'scientific number'],
-    [{ provider: 'p', model: 'm', price: { input: '1e3', output: 1, currency: 'USD' } }, 'scientific string'],
-    [{ provider: 'p', model: 'm', price: { input: '１００', output: 1, currency: 'USD' } }, 'full-width digits string'],
-    [{ provider: 'p', model: 'm', price: { input: '1,000', output: 1, currency: 'USD' } }, 'thousands separator string'],
-    [{ provider: 'p', model: 'm', price: { input: '一百', output: 1, currency: 'USD' } }, 'Chinese numeral string'],
-    [{ provider: 'p', model: 'm', price: { input: 100000.1, output: 1, currency: 'USD' } }, 'over range'],
-    [{ provider: 'p', model: 'm', price: { input: 100001, output: 1, currency: 'USD' } }, 'over max'],
-    [{ provider: 'p', model: 'm', price: { input: 1, output: 1, currency: 'EUR' } }, 'bad currency'],
-    [{ provider: 'p', model: 'm', price: { input: 1, output: 1 } }, 'missing currency'],
-    [{ provider: 'p', model: 'm', price: { currency: 'USD' } }, 'empty price object'],
-    [{ provider: 'p', model: 'm', price: { input: undefined, output: undefined, currency: 'USD' } }, 'empty both numbers'],
-    [{ provider: 'p', model: 'm', price: { input: 1, currency: 'USD', extra: 1 } }, 'price extra key'],
-    [{ provider: 'p', model: 'm', price: [1, 2] }, 'price array'],
-    [{ provider: 'p', model: 'm', price: { input: '100', currency: 'USD' } }, 'numeric string'],
-    [{ provider: 'p', model: 'm', price: { input: -0, currency: 'USD' } }, 'negative zero'],
-    [{ provider: 'p', model: 'm', price: { input: 1, output: 1, currency: 'USD' } }, { provider: 'p', model: 'm', price: { input: 2, output: 2, currency: 'USD' } }, 'duplicate model'],
-    [{ provider: 'p', model: 'm', price: { input: 1, output: 1, currency: 'USD' } }, { provider: 'p', model: 'm', price: { input: 2, output: 2, currency: 'USD' } }, 'duplicate model with price'],
+  // Old clients sending the removed price object key are rejected as one batch, zero write.
+  const goodBytes = fileText
+  const badPayloads = [
+    [{ provider: 'p', model: 'm', note: 'keep note', price: { input: 1, output: 2, currency: 'USD' } }, 'cost object'],
+    [{ provider: 'p', model: 'm', price: { input: 0, output: 0, currency: 'CNY' } }, 'zero cost'],
+    [{ provider: 'p', model: 'm', price: null }, 'null cost'],
+    [{ provider: 'p', model: 'm', price: 'free' }, 'string cost'],
+    [{ provider: 'p', model: 'ok' }, { provider: 'p', model: 'm', price: { input: 1, currency: 'USD' } }, 'mixed batch'],
+    [{ provider: 'p', model: 'm', note: 'keep note', priceScore: -1 }, 'priceScore negative'],
+    [{ provider: 'p', model: 'm', note: 'keep note', priceScore: 1.5 }, 'priceScore decimal'],
+    [{ provider: 'p', model: 'm', note: 'keep note', priceScore: 101 }, 'priceScore over 100'],
+    [{ provider: 'p', model: 'm', note: 'keep note', priceScore: '20' }, 'priceScore string'],
+    [{ provider: 'p', model: 'm', note: 'keep note', priceScore: null }, 'priceScore null'],
+    [{ provider: 'p', model: 'm', note: 'keep note', priceScore: true }, 'priceScore boolean'],
+    [{ provider: 'p', model: 'm', note: 'keep note', priceScore: 1e2 }, 'priceScore exponent value is still number 100'],
+    [{ provider: 'p', model: 'ok', note: 'fine', priceScore: 10 }, { provider: 'p', model: 'm', priceScore: 101 }, 'priceScore mixed batch'],
   ]
-  for (const row of bads) {
-    const label = row[row.length - 1]
-    const models = row.slice(0, -1)
-    await invalid(models, label)
+  for (const [payload, label] of badPayloads) {
+    const res = await setPool(payload)
+    ok(res.ok === false && res.error?.code === 'invalid-request', label + ': expected invalid-request, got ' + JSON.stringify(res))
     ok(readFileSync(storePathOf(home), 'utf8') === goodBytes, label + ': store untouched')
   }
   g = await call('get', { sessionId: 'root1' })
-  ok(g.value.pool.length === 1 && g.value.pool[0].note === 'keep note' && g.value.pool[0].price.input === 1.25, 'failed batches left the pool unchanged')
+  ok(g.value.pool.length === 1 && g.value.pool[0].model === 'm' && g.value.pool[0].note === 'keep note', 'rejected batches left the pool unchanged')
 
-  // One bad price rejects the whole batch (zero partial write).
-  await invalid([
-    { provider: 'p', model: 'ok', price: { input: 1, currency: 'USD' } },
-    { provider: 'p', model: 'bad', price: { input: 0.00001, currency: 'USD' } },
-  ], 'mixed batch')
-  ok(readFileSync(storePathOf(home), 'utf8') === goodBytes, 'mixed batch: store untouched')
-  g = await call('get', { sessionId: 'root1' })
-  ok(g.value.pool.length === 1 && g.value.pool[0].model === 'm', 'mixed batch: no partial pool write')
-
-  // set() preserves the existing note AND price.
+  // set() keeps the note and priceScore and still writes v4 without any legacy price object.
   let res = await call('set', { sessionId: 'root1', selection: { provider: 'p', model: 'm', reasoningEffort: 'high' } })
   ok(res.ok === true, 'set accepted')
   g = await call('get', { sessionId: 'root1' })
-  let entry = g.value.pool.find(x => x.provider === 'p' && x.model === 'm')
-  ok(entry.note === 'keep note' && entry.price.input === 1.25 && entry.price.output === 2.5 && entry.price.currency === 'USD' && entry.reasoningEffort === 'high', 'set() keeps note and price')
+  const entry = g.value.pool.find(x => x.provider === 'p' && x.model === 'm')
+  ok(entry.note === 'keep note' && entry.reasoningEffort === 'high' && entry.priceScore === 20, 'set() keeps the note and priceScore')
+  fileText = readFileSync(storePathOf(home), 'utf8')
+  ok(JSON.parse(fileText).version === 4 && noOldPrice(fileText), 'set() writes v4 without legacy price object')
 
-  // A per-session selection never accepts or carries price; sessionPool still
-  // exposes the global informative price.
+  // Per-session selection rejects both priceScore and the removed price object key, and never carries them.
   res = await call('set-selection', { sessionId: 'root1', models: [{ provider: 'p', model: 'm', price: { input: 9, currency: 'USD' } }] })
-  ok(res.ok === false && res.error.code === 'invalid-request', 'selection rejects price')
+  ok(res.ok === false && res.error?.code === 'invalid-request', 'selection rejects cost key')
+  res = await call('set-selection', { sessionId: 'root1', models: [{ provider: 'p', model: 'm', priceScore: 20 }] })
+  ok(res.ok === false && res.error?.code === 'invalid-request', 'selection rejects priceScore')
   res = await call('set-selection', { sessionId: 'root1', models: [{ provider: 'p', model: 'm' }] })
-  ok(res.ok === true, 'selection without price accepted')
+  ok(res.ok === true, 'selection without price keys accepted')
   g = await call('get', { sessionId: 'root1' })
-  ok(g.value.sessionPool.length === 1 && g.value.sessionPool[0].price !== undefined && g.value.sessionPool[0].price.input === 1.25, 'sessionPool carries global price')
-  ok(g.value.selection === null || g.value.selection.price === undefined, 'selection never carries price')
+  ok(g.value.sessionPool.length === 1 && g.value.sessionPool[0].note === 'keep note' && g.value.sessionPool[0].priceScore === 20 && !('price' in g.value.sessionPool[0]), 'sessionPool keeps global note/priceScore and no legacy price')
+  ok(g.value.selection === null || (!('price' in g.value.selection) && !('priceScore' in g.value.selection)), 'selection never carries price fields')
 
-  // v1 file: legacy single override upgrades into the pool without price.
+  // v1 file: legacy single override upgrades into the pool (no priceScore), then saves as v4.
   const homeV1 = freshHome()
   mkdirSync(join(homeV1, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
   writeFileSync(storePathOf(homeV1), JSON.stringify({
@@ -4356,9 +4400,13 @@ try {
   }), 'utf8')
   mount(homeV1)
   g = await call('get', { sessionId: 'root1' })
-  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].model === 'm' && g.value.pool[0].price === undefined, 'v1 store reads and upgrades without price')
+  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].model === 'm' && !('price' in g.value.pool[0]) && !('priceScore' in g.value.pool[0]), 'v1 store reads and upgrades')
+  res = await call('set', { sessionId: 'root1', selection: { provider: 'p', model: 'm' } })
+  ok(res.ok === true, 'v1 store set accepted')
+  fileText = readFileSync(storePathOf(homeV1), 'utf8')
+  ok(JSON.parse(fileText).version === 4 && noOldPrice(fileText), 'v1 store saves as v4')
 
-  // v2 file without price: reads normally, then set() migrates it to v3 keeping the note.
+  // v2 file with a note: reads normally; set() keeps the note and saves as v4.
   const homeV2 = freshHome()
   mkdirSync(join(homeV2, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
   writeFileSync(storePathOf(homeV2), JSON.stringify({
@@ -4367,31 +4415,88 @@ try {
   }), 'utf8')
   mount(homeV2)
   g = await call('get', { sessionId: 'root1' })
-  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].note === 'old note' && g.value.pool[0].price === undefined, 'v2 store without price reads')
+  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].note === 'old note' && !('price' in g.value.pool[0]) && !('priceScore' in g.value.pool[0]), 'v2 store reads')
   res = await call('set', { sessionId: 'root1', selection: { provider: 'p', model: 'm' } })
   ok(res.ok === true, 'v2 store set accepted')
-  const migrated = JSON.parse(readFileSync(storePathOf(homeV2), 'utf8'))
-  ok(migrated.version === 3 && migrated.pool[0].note === 'old note' && migrated.pool[0].price === undefined, 'v2 migrates to v3 keeping the note')
+  let saved = JSON.parse(readFileSync(storePathOf(homeV2), 'utf8'))
+  ok(saved.version === 4 && saved.pool[0].note === 'old note' && !('price' in saved.pool[0]), 'v2 store saves as v4 and keeps the note')
 
-  // v3 file with price reads back.
+  // v3 file with the removed price object: loads fully, hides it, and the next save strips it to v4.
   const homeV3 = freshHome()
   mkdirSync(join(homeV3, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
   writeFileSync(storePathOf(homeV3), JSON.stringify({
     format: FORMAT, version: 3, selected: [], seen: [],
-    pool: [{ provider: 'p', model: 'm', price: { input: 3.5, output: 7, currency: 'CNY' } }], poolSelection: {},
+    pool: [{ provider: 'p', model: 'm', note: 'legacy note', price: { input: 3.5, output: 7, currency: 'CNY' } }], poolSelection: {},
   }), 'utf8')
   mount(homeV3)
   g = await call('get', { sessionId: 'root1' })
-  ok(g.ok === true && g.value.pool[0].price.input === 3.5 && g.value.pool[0].price.output === 7 && g.value.pool[0].price.currency === 'CNY', 'v3 store with price reads')
+  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].note === 'legacy note' && !('price' in g.value.pool[0]), 'v3 store with legacy price object loads and hides it')
+  ok(g.value.sessionPool.length === 1 && g.value.sessionPool[0].note === 'legacy note' && !('price' in g.value.sessionPool[0]), 'v3 legacy price object never reaches sessionPool')
+  ok(!JSON.stringify(g).includes('"price":'), 'get result exposes no legacy price object anywhere')
+  res = await call('set', { sessionId: 'root1', selection: { provider: 'p', model: 'm' } })
+  ok(res.ok === true, 'v3 store set accepted')
+  fileText = readFileSync(storePathOf(homeV3), 'utf8')
+  saved = JSON.parse(fileText)
+  ok(saved.version === 4 && saved.pool[0].note === 'legacy note' && noOldPrice(fileText), 'v3 store save strips the legacy price object and writes v4')
 
-  console.log('RESULT: PASS (subagent-model price, checks=' + checks + ')')
+  // A second v3 load that saves through set-pool also strips and writes v4.
+  const homeV3b = freshHome()
+  mkdirSync(join(homeV3b, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
+  writeFileSync(storePathOf(homeV3b), JSON.stringify({
+    format: FORMAT, version: 3, selected: [], seen: [],
+    pool: [{ provider: 'p', model: 'm', note: 'pool note', price: { input: 1, currency: 'USD' } }], poolSelection: {},
+  }), 'utf8')
+  mount(homeV3b)
+  await valid([{ provider: 'p', model: 'm', note: 'pool note' }], 'v3 store set-pool accepted')
+  fileText = readFileSync(storePathOf(homeV3b), 'utf8')
+  saved = JSON.parse(fileText)
+  ok(saved.version === 4 && saved.pool[0].note === 'pool note' && noOldPrice(fileText), 'v3 store set-pool strips the legacy price object and writes v4')
+
+  // v4 file with priceScore: reads and round-trips (including 0 = free); invalid stored priceScore blocks the store.
+  const homeV4 = freshHome()
+  mkdirSync(join(homeV4, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
+  writeFileSync(storePathOf(homeV4), JSON.stringify({
+    format: FORMAT, version: 4, selected: [], seen: [],
+    pool: [{ provider: 'p', model: 'm', note: 'v4 note', priceScore: 20 }], poolSelection: {},
+  }), 'utf8')
+  mount(homeV4)
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].note === 'v4 note' && g.value.pool[0].priceScore === 20, 'v4 store reads note+priceScore')
+  res = await call('set', { sessionId: 'root1', selection: { provider: 'p', model: 'm' } })
+  ok(res.ok === true, 'v4 store set accepted')
+  saved = JSON.parse(readFileSync(storePathOf(homeV4), 'utf8'))
+  ok(saved.version === 4 && saved.pool[0].note === 'v4 note' && saved.pool[0].priceScore === 20, 'v4 set keeps note+priceScore')
+  const homeV4zero = freshHome()
+  mkdirSync(join(homeV4zero, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
+  writeFileSync(storePathOf(homeV4zero), JSON.stringify({
+    format: FORMAT, version: 4, selected: [], seen: [],
+    pool: [{ provider: 'p', model: 'm', note: 'free note', priceScore: 0 }], poolSelection: {},
+  }), 'utf8')
+  mount(homeV4zero)
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.ok === true && g.value.pool.length === 1 && g.value.pool[0].priceScore === 0 && g.value.sessionPool[0].priceScore === 0, 'v4 store reads priceScore 0')
+  res = await call('set', { sessionId: 'root1', selection: { provider: 'p', model: 'm' } })
+  ok(res.ok === true, 'v4 zero store set accepted')
+  saved = JSON.parse(readFileSync(storePathOf(homeV4zero), 'utf8'))
+  ok(saved.version === 4 && saved.pool[0].note === 'free note' && saved.pool[0].priceScore === 0, 'v4 set keeps priceScore 0')
+  const homeV4bad = freshHome()
+  mkdirSync(join(homeV4bad, 'data', 'dsh-blackpig-mode', 'subagent-models'), { recursive: true })
+  writeFileSync(storePathOf(homeV4bad), JSON.stringify({
+    format: FORMAT, version: 4, selected: [], seen: [],
+    pool: [{ provider: 'p', model: 'm', priceScore: 101 }], poolSelection: {},
+  }), 'utf8')
+  mount(homeV4bad)
+  g = await call('get', { sessionId: 'root1' })
+  ok(g.ok === false, 'v4 store with priceScore 101 fails closed')
+
+  console.log('RESULT: PASS (subagent-model priceScore + v1-v4 compatibility, checks=' + checks + ')')
 } finally {
   for (const dir of homes) { try { rmSync(dir, { recursive: true, force: true }) } catch {} }
 }
 '@
-        $priceNode = Get-Command node -ErrorAction SilentlyContinue
-        if (-not $priceNode) {
-            [void]$worklogProblems.Add('模型池单价白盒探针无法执行：找不到 node')
+        $poolNode = Get-Command node -ErrorAction SilentlyContinue
+        if (-not $poolNode) {
+            [void]$worklogProblems.Add('模型池价格分/v1–v4 兼容白盒探针无法执行：找不到 node')
         } else {
             $ppOut = New-Object System.Collections.ArrayList
             $ppExit = -1
@@ -4400,7 +4505,7 @@ try {
             try {
                 $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
                 $ErrorActionPreference = 'Continue'
-                $priceProbe | & $priceNode.Source --input-type=module - $priceModelPath 2>&1 | ForEach-Object {
+                $poolProbe | & $poolNode.Source --input-type=module - $poolModelPath 2>&1 | ForEach-Object {
                     if ($null -eq $_) { return }
                     if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$ppOut.Add([string]$_.Exception.Message) }
                     else { [void]$ppOut.Add([string]$_) }
@@ -4415,7 +4520,92 @@ try {
             $ppPass = @($ppOut | Where-Object { $_ -match '^RESULT: PASS' }).Count
             if ($ppExit -ne 0 -or $ppPass -eq 0) {
                 $ppTail = (@($ppOut | Select-Object -Last 3) -join ' | ')
-                [void]$worklogProblems.Add("模型池单价白盒探针失败（node exit $ppExit）: $ppTail")
+                [void]$worklogProblems.Add("模型池价格分/v1–v4 兼容白盒探针失败（node exit $ppExit）: $ppTail")
+            }
+        }
+    }
+
+    # 1.2.36 客户端价格分解析白盒探针：从 client.js 源码提取 poolPriceScoreTextOf / poolPriceScoreDraftsOf /
+    # poolEntryOfClient 直接执行（new Function，不加载浏览器模块），覆盖 0 合法保存、全角０→0、负数/101/1.5/abc 非法、
+    # 留空合法=未知、回填 0 不为空、客户端投影保留 0。
+    $clProbePath = Join-Path $pkgDir 'client.js'
+    if (Test-Path -LiteralPath $clProbePath -PathType Leaf) {
+        $clProbe = @'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const [clientPath] = process.argv.slice(2)
+const text = readFileSync(clientPath, 'utf8')
+let checks = 0
+const ok = (cond, label) => { assert.ok(cond, label); checks += 1 }
+const sliceFunction = (name) => {
+  const start = text.indexOf('function ' + name + '(')
+  if (start < 0) throw new Error('missing ' + name)
+  const braceStart = text.indexOf('{', start)
+  let depth = 0
+  for (let i = braceStart; i < text.length; i += 1) {
+    if (text[i] === '{') depth += 1
+    else if (text[i] === '}') { depth -= 1; if (depth === 0) return text.slice(start, i + 1) }
+  }
+  throw new Error('unterminated ' + name)
+}
+const maxMatch = /const POOL_PRICE_SCORE_MAX = (\d+);/.exec(text)
+ok(maxMatch !== null && maxMatch[1] === '100', 'client POOL_PRICE_SCORE_MAX is 100')
+const parser = new Function('POOL_PRICE_SCORE_MAX', 'return ' + sliceFunction('poolPriceScoreTextOf'))(100)
+ok(parser('').ok === true && parser('').empty === true, 'blank is valid and unknown')
+ok(parser('   ').ok === true && parser('   ').empty === true, 'whitespace-only is valid and unknown')
+ok(parser('0').ok === true && parser('0').empty === undefined && parser('0').value === 0, '0 is a real savable value')
+ok(parser('０').ok === true && parser('０').value === 0, 'full-width ０ normalizes to 0')
+ok(parser('２０').ok === true && parser('２０').value === 20, 'full-width digits normalize to 20')
+ok(parser('100').ok === true && parser('100').value === 100, '100 is valid')
+ok(parser(' 0 ').ok === true && parser(' 0 ').value === 0, '0 survives trim')
+for (const bad of ['-1', '101', '1.5', 'abc', '1e2', '+1', '－1', '一', '0x1', '1,000', 'NaN']) {
+  ok(parser(bad).ok === false, 'rejected: ' + bad)
+}
+const pathOf = (provider, model) => JSON.stringify([provider, model])
+const draftsOf = new Function('pathOf', 'return ' + sliceFunction('poolPriceScoreDraftsOf'))(pathOf)
+const drafts = draftsOf([
+  { provider: 'p', model: 'm', priceScore: 0 },
+  { provider: 'p', model: 'n' },
+  { provider: 'p', model: 'o', priceScore: 100 },
+])
+ok(drafts[pathOf('p', 'm')] === '0' && drafts[pathOf('p', 'n')] === '' && drafts[pathOf('p', 'o')] === '100', 'drafts backfill 0 as "0", unknown as blank')
+const entryOf = new Function('return ' + sliceFunction('poolEntryOfClient'))()
+const zeroEntry = entryOf({ provider: 'p', model: 'm', priceScore: 0 })
+ok(zeroEntry !== null && zeroEntry.priceScore === 0, 'client projection keeps priceScore 0')
+const badEntry = entryOf({ provider: 'p', model: 'm', priceScore: 101 })
+ok(badEntry !== null && !('priceScore' in badEntry), 'client projection drops priceScore 101')
+const negEntry = entryOf({ provider: 'p', model: 'm', priceScore: -1 })
+ok(negEntry !== null && !('priceScore' in negEntry), 'client projection drops negative priceScore')
+console.log('RESULT: PASS (client priceScore 0-100 parser/drafts/projection, checks=' + checks + ')')
+'@
+        $clNode = Get-Command node -ErrorAction SilentlyContinue
+        if (-not $clNode) {
+            [void]$worklogProblems.Add('客户端价格分白盒探针无法执行：找不到 node')
+        } else {
+            $clOut = New-Object System.Collections.ArrayList
+            $clExit = -1
+            $oldClEap = $ErrorActionPreference
+            $oldClEnc = $OutputEncoding
+            try {
+                $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+                $ErrorActionPreference = 'Continue'
+                $clProbe | & $clNode.Source --input-type=module - $clProbePath 2>&1 | ForEach-Object {
+                    if ($null -eq $_) { return }
+                    if ($_ -is [System.Management.Automation.ErrorRecord]) { [void]$clOut.Add([string]$_.Exception.Message) }
+                    else { [void]$clOut.Add([string]$_) }
+                }
+                $clExit = $LASTEXITCODE
+            } catch {
+                [void]$clOut.Add('调用异常: ' + $_.Exception.Message)
+            } finally {
+                $ErrorActionPreference = $oldClEap
+                $OutputEncoding = $oldClEnc
+            }
+            $clPass = @($clOut | Where-Object { $_ -match '^RESULT: PASS' }).Count
+            if ($clExit -ne 0 -or $clPass -eq 0) {
+                $clTail = (@($clOut | Select-Object -Last 3) -join ' | ')
+                [void]$worklogProblems.Add("客户端价格分白盒探针失败（node exit $clExit）: $clTail")
             }
         }
     }

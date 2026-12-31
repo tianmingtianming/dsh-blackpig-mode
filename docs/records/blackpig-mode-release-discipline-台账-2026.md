@@ -612,3 +612,30 @@
 | 2026-12-31 | docs/blackpig-mode-release-discipline.md:23 | 浏览器 e2e 结果回填 | 浏览器 e2e 未做 | 浏览器 UI 单价栏离线 e2e 11/11 PASS（Chrome 无头 CDP）；bp-e2e 40/40（测试侧过滤 reply OK 探针+更新断言，非插件回归）；能力卡独立探针 6/6；差异盲测 12/12；persona 首请求 7,766 字符/10 段；保存后 root 请求+工具 schema 45.6 万字符 leakCount=0 | 2026-12-31 离线 e2e 实测；docs 现查 |
 | 2026-12-31 | CHANGELOG.md:7; docs/全库插件补丁索引.md:43 | 浏览器 e2e 结果同步 | 未做浏览器 e2e / 索引无 e2e 记录 | CHANGELOG 1.2.35 单价条补离线 e2e 11/11 PASS 与 leakCount=0 等结果；补丁索引补浏览器 UI 单价栏 e2e 已做 | 2026-12-31 离线 e2e 实测；CHANGELOG/索引现查 |
 | 2026-12-31 | README.md; CHANGELOG.md; verify.ps1:155-156 | 字节表同步 | CHANGELOG 231,005 | 实测 README 59,834（未变）/CHANGELOG 231,302；verify.ps1 表同步为 231,302，BOM EF BB BF、Parser 0 errors | Get-Item 实测字节；离线 livetmp verify -StrictSizes 实测 |
+
+
+### 2026-12-31 1.2.36 取消模型池单价栏（未发布）〔2026-12-31 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-31 | docs/blackpig-mode-release-discipline.md:22-23 | 1.2.36 现状 | 1.2.35 加模型池单价栏 price/UI、`overrides.json` FORMAT_VERSION=3、单价白盒探针与浏览器 e2e | 1.2.36 取消单价栏：备注-only UI；FORMAT_VERSION 写回 2，读取兼容 v1/v2/v3，旧 v3 带 price 加载并在下次保存剥离写回 v2；set-pool 带 price 整批 invalid-request 零写入；set() 保留备注 | package.json version=1.2.36；client.js 125286 B；blackpig-subagent-model.mjs 57145 B；verify.ps1 离线 -StrictSizes FAIL0/WARN0/exit0 |
+| 2026-12-31 | README.md:39,45,47-48,55,63,67,69,172-178; CHANGELOG.md:5-12 | 版本说明同步 | README/CHANGELOG 1.2.35 含模型池单价栏现行描述与用法 | 顶部 1.2.36 条目说明移除价格栏；删除 1.2.35 单价条目；现行口径只留备注-only 与 v2 写回/v3 兼容 | README/CHANGELOG 现查；package.json version=1.2.36 |
+| 2026-12-31 | docs/全库插件补丁索引.md:43 | 补丁索引同步 | 1.2.35 列出模型池可选单价栏与浏览器 e2e | 1.2.36 取消单价栏（备注-only、v2 写回/v3 兼容），本次离线 verify 回归已过、未重跑浏览器 e2e | 现查索引 L43；verify.ps1 实跑 |
+| 2026-12-31 | verify.ps1:124-156,2659-2664,2794-2805,4173-4376 | 字节表/needle/白盒探针同步 | 1.2.35 单价针、MODEL FORMAT_VERSION=3、client.js 134634 B、subagent-model 59459 B、README 59834 B、CHANGELOG 231302 B | 删除单价 needle/白盒探针，改为备注-only/格式回归断言与探针（38 checks）；client.js 125286 B、subagent-model 57145 B、README 59984 B、CHANGELOG 230861 B；BOM EF BB BF、Parser 0 errors | Get-Item 实测字节；离线 verify -StrictSizes FAIL0/WARN0/exit0 |
+
+### 2026-12-31 1.2.36 最终口径：价格分 1–100 / FORMAT_VERSION=4 / Mission 规则（未发布）〔2026-12-31 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-31 | docs/blackpig-mode-release-discipline.md:22-23 | 1.2.36 现状 | 取消单价栏、备注-only、FORMAT_VERSION=2、读 v1/v2/v3 | 价格分 1–100（精确单价栏取消）、FORMAT_VERSION=4、读 v1–v4、v3 旧 price 剥离写 v4、steps/calls/tok 绝对中位数、price/cost、池 tag 新格式、persona 9,194 字符/10 段 | package.json version=1.2.36；client.js 131465 B；blackpig-subagent-model.mjs 58207 B；blackpig-capabilities.mjs 36698 B；verify.ps1 离线 -StrictSizes FAIL0/WARN0/exit0 |
+| 2026-12-31 | README.md:47,55,60,63,69,78; CHANGELOG.md:5-11 | 版本说明同步 | README/CHANGELOG 含备注-only、v2 写回、旧 price 无输出 | 顶部 1.2.36 条目与 README 现行口径改为价格分 1–100、v4 读写/旧版兼容、tok/steps/calls 绝对中位数、price/cost 显示、persona Mission 宗旨与规则 | README/CHANGELOG 现查；package.json version=1.2.36 |
+| 2026-12-31 | docs/全库插件补丁索引.md:43 | 补丁索引同步 | 1.2.36 取消单价栏（备注-only、v2 写回/v3 兼容） | 1.2.36 价格分 1–100、v4 与旧版兼容、能力指标绝对中位数与 price/cost/池 tag 新格式、persona 9,194 字符 | 现查索引 L43；verify.ps1 实跑 |
+| 2026-12-31 | verify.ps1:124-156,2659-2672,2777,2840,3796,3804,4083,4189-4420 | 字节表/needle/白盒探针同步 | 备注-only 与 v2 探针；旧 4 个文件字节值 | 价格分与 v1–v4 探针、能力卡绝对中位数/tok/price/cost/池 tag 新格式/旧样本兼容；client.js 131465 B、subagent-model 58207 B、roster 300286 B、capabilities 36698 B；BOM EF BB BF、Parser 0 errors | Get-Item 实测字节；离线 verify -StrictSizes exit0/FAIL0/WARN0 |
+
+### 2026-12-31 1.2.36 修订：价格分 0–100（0=免费/无成本）（未发布）〔2026-12-31 改·事实〕
+
+| 日期 | 文件:行 | 标记类型 | 旧值 | 新值 | 证据 |
+|---|---|---|---|---|---|
+| 2026-12-31 | docs/blackpig-mode-release-discipline.md:23 | 1.2.36 现状 | 价格分 1–100（1 最便宜、0 非法） | 价格分 0–100（0=免费/无成本、100 最贵、留空=未知；0 合法保存/回填/保留）；能力卡 priceScore=0 时 price=0、tok 有效 cost=0；persona 9,270 字符/10 段；README/CHANGELOG/补丁索引同步 | package.json version=1.2.36；client.js 131670 B；blackpig-subagent-model.mjs 58268 B；blackpig-capabilities.mjs 36726 B；cordis.patch.yml 56232 B；verify.ps1 离线 -StrictSizes FAIL0/WARN0/exit0 |
+| 2026-12-31 | docs/全库插件补丁索引.md:43 | 补丁索引同步 | 价格分 1–100（0 非法） | 价格分 0–100（0=免费/无成本、留空=未知）；能力卡 0 值显示 price=0/cost=0；persona 9,270 字符/10 段；离线 verify FAIL0/WARN0/exit0，未发布/未安装/未改生产 profile | 现查索引 L43；verify.ps1 实跑 |
+| 2026-12-31 | verify.ps1 | 字节表/needle/白盒探针同步 | priceScore 1–100（0 非法）探针；旧字节值 | 0–100 探针（0 合法保存/回填/v4 保留、全角０→0、负数/101/1.5/abc 非法、留空未知；price=0/cost=0；客户端解析白盒探针）；client.js 131670 B、subagent-model 58268 B、capabilities 36726 B、cordis 56232 B、README 61044 B、CHANGELOG 233050 B；BOM EF BB BF、Parser 0 errors | Get-Item 实测字节；离线 verify -StrictSizes exit0/FAIL0/WARN0 |

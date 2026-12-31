@@ -1,6 +1,6 @@
 # DSH 升级时的黑猪适配清单（dsh-blackpig-mode）
 
-关键词：黑猪DSH升级适配, Node门槛, 回滚备份, tools.getAll, restrict+guard, allow白名单, checkGuards, guidance段, FsVersion, section-mute, apply_patch五坑, worker收窄, .ignored, 安装器exit 2, 窗口期, engines.dsh, 1.2.35契约, q<n>, report_limit必填 〔2026-12-31 改·事实〕
+关键词：黑猪DSH升级适配, Node门槛, 回滚备份, tools.getAll, restrict+guard, allow白名单, checkGuards, guidance段, FsVersion, section-mute, apply_patch五坑, worker收窄, .ignored, 安装器exit 2, 窗口期, engines.dsh, 1.2.36契约, q<n>, report_limit必填 〔2026-12-31 改·事实〕
 
 **一句话：DSH 一升级黑猪不会自己报警：先查 Node、备份，在独立 HOME 把守卫/名册/契约改到新 API，最后逐条验；自写插件须进 profile `dependencies`（精确版本、不用 `file:`），否则 pnpm 移进 `.ignored`、收窄静默失效。** 〔2026-12-29 改·事实〕
 

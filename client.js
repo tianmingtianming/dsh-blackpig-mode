@@ -71,11 +71,11 @@ window.__ModuleLoader__.load({
       `.${SLUG}-poolCheck{flex:0 0 auto;margin:0}`,
       `.${SLUG}-poolEffort{flex:0 0 auto;max-width:92px;height:22px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
       `.${SLUG}-poolNote{box-sizing:border-box;flex:1 1 100%;min-width:0;height:24px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
-      // Optional per-model price row (informational only): sits under the note.
-      `.${SLUG}-poolPrice{display:flex;flex:1 1 100%;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0}`,
-      `.${SLUG}-poolPriceInput{box-sizing:border-box;flex:1 1 64px;min-width:0;height:24px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
-      `.${SLUG}-poolPriceCur{flex:0 0 auto;height:24px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
-      `.${SLUG}-poolPriceError{flex:1 1 100%;margin:0;padding:0 7px;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:16px;overflow-wrap:anywhere}`,
+      // Optional per-model relative price score (1 cheapest..100 most expensive; global pool only).
+      `.${SLUG}-poolPriceScoreRow{display:flex;flex:1 1 100%;align-items:center;gap:6px;min-width:0}`,
+      `.${SLUG}-poolPriceScore{box-sizing:border-box;flex:0 1 96px;min-width:0;height:24px;padding:0 6px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px}`,
+      `.${SLUG}-poolPriceScoreHint{flex:1 1 auto;min-width:0;color:var(--dsw-alias-label-tertiary);font-size:10px}`,
+      `.${SLUG}-poolPriceScoreError{flex:1 1 100%;margin:0;padding:0 7px;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:16px;overflow-wrap:anywhere}`,
       `.${SLUG}-poolFoot{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:0 0 auto;padding:6px 7px 3px;border-top:1px solid var(--dsw-alias-border-l2,#2a3442);font-size:11px}`,
       `.${SLUG}-poolCount{flex:1 1 auto;min-width:0;color:var(--dsw-alias-label-tertiary)}`,
       `.${SLUG}-poolBtn{flex:0 0 auto;height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,#2a3442);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px;cursor:pointer}`,
@@ -219,66 +219,33 @@ window.__ModuleLoader__.load({
       const entry = { provider: value.provider, model: value.model };
       if (typeof value.reasoningEffort === 'string' && value.reasoningEffort !== '') entry.reasoningEffort = value.reasoningEffort;
       if (typeof value.note === 'string' && value.note.trim() !== '') entry.note = value.note.trim().slice(0, 80);
-      const price = value.price;
-      if (price !== null && typeof price === 'object' && !Array.isArray(price)
-        && (price.currency === 'USD' || price.currency === 'CNY')) {
-        const next = { currency: price.currency };
-        if (typeof price.input === 'number' && Number.isFinite(price.input)) next.input = price.input;
-        if (typeof price.output === 'number' && Number.isFinite(price.output)) next.output = price.output;
-        if (next.input !== undefined || next.output !== undefined) entry.price = next;
-      }
+      if (Number.isInteger(value.priceScore) && value.priceScore >= 0 && value.priceScore <= 100) entry.priceScore = value.priceScore;
       return entry;
     }
 
-    // Optional per-model price (global pool only, never per-session and never
-    // shown to the model). Input strings are NFKC-normalized, trimmed, and then
-    // accepted only as plain decimals: 0–100000 with at most 4 decimals. Both
-    // empty omits the price field entirely; 0 is a real value, not empty.
-    const POOL_PRICE_MAX = 100000;
-    const POOL_PRICE_CURRENCIES = ['USD', 'CNY'];
-    const POOL_PRICE_DECIMAL = /^\d+(?:\.\d{1,4})?$/;
-    const POOL_PRICE_INVALID_TEXT = '只能填 0–100000 的数字，最多 4 位小数（不接受负数、千分位、中文数字、货币符号或科学计数法）';
+    // Optional per-model price score: global pool only, never per-session and
+    // never injected into prompts. Input is NFKC-normalized then trimmed; only
+    // plain ASCII digits 0-100 are accepted (0 = free/no cost; negatives,
+    // decimals, exponents, non-numbers and Chinese numerals are rejected).
+    // Empty omits the field (= unknown).
+    const POOL_PRICE_SCORE_MAX = 100;
+    const POOL_PRICE_SCORE_INVALID_TEXT = '只能填 0–100 的整数（0=免费/无成本，100 最贵；留空=未知）';
 
-    function poolPriceTextOf(value) {
+    function poolPriceScoreTextOf(value) {
       if (typeof value !== 'string') return { ok: false };
       const text = value.normalize('NFKC').trim();
       if (text === '') return { ok: true, empty: true };
-      if (!POOL_PRICE_DECIMAL.test(text)) return { ok: false };
+      if (!/^\d+$/.test(text)) return { ok: false };
       const number = Number(text);
-      if (!Number.isFinite(number) || number < 0 || number > POOL_PRICE_MAX) return { ok: false };
+      if (!Number.isSafeInteger(number) || number < 0 || number > POOL_PRICE_SCORE_MAX) return { ok: false };
       return { ok: true, value: number };
     }
 
-    function poolPriceOfDraft(draft) {
-      if (draft === null || typeof draft !== 'object') return { ok: true };
-      const input = poolPriceTextOf(typeof draft.input === 'string' ? draft.input : '');
-      if (!input.ok) return { ok: false, field: 'input' };
-      const output = poolPriceTextOf(typeof draft.output === 'string' ? draft.output : '');
-      if (!output.ok) return { ok: false, field: 'output' };
-      if (input.empty && output.empty) return { ok: true };
-      const currency = draft.currency === undefined ? 'USD' : draft.currency;
-      if (!POOL_PRICE_CURRENCIES.includes(currency)) return { ok: false, field: 'currency' };
-      return {
-        ok: true,
-        price: {
-          ...(input.empty ? {} : { input: input.value }),
-          ...(output.empty ? {} : { output: output.value }),
-          currency,
-        },
-      };
-    }
-
-    function poolPriceDraftOf(entry) {
-      const price = entry !== null && typeof entry === 'object' ? entry.price : undefined;
-      return {
-        input: price !== null && typeof price === 'object' && typeof price.input === 'number' ? String(price.input) : '',
-        output: price !== null && typeof price === 'object' && typeof price.output === 'number' ? String(price.output) : '',
-        currency: price !== null && typeof price === 'object' && price.currency === 'CNY' ? 'CNY' : 'USD',
-      };
-    }
-
-    function poolPriceDraftsOf(entries) {
-      return Object.fromEntries(entries.map(entry => [pathOf(entry.provider, entry.model), poolPriceDraftOf(entry)]));
+    function poolPriceScoreDraftsOf(entries) {
+      return Object.fromEntries(entries.map(entry => [
+        pathOf(entry.provider, entry.model),
+        Number.isInteger(entry.priceScore) ? String(entry.priceScore) : '',
+      ]));
     }
 
     function selectionOf(value) {
@@ -1256,7 +1223,7 @@ window.__ModuleLoader__.load({
             setSessionPool(sessionIncoming);
             setDraft(sessionIncoming.map(entry => ({ ...entry })));
             setNoteDraft(Object.fromEntries(incoming.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : ''])));
-            setPriceDraft(poolPriceDraftsOf(incoming));
+            setPriceDraft(poolPriceScoreDraftsOf(incoming));
             setOverrideLoaded(true);
           }).catch(() => {
             if (mounted.current && ticket === readTicket.current) {
@@ -1628,50 +1595,49 @@ window.__ModuleLoader__.load({
           // (setPool keeps every surviving selection and override).
           const savedPool = pool.filter(entry => catalogPresent(pathOf(entry.provider, entry.model)));
           const globalKeys = new Set(savedPool.map(entry => pathOf(entry.provider, entry.model)));
-          // Prices are validated up front: any invalid value rejects the whole
-          // batch inline, with no request and no partial write.
-          const priceErrorFor = entry => {
+          // Price scores are validated up front: any invalid value rejects the
+          // whole batch inline, with no request and no partial write.
+          const priceScoreErrorFor = entry => {
             const key = pathOf(entry.provider, entry.model);
             if (!Object.prototype.hasOwnProperty.call(priceDraft, key)) return null;
-            const parsed = poolPriceOfDraft(priceDraft[key]);
+            const parsed = poolPriceScoreTextOf(typeof priceDraft[key] === 'string' ? priceDraft[key] : '');
             if (parsed.ok) return null;
-            const field = parsed.field === 'input' ? '输入单价' : parsed.field === 'output' ? '输出单价' : '币种';
-            return `${field}无效（${entry.provider}/${entry.model}）：${POOL_PRICE_INVALID_TEXT}`;
+            return `价格分无效（${entry.provider}/${entry.model}）：${POOL_PRICE_SCORE_INVALID_TEXT}`;
           };
           for (const entry of [...savedPool, ...activeDraft]) {
-            const message = priceErrorFor(entry);
+            const message = priceScoreErrorFor(entry);
             if (message !== null) {
               setError(null);
               setPriceError(message);
               return;
             }
           }
-          const priceOf = (entry, key) => {
+          const priceScoreOf = (entry, key) => {
             if (!Object.prototype.hasOwnProperty.call(priceDraft, key)) {
-              return entry.price !== null && typeof entry.price === 'object' ? { ...entry.price } : undefined;
+              return Number.isInteger(entry.priceScore) ? entry.priceScore : undefined;
             }
-            const parsed = poolPriceOfDraft(priceDraft[key]);
-            return parsed.ok ? parsed.price : undefined;
+            const parsed = poolPriceScoreTextOf(typeof priceDraft[key] === 'string' ? priceDraft[key] : '');
+            return parsed.ok && !parsed.empty ? parsed.value : undefined;
           };
           const globalModels = savedPool.map(entry => {
             const key = pathOf(entry.provider, entry.model);
             const note = Object.prototype.hasOwnProperty.call(noteDraft, key) ? noteOf(key) : (entry.note ?? '');
-            const price = priceOf(entry, key);
+            const priceScore = priceScoreOf(entry, key);
             return {
               provider: entry.provider, model: entry.model,
               ...(typeof entry.reasoningEffort === 'string' && entry.reasoningEffort !== '' ? { reasoningEffort: entry.reasoningEffort } : {}),
               ...(note !== '' ? { note } : {}),
-              ...(price !== undefined ? { price } : {}),
+              ...(priceScore !== undefined ? { priceScore } : {}),
             };
           });
           for (const entry of activeDraft) {
             const key = pathOf(entry.provider, entry.model);
             if (globalKeys.has(key)) continue;
             const note = noteOf(key);
-            const price = priceOf(entry, key);
+            const priceScore = priceScoreOf(entry, key);
             globalModels.push({
               provider: entry.provider, model: entry.model,
-              ...(note !== '' ? { note } : {}), ...(price !== undefined ? { price } : {}),
+              ...(note !== '' ? { note } : {}), ...(priceScore !== undefined ? { priceScore } : {}),
             });
           }
           setError(null);
@@ -1685,7 +1651,7 @@ window.__ModuleLoader__.load({
             if (!mounted.current || ticket !== saveTicket.current) return;
             setPool(globalModels.map(entry => ({ ...entry })));
             setNoteDraft(Object.fromEntries(globalModels.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : ''])));
-            setPriceDraft(poolPriceDraftsOf(globalModels));
+            setPriceDraft(poolPriceScoreDraftsOf(globalModels));
             setSessionPool(selectionModels.map(entry => ({ ...entry })));
             setDraft(selectionModels.map(entry => ({ ...entry })));
             closeMenu();
@@ -1713,11 +1679,8 @@ window.__ModuleLoader__.load({
         const setDraftNote = (choice, note) => {
           setNoteDraft(current => ({ ...current, [choice.key]: note }));
         };
-        const setDraftPrice = (choice, patch) => {
-          setPriceDraft(current => ({
-            ...current,
-            [choice.key]: { input: '', output: '', currency: 'USD', ...(current[choice.key] ?? {}), ...patch },
-          }));
+        const setDraftPriceScore = (choice, priceScore) => {
+          setPriceDraft(current => ({ ...current, [choice.key]: priceScore }));
           setPriceError(null);
         };
 
@@ -1828,26 +1791,17 @@ window.__ModuleLoader__.load({
                 'aria-label': `${name} 的备注`, maxLength: 80, value: noteDraft[listed.key] ?? savedEntry?.note ?? '',
                 disabled: busy || !(savedEntry !== undefined || checked), onChange: event => setDraftNote({ key: listed.key }, event.target.value),
               }),
-              // Price row exists only where the note is editable; values are
-              // informational and never sent into any prompt.
+              // Price score sits under the note and exists only where the note
+              // is editable. It is a global pool attribute, never per-session.
               !(busy || !(savedEntry !== undefined || checked)) && h('div', {
-                key: 'price', className: `${SLUG}-poolPrice`, 'data-pool-price': ref,
+                key: 'priceScore', className: `${SLUG}-poolPriceScoreRow`, 'data-pool-price-score': ref,
               },
               h('input', {
-                type: 'text', className: `${SLUG}-poolPriceInput`, placeholder: '输入单价', inputMode: 'decimal',
-                'aria-label': `${name} 的输入单价`, value: priceDraft[listed.key]?.input ?? '',
-                onChange: event => setDraftPrice({ key: listed.key }, { input: event.target.value }),
+                type: 'text', className: `${SLUG}-poolPriceScore`, placeholder: '价格分', inputMode: 'numeric',
+                'aria-label': `${name} 的价格分 0–100（0=免费/无成本，100最贵；留空=未知）`, value: priceDraft[listed.key] ?? '',
+                onChange: event => setDraftPriceScore({ key: listed.key }, event.target.value),
               }),
-              h('input', {
-                type: 'text', className: `${SLUG}-poolPriceInput`, placeholder: '输出单价', inputMode: 'decimal',
-                'aria-label': `${name} 的输出单价`, value: priceDraft[listed.key]?.output ?? '',
-                onChange: event => setDraftPrice({ key: listed.key }, { output: event.target.value }),
-              }),
-              h('select', {
-                className: `${SLUG}-poolPriceCur`, 'aria-label': `${name} 的币种`,
-                value: priceDraft[listed.key]?.currency ?? 'USD',
-                onChange: event => setDraftPrice({ key: listed.key }, { currency: event.target.value }),
-              }, h('option', { value: 'USD' }, 'USD'), h('option', { value: 'CNY' }, 'CNY')))));
+              h('span', { className: `${SLUG}-poolPriceScoreHint` }, '价格分 0–100（0=免费/无成本，100最贵；留空=未知）'))));
           }
           if (addGroups.length > 0) {
             poolNodes.push(h('div', { key: 'add-heading', className: `${SLUG}-heading`, role: 'presentation' }, '从模型目录添加'));
@@ -1879,23 +1833,14 @@ window.__ModuleLoader__.load({
                     disabled: busy || !checked, onChange: event => setDraftNote(choice, event.target.value),
                   }),
                   !(busy || !checked) && h('div', {
-                    key: 'price', className: `${SLUG}-poolPrice`, 'data-pool-price': choice.key,
+                    key: 'priceScore', className: `${SLUG}-poolPriceScoreRow`, 'data-pool-price-score': choice.key,
                   },
                   h('input', {
-                    type: 'text', className: `${SLUG}-poolPriceInput`, placeholder: '输入单价', inputMode: 'decimal',
-                    'aria-label': `${choice.name} 的输入单价`, value: priceDraft[choice.key]?.input ?? '',
-                    onChange: event => setDraftPrice(choice, { input: event.target.value }),
+                    type: 'text', className: `${SLUG}-poolPriceScore`, placeholder: '价格分', inputMode: 'numeric',
+                    'aria-label': `${choice.name} 的价格分 0–100（0=免费/无成本，100最贵；留空=未知）`, value: priceDraft[choice.key] ?? '',
+                    onChange: event => setDraftPriceScore(choice, event.target.value),
                   }),
-                  h('input', {
-                    type: 'text', className: `${SLUG}-poolPriceInput`, placeholder: '输出单价', inputMode: 'decimal',
-                    'aria-label': `${choice.name} 的输出单价`, value: priceDraft[choice.key]?.output ?? '',
-                    onChange: event => setDraftPrice(choice, { output: event.target.value }),
-                  }),
-                  h('select', {
-                    className: `${SLUG}-poolPriceCur`, 'aria-label': `${choice.name} 的币种`,
-                    value: priceDraft[choice.key]?.currency ?? 'USD',
-                    onChange: event => setDraftPrice(choice, { currency: event.target.value }),
-                  }, h('option', { value: 'USD' }, 'USD'), h('option', { value: 'CNY' }, 'CNY'))));
+                  h('span', { className: `${SLUG}-poolPriceScoreHint` }, '价格分 0–100（0=免费/无成本，100最贵；留空=未知）')));
               })));
           }
           if (poolNodes.length > 0) {
@@ -1905,15 +1850,15 @@ window.__ModuleLoader__.load({
           }
           if (priceError) {
             menuItems.push(h('p', {
-              key: 'pool-price-error', role: 'alert', 'data-pool-price-error': 'true',
-              className: `${SLUG}-poolPriceError`,
+              key: 'pool-price-score-error', role: 'alert', 'data-pool-price-error': 'true',
+              className: `${SLUG}-poolPriceScoreError`,
             }, priceError));
           }
           menuItems.push(h('div', { key: 'pool-foot', className: `${SLUG}-poolFoot` },
             h('span', { className: `${SLUG}-poolCount`, 'aria-live': 'polite' }, activeDraft.length === 0 ? '未选择模型' : `已选 ${activeDraft.length} 个模型`),
-            h('button', { key: 'cancel', type: 'button', className: `${SLUG}-poolBtn`, disabled: busy, onClick: () => { setDraft(sessionPool.map(entry => ({ ...entry }))); setNoteDraft(Object.fromEntries(pool.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : '']))); setPriceDraft(poolPriceDraftsOf(pool)); setPriceError(null); closeMenu(); } }, '取消'),
+            h('button', { key: 'cancel', type: 'button', className: `${SLUG}-poolBtn`, disabled: busy, onClick: () => { setDraft(sessionPool.map(entry => ({ ...entry }))); setNoteDraft(Object.fromEntries(pool.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : '']))); setPriceDraft(poolPriceScoreDraftsOf(pool)); setPriceError(null); closeMenu(); } }, '取消'),
             h('button', { key: 'save', type: 'button', className: `${SLUG}-poolBtn ${SLUG}-poolSave`, disabled: busy || activeDraft.length === 0, onClick: () => { void savePool(); } }, '保存')));
-          menuItems.push(h('p', { key: 'pool-help', id: helpId, className: `${SLUG}-help` }, '可多选模型：勾选与推理等级只对当前会话生效；备注与单价全局共享，只给大脑参考，不是硬规则，也不会进入 worker 提示词。'));
+          menuItems.push(h('p', { key: 'pool-help', id: helpId, className: `${SLUG}-help` }, '可多选模型：勾选与推理等级只对当前会话生效；备注与价格分全局共享，只给大脑参考（价格分 0–100，0=免费/无成本，100 最贵，留空=未知），不是硬规则，也不会进入 worker 提示词。'));
           if (panelRelocated) {
             menuItems.push(h('button', {
               key: 'session-panel', type: 'button', role: 'menuitem',
@@ -2015,7 +1960,7 @@ window.__ModuleLoader__.load({
             ref: trigger, type: 'button',
             title: error
               ? `子代理模型池：${error}。点击重试。`
-              : `子代理模型池：${triggerText}。可多选模型；大脑每次派活从池中选择一个；每模型可设推理等级与备注，备注只作参考。${panelRelocated ? '会话面板入口已移入本菜单。' : ''}`,
+              : `子代理模型池：${triggerText}。可多选模型；大脑每次派活从池中选择一个；每模型可设推理等级、备注与价格分，备注/价格分只作参考。${panelRelocated ? '会话面板入口已移入本菜单。' : ''}`,
             'aria-label': `子代理模型池：${triggerText}`,
             'aria-haspopup': 'menu', 'aria-expanded': open,
             'aria-controls': open ? menuId : undefined,
@@ -2032,7 +1977,7 @@ window.__ModuleLoader__.load({
                 refreshCatalog(false);
                 setDraft(sessionPool.map(entry => ({ ...entry })));
                 setNoteDraft(Object.fromEntries(pool.map(entry => [pathOf(entry.provider, entry.model), typeof entry.note === 'string' ? entry.note : ''])));
-                setPriceDraft(poolPriceDraftsOf(pool));
+                setPriceDraft(poolPriceScoreDraftsOf(pool));
                 setPriceError(null);
                 setPane('root');
                 setQuery('');

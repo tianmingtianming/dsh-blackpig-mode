@@ -19,8 +19,8 @@
 - 装前 `dsh-verify` 基线条目漂移 279→298:用临时期望 298 复跑 PASS,官方 baseline 未改(2026-12-29 当次实测;条目数会变,现跑现查).
 - 1.2.30 新增点:冷恢复成本提示、`budget_add` 预留 / 回滚、`[BUDGET-ALERT]` 定时器清理(机制细节在插件本体、运行时自提示,本卡不复述). 〔2026-12-29 改·事实〕
 
-## 1.2.35 现状（2026-12-31，未发布）
-- 版本号 1.2.35；注入面精简 + 能力卡/模型池补强：persona 7,766 字符（10 段，末段追加 `[cap]`/Model pool 备注使用规则），`budgetContractText` 固定 593 字符 + token 上限十进制位数（5 位如 50000 为 598，limit=100 为 596）；能力卡按身份×预算档去重、n≥1、纯失败组渲染、样本 `deadlineMs`/`elapsed` 与 `dur/dl`、Model pool 行尾 `[cap …]`；`files[]` 30 项、字节表 31 项；`verify.ps1` 字节表与 persona/能力卡探针/模板/工具描述 needle 同批同步；模型池加可选单价栏（全局池 `price:{input?,output?,currency}`，`overrides.json` FORMAT_VERSION 2→3，兼容读 v1/v2/v3，旧版 ≤1.2.34 读新文件会因版本号/未知 `price` 键整份存储不可读，降级前须备份、移除 `price` 并把 `version` 改回 2；`price` 不进任何提示词；`verify.ps1` 新增单价白盒探针，离线 livetest FAIL0/WARN0/exit0；浏览器 UI 单价栏离线 e2e 11/11 PASS（2026-12-31，Chrome 无头 CDP），保存后 root 请求+工具 schema 45.6 万字符 leakCount=0；bp-e2e 40/40（测试侧过滤 reply OK 探针+更新断言，非插件回归），能力卡独立探针 6/6，差异盲测 12/12，persona 首请求 7,766 字符/10 段）。未发布、未安装、未重启、未改生产 profile；发布仍按十二步。 〔2026-12-31 改·事实〕
+## 1.2.36 现状（2026-12-31，未发布）
+- 版本号 1.2.36；模型池条目级可选价格分 0–100（0=免费/无成本、100 最贵、留空=未知；1.2.35 精确单价/币种栏取消），`client.js` 输入/回填/整批校验/行内错误，`blackpig-subagent-model.mjs` 白名单 `priceScore`、`set()` 保留 `priceScore`+`note`、`set-selection` 不带、`overrides.json` 写 `FORMAT_VERSION=4`、读取兼容 v1/v2/v3/v4（v3 旧 `price` 对象丢弃、v1/v2 无 priceScore 正常）、写 v4 不带旧 price，`set-pool` 仍拒绝旧 `price` 键整批 `invalid-request` 零写入；能力卡 `steps`/`calls`/`tok` 为已交付样本绝对中位数，`[cap]` 与 Model pool 摘要加 `tok`/`price`/`cost`（`cost=round(tok/1000×priceScore)`，priceScore=0 合法并显示 `price=0`/`cost=0`），池摘要 `[cap <bucket> n=.. del=..% tok=.. price=.. cost=.. speed=..]`（≤90、缺项省略、del=0 省 tok/cost、无 burn）；persona 9,270 字符（10 段，Mission 宗旨与最终规则）；1.2.35 其余保留（预算契约 593 + token 上限位数、能力卡按身份×预算档去重/n≥1/纯失败组/dur-dl 等）；`files[]` 30 项、字节表 31 项；`verify.ps1` 字节表、needle 与白盒探针同批同步，提示面允许 price/cost/tok 但禁 UI 文案/旧 price 对象，离线 FAIL0/WARN0/exit0；本次未重跑浏览器 e2e。未发布、未安装、未重启、未改生产 profile；发布仍按十二步。 〔2026-12-31 改·事实〕
 
 ## 铁律
 1. 版本号唯一:先 bump `package.json` version;npm 同版本不可重发/覆盖.默认仅升末位 patch(未说明即默认),用户明确要求才升 minor/major;禁原地覆盖,同 URL 换资产,复用旧 tag;出问题修源码后默认再发 patch,不靠 `npm unpublish`.
