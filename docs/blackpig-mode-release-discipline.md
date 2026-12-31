@@ -30,6 +30,7 @@
 - desktop 已从 npm 重装 1.2.37：deps 21、bundles 32（`dsh-chat-embed` 已由用户在另一操作中卸载，bundles/deps 同步移除，非本版变动、未恢复）、spec=`1.2.37`、落盘 31 文件逐文件 sha==仓库（bad=0）、`guard-v10.mjs` 218,834 B；`verify.ps1 -Profile desktop -StrictSizes` FAIL0/WARN0/exit0、`check.ps1` READY（FAIL0/WARN0/exit0）。**状态：已装入，待用户重启生效**（重启前只说已装入）。
 - 装后 `dsh-verify`：临时 baseline 297 条 PASS/exit0（官方 `tools\dsh-verify\baseline.json` sha256 `ed5e4d4201fd46a0e793d1a97a1ebc90de9c1cef504fe6d3ec6bd9c97ffe8b46` 未改）；装前 297 → 装后 297；临时 baseline sha256 `14f60ab1cb073530a2d75fc9d358f7430eec415e724b6242fec221d95503fa11`。
 - 功能：版本号 1.2.37；失败步骤门禁修复「重试原工具成功即清除」（同一协调者会话某工具成功结果按 sessionId 删除同工具失败条目；被豁免失败不误清；机制细节见 `docs/blackpig-six-dispatch-gates.md`）。 〔2027-01-01 改·事实〕
+- 1.2.38 未发版（无独立 release/tag/npm 条目），合入 1.2.39；1.2.39 截至 2027-01-01 仅文档同步，**未发布/未装入**（发布事实待十二步执行后回填）。 〔2027-01-01 改·事实〕
 
 ## 铁律
 1. 版本号唯一:先 bump `package.json` version;npm 同版本不可重发/覆盖.默认仅升末位 patch(未说明即默认),用户明确要求才升 minor/major;禁原地覆盖,同 URL 换资产,复用旧 tag;出问题修源码后默认再发 patch,不靠 `npm unpublish`.

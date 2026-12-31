@@ -2,6 +2,20 @@
 
 本卡最近全文复核：2027-01-01
 
+## 2027-01-01（1.2.39：静态重复文案精简 / briefRefusal 统一 / 超时计数提醒 / schema 与校验错门禁）
+
+- **1.2.38 未发版**：无独立发布；其改动全部合入 1.2.39（按发布纪律，不补发、不复用 tag）。
+- **静态重复文案精简**：`blackpig-budget.mjs` 的 `budgetContractText` 把 “Stop anytime if short: report `NEED +n: reason` (the brain will budget_add and continue the same q).” 压为 “A `NEED +n: reason` resumes the same q via budget_add.”；`coordinatorWakeText` 去掉与 `budget_add` 描述重复的 “Do not top up in small amounts and do not wait for a NEED.”；`cordis.patch.yml` persona 的 brief/INPUT/OUT 细节改为引用 `blackpig_start_task` 的 `brief` 字段 schema，80% 句压为 “deliver its OUT items”；`subtalk.mjs` 重做 brief 说明同样引用该 schema；`budget_add` 描述补 “Top up in one batch; after BUDGET-WAKE do not wait for a NEED.”；2027-01-01 实测 `budgetContractText` 固定 547 字符（5 位上限如 50,000 为 552、100 为 550；原 593/598/596 已过时）。
+- **briefRefusal 统一到现行 OUT 三选一 / REPORT LIMIT**：`blackpig-roster.mjs` 的 `briefRefusal` 与 `input-paths-unparseable` 文案改为 `TASK:` / `INPUT:`（每行一个绝对路径或 `none`）/ `OUT:` 三选一（action ≤3 行；conclusion ≤`report_limit.max_lines` 行 + 证据；relay 写自有临时区只报路径 + ≤5 行摘要），并提示必填 `report_limit` 与 worker 收到的 `REPORT LIMIT` 行；`validateStartTaskArgs`、`blackpig_send_to_subagent`、persona 不再复述旧 OUT 细节。
+- **`[TIMEOUT]` 诊断引导**：`timeoutNoticeText` 增加读最后报告并诊断（brief 范围过大 / deadline 过短 / worker 卡住）、继续/改范围/更新走 `blackpig_progress_update`、不要假定失败；仍只提醒、不停止 worker。
+- **超时计数与 `[TIMEOUT-WAKE]` 督促提醒**：`blackpig-task-list.mjs` 在 running→timeout 转换处递增计数（同 worker 累计 total / 连续 consecutive，按协调者会话树累计 tree total；进程内、跨重启从 0、按会话树隔离）；同 worker 连续 ≥2 或累计 ≥3、同会话树累计 ≥10 时向协调者 `followup` 一次 `[TIMEOUT-WAKE]`（worker 仍为 timeout、绝不 interrupt，无固定分钟兜底）；followup 成功才清零对应桶（对应 worker 桶与树计数），失败下轮重试；total 跨 register/reactivate 保留，仅在 reported 成功时清 total+consecutive，failed 非超时只清 consecutive；无固定分钟兜底、不 interrupt、无新 timer；会话树计数按 caller 会话隔离。
+- **`start_task` schema 顶层 `oneOf`**：仅加顶层 `oneOf: [{ required: ['tools'] }, { required: ['reuse_worker'] }]`（无 `anyOf`/`not` 等），`tools` 字段描述同步新派/reuse 规则。
+- **`dispatch-choice-conflict` 双模板按所传字段选择**：同时传 `reuse_worker` 与 `tools`/`skills` 时按所传字段选模板（传了 `tools` → `START_TASK_TEMPLATE_NEW`，否则 `START_TASK_TEMPLATE_REUSE`），文案分别提示删除 `reuse_worker` 保留 `tools` / 删除 `tools`/`skills` 保留 `reuse_worker`；`tools`/`skills` 字段存在即算冲突（不再要求非空）。
+- **拒全零 worker id（含 schema pattern）**：`WORKER_ID_RE` 与 `reuse_worker` schema `pattern` 排除 `00000000` 与全零 UUID；空串/全零值拒 `reuse-worker-invalid`、零副作用。
+- **同一校验错连续 ≥3 次并入 guard 失败账本**：`guard-v10.mjs` 的 `blackpig_start_task` 校验错（取 `error.info.code` 或消息前缀 `code:`）连续同 code ≥3 次时以 `kind:'validation'` 条目并入失败步骤账本（FIFO(5)/TTL(30min)/disposed/会话隔离沿用）；此后每次 `inspect` 持续拒 `failure-not-delegated` 并附 `START_TASK_TEMPLATE_NEW`/`_REUSE` 正确模板，brief 含该错误正文 ≥16 连续字符即清（snippet 取具体错误正文、去 code 前缀、≤80 字符；只抄通用句或仅抄 code 不清账）；换 code/成功/超时清账；只拦 `blackpig_start_task`，不拦不清 `send_to_subagent`；1.2.37 重试成功清账保留；`delegationBriefText` 增加 `brief` 键；`__testFailureGate` 导出 `validationFailureFrom` 与两模板。
+- **BRIEF/OUT/INPUT/REPORT LIMIT 权威面收紧**：`blackpig_start_task` 的 `brief` 字段 schema 为三段与 `report_limit` 的唯一权威面，persona/subtalk/roster/validate 文案改为引用该 schema（不足段仍拒 `brief-not-structured`、INPUT 有内容无绝对路径仍拒 `input-paths-unparseable`）。
+- **版本/文档**：`package.json` version=1.2.39（`repository`/`engines.dsh`/`files[]` 30 项无需新增文件）；README/CHANGELOG、docs 现行卡（six-dispatch-gates/tool-surface/roster-dispatch-criteria/提示词面静音与精简/03/06）、records 六字段台账与工作区 `docs\全库插件补丁索引.md` 同步；`verify.ps1` 已更新并 383,758 B（BOM EF BB BF、LF、Parser 0 errors），含 1.2.39 断言与超时/校验错白盒；临时离线 HOME `verify.ps1 -Profile livetest -StrictSizes` 通过（exit 0/FAIL 0/WARN 0）；1.2.39 仍待发版、未装入生产；未 commit/tag/publish、未改生产、未重启。
+
 ## 2027-01-01（1.2.37：失败步骤门禁「重试原工具成功即清除」修复）
 
 - **修复**：`guard-v10.mjs` 失败步骤账本原先只在 `tools/post-execute` 记失败、从不因重试成功而清账，协调者重试原工具成功后仍被 `failure-not-delegated` 拦住，与拒绝文案「retry the original tool first」不符。现在同一协调者会话某工具调用结果非失败（`failureFrom(result)===undefined` 且不是 `isError` 错误结果）且该工具属于会入账类别（不在 `FAILED_STEPS_EXEMPT`）时，按 `sessionId` 删除账本里 `entry.tool===toolName` 的条目（本会话×本工具）。被豁免的失败（权限拒绝/`ABORTED` 系/黑猪策略拒绝）是 `isError` 结果，不会误清；其余不变：只记协调者、FIFO(5)/TTL(30min)/agent disposed 清理/进程重启语义、多会话隔离、`inspect` 只拦 `blackpig_start_task`/`blackpig_send_to_subagent`、brief 16 字符原文规则与豁免表。

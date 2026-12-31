@@ -1729,12 +1729,12 @@ function isErrorResult(result) {
   }
 }
 
-/** 本次调用能当 brief 用的文本（`blackpig_start_task` 的 prompt / `blackpig_send_to_subagent` 的 message）。 */
+/** 本次调用能当 brief 用的文本（`blackpig_start_task` 的 brief / prompt / `blackpig_send_to_subagent` 的 message）。 */
 function delegationBriefText(exec) {
   const args = exec?.arguments
   if (args === null || typeof args !== 'object') return ''
   const parts = []
-  for (const key of ['prompt', 'message']) {
+  for (const key of ['brief', 'prompt', 'message']) {
     let value
     try {
       value = args[key]
@@ -1767,6 +1767,121 @@ function failureMentionedIn(brief, entry) {
     if (haystack.includes(original.slice(at, at + FAILED_STEP_MIN_ORIGINAL_CHARS))) return true
   }
   return false
+}
+
+// ── 同一校验错连续入账（start_task validation repeats）────────────────────────
+// `blackpig_start_task` 仍在 FAILED_STEPS_EXEMPT 里（派活工具自身失败不能形成
+// 「派不出去 → 记失败 → 更派不出去」的自循环）。但同一个校验错**连续 ≥3 次**说明
+// 协调者反复撞同一处参数错误：把它作为 `kind:'validation'` 条目并入同一本失败账本。
+//   · 同一 session 同一 code 连续 → repeats++；不同 code / success 调用 → 重置
+//   · 前 1/2 次不额外阻塞；连续 ≥3 次时 inspect 要求本次 brief 含失败原文
+//     ≥16 连续字符，否则拒 failure-not-delegated（附正确模板）
+//   · 连续 ≥3 后每次 inspect 都拒（持续生效），直到 brief 命中 / 换 code / 成功 / TTL 清账
+//   · brief 命中或 start_task 成功 → 清掉该条；FIFO5 / TTL / disposed / 会话隔离沿用
+const VALIDATION_TOOL = 'blackpig_start_task'
+const VALIDATION_MIN_REPEATS = 3
+const VALIDATION_CODE_PREFIX_RE = /^([a-z][a-z0-9-]+):/u
+
+/** 与 blackpig-task-list.mjs 的 START_TASK_TEMPLATE_NEW / START_TASK_TEMPLATE_REUSE 逐字一致。 */
+const START_TASK_TEMPLATE_NEW = '{"items":[{"text":"<one-line task>"}],"brief":"TASK: <what to do>\\nINPUT: <absolute path per line, or none>\\nOUT: <deliverable + evidence>","requirement":"r1","tools":{"indices":[1]},"report_limit":{"max_lines":20,"max_chars":2000},"budget":{"token_limit":50000},"deadlineMs":600000,"model_index":1,"reasoning_effort":"<effort id>"}'
+const START_TASK_TEMPLATE_REUSE = '{"items":[{"text":"<one-line task>"}],"brief":"TASK: <what to do>\\nINPUT: <absolute path per line, or none>\\nOUT: <deliverable + evidence>","requirement":"r1","reuse_worker":"<childSessionId>","report_limit":{"max_lines":20,"max_chars":2000},"budget":{"token_limit":50000},"deadlineMs":600000,"model_index":1}'
+
+/**
+ * 收集校验错消息里的 `- [<code>] <具体错误>` 列表项（1.2.39 边界修复）。
+ *
+ * task-list 的 execute 抛错形如：
+ *   `<code>: Nothing was created or dispatched. Fix every item below and resend:`
+ *   `- [<code>] <具体错误>`
+ *   `Template (copy, fill every field): ...`
+ * 运行期派发拒斥（`worker-busy: ...`）没有这类列表项，不是参数校验错。
+ * 每项正文取到下一项 / Template 为止，去掉 bullet/code 前缀。
+ */
+function validationErrorItems(text) {
+  const source = String(text ?? '')
+  const markers = []
+  const re = /(?:^|\s)-\s*\[([a-z][a-z0-9-]+)\]\s*/gu
+  let match
+  while ((match = re.exec(source)) !== null) {
+    markers.push({ code: match[1], start: match.index, bodyStart: re.lastIndex })
+  }
+  const items = []
+  for (let index = 0; index < markers.length; index += 1) {
+    const marker = markers[index]
+    const end = index + 1 < markers.length ? markers[index + 1].start : source.length
+    let body = source.slice(marker.bodyStart, end)
+    const templateAt = body.search(/\bTemplate \(copy, fill every field\):/u)
+    if (templateAt !== -1) body = body.slice(0, templateAt)
+    items.push({ code: marker.code, body: normalizeFailureText(body) })
+  }
+  return items
+}
+
+/**
+ * 取校验错的具体列表项：优先匹配 `code` 的 `- [<code>] <具体错误>`；找不到时用
+ * 第一个列表项（code 与正文一起返回）。消息没有任何列表项时返回 null ——
+ * 绝不回退到 `Nothing was created or dispatched. Fix every item below...` 通用首句。
+ */
+function validationErrorBody(message, text, code) {
+  const items = validationErrorItems(text ?? normalizeFailureText(message))
+  if (items.length === 0) return null
+  const wanted = normalizeFailureText(code)
+  const matched = wanted === '' ? undefined : items.find((item) => item.code === wanted && item.body !== '')
+  return matched ?? items.find((item) => item.body !== '') ?? null
+}
+
+/**
+ * 从结果里取 start_task 的校验错：只有消息带 `- [<code>] <具体错误>` 列表项（参数校验错）
+ * 才返回 `{ code, snippet }`；`worker-busy` / `worker-has-open-task` 等运行期拒斥
+ * 没有列表项，返回 null（不进入 validation 账本）。
+ */
+function validationFailureFrom(result) {
+  if (!isErrorResult(result)) return null
+  let message = ''
+  let rawCode = ''
+  try {
+    const error = result.error
+    if (error !== null && typeof error === 'object') {
+      if (typeof error.message === 'string') message = error.message
+      const info = error.info
+      if (info !== null && typeof info === 'object' && typeof info.code === 'string') rawCode = info.code
+    }
+  } catch {
+    return null
+  }
+  const text = normalizeFailureText(message)
+  const items = validationErrorItems(text)
+  if (items.length === 0) return null
+  let code = normalizeFailureText(rawCode)
+  if (code === '') {
+    const match = VALIDATION_CODE_PREFIX_RE.exec(text)
+    if (match !== null) code = match[1]
+  }
+  // snippet 必须取自列表项的具体错误正文；info.code 匹配不上时用第一个列表项的
+  // code 与正文（不把通用首句当 snippet）。
+  const picked = validationErrorBody(message, text, code)
+  if (picked === null) return null
+  return { code: picked.code, snippet: picked.body.slice(0, 80) }
+}
+
+/** 这条账本条目是否是 `blackpig_start_task` 的校验错条目。 */
+function isValidationEntry(entry) {
+  return entry !== null && typeof entry === 'object' && entry.kind === 'validation' && entry.tool === VALIDATION_TOOL
+}
+
+/** 校验错连续 ≥3 次的拒绝文案（含正确模板；纯 ASCII 英文）。 */
+function validationDenialReason(entry) {
+  const code = typeof entry?.code === 'string' && entry.code !== '' ? entry.code.slice(0, 60) : 'unknown-failure'
+  const snippet = typeof entry?.snippet === 'string' ? entry.snippet.slice(0, 80) : ''
+  const repeats = typeof entry?.repeats === 'number' && Number.isFinite(entry.repeats) ? entry.repeats : VALIDATION_MIN_REPEATS
+  return (
+    `this dispatch was refused: no worker was created (0). ` +
+    `your own \`blackpig_start_task\` validation failed ${repeats} times in a row with \`${code}\`; ` +
+    `this is the main agent's own failed step, not the worker's. ` +
+    `previous error text: "${snippet}". ` +
+    'fix: include at least 16 contiguous characters of that error text in this call\'s brief and resend, ' +
+    `or copy the correct template — START_TASK_TEMPLATE_NEW ${START_TASK_TEMPLATE_NEW} ; START_TASK_TEMPLATE_REUSE ${START_TASK_TEMPLATE_REUSE}. ` +
+    'if you cannot, stop and report "unfinished + evidence" to the user.'
+  )
 }
 
 /**
@@ -1826,7 +1941,10 @@ function installFailedStepsGate(options) {
   const record = (exec, result) => {
     const toolName = exec?.name
     if (typeof toolName !== 'string' || toolName === '') return
-    if (FAILED_STEPS_EXEMPT.has(toolName)) return
+    // 派活工具自身失败不进常规账本（避免闸门拦闸门的自循环）；唯一例外是
+    // `blackpig_start_task` 的校验错条目（VALIDATION_*，见上面的段注释）。
+    const isValidationTool = toolName === VALIDATION_TOOL
+    if (!isValidationTool && FAILED_STEPS_EXEMPT.has(toolName)) return
     const failure = failureFrom(result)
     const agent = exec?.agent
     const sessionId = sessionIdOf(agent)
@@ -1835,6 +1953,34 @@ function installFailedStepsGate(options) {
     const store = failedStepsStore()
     const now = Date.now()
     pruneFailedSteps(store, now)
+    if (isValidationTool) {
+      const validation = validationFailureFrom(result)
+      if (validation !== null && validation !== undefined) {
+        const current = store.get(sessionId)
+        const entries = Array.isArray(current) ? current : []
+        const index = entries.findIndex((entry) => isValidationEntry(entry))
+        const previous = index >= 0 ? entries[index] : undefined
+        if (previous !== undefined && previous.code === validation.code) {
+          // 同一校验错连续：repeats++（条目原地更新，保持最近一次错误正文）。
+          const prior = typeof previous.repeats === 'number' && Number.isFinite(previous.repeats) ? previous.repeats : 0
+          previous.repeats = prior + 1
+          previous.snippet = validation.snippet
+          previous.at = now
+          store.set(sessionId, entries)
+          return
+        }
+        // 首条或不同 code：重置为新 episode（repeats 从 1 开始），旧校验条目被替换。
+        const entry = { tool: VALIDATION_TOOL, kind: 'validation', code: validation.code, snippet: validation.snippet, at: now, repeats: 1 }
+        if (index >= 0) entries[index] = entry
+        else entries.push(entry)
+        while (entries.length > FAILED_STEPS_MAX) entries.shift()
+        store.set(sessionId, entries)
+        return
+      }
+      // 取不到校验码的 start_task 错误不是成功：保留现有条目，不误清。
+      if (isErrorResult(result)) return
+      // start_task 成功：走下面的通用清除分支（按 tool 名清掉该条）。
+    }
     if (failure === undefined) {
       // 被豁免的失败（权限拒绝 / ABORTED / 黑猪策略拒绝）也返回 undefined，但 isErrorResult 拦下它们，
       // 不把「又失败一次」误当成功去清账。
@@ -1876,8 +2022,23 @@ function installFailedStepsGate(options) {
     const brief = delegationBriefText(exec)
     const cleared = []
     let blocker
+    let validationBlocker
     for (const entry of entries) {
       if (entry === null || typeof entry !== 'object') continue
+      if (isValidationEntry(entry)) {
+        // 校验条目只拦 blackpig_start_task：send_to_subagent 直接忽略（不拦、不清）。
+        if (toolName !== VALIDATION_TOOL) continue
+        // brief 命中（≥16 连续字符）即清；前 1/2 次不额外阻塞；
+        // 连续 ≥3 次后每次派活都拒（持续生效，附正确模板），直到 brief 命中/换 code/成功/TTL。
+        if (brief !== '' && failureMentionedIn(brief, entry)) {
+          cleared.push(entry)
+          continue
+        }
+        const repeats = typeof entry.repeats === 'number' && Number.isFinite(entry.repeats) ? entry.repeats : 0
+        if (repeats < VALIDATION_MIN_REPEATS) continue
+        validationBlocker = entry
+        continue
+      }
       // ② 立刻重试同一个工具 → 视为「这就是那次失败的后续」，清除并放行。
       //    （派活工具自己的失败不记账，见 FAILED_STEPS_EXEMPT；这条是给账本里
       //    已有的历史条目兜底的对称规则。）
@@ -1900,6 +2061,13 @@ function installFailedStepsGate(options) {
       else store.set(sessionId, left)
       // 「任一条已被处理」就放行：本闸一次只要求处理一条，不要求清空账本。
       return undefined
+    }
+    if (validationBlocker !== undefined) {
+      return {
+        kind: 'deny',
+        reason: validationDenialReason(validationBlocker),
+        info: { name: 'BlackpigFailedStep', code: 'failure-not-delegated' },
+      }
     }
     if (blocker === undefined) return undefined
     return {
@@ -3889,4 +4057,4 @@ export function apply(ctx, config) {
  * 离线验证用只读探针：直接验证「错误原文是否在 brief 中」的形式判据。
  * 生产逐字用的就是同一个 `failureMentionedIn()`。
  */
-export const __testFailureGate = { failureMentionedIn, failureFrom, installFailedStepsGate }
+export const __testFailureGate = { failureMentionedIn, failureFrom, validationFailureFrom, START_TASK_TEMPLATE_NEW, START_TASK_TEMPLATE_REUSE, installFailedStepsGate }

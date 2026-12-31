@@ -1,8 +1,8 @@
-关键词：黑猪名册, 复用判据, reuse_worker, INPUT 路径相关性, input-paths-unparseable, reuse-path-unrelated, REUSE-MISSED?, reuse-turn-failed, 方向敏感, search 要具体文件, isSeeded, 227 个工人样本, blackpig-worker 工具面, 否决的软手段, opaque provider/model, reasoningEffort, effort-ceiling, 无 report_mode/close 〔2026-12-29 改·事实〕
+关键词：黑猪名册, 复用判据, reuse_worker, INPUT 路径相关性, input-paths-unparseable, reuse-path-unrelated, REUSE-MISSED?, reuse-turn-failed, 方向敏感, search 要具体文件, isSeeded, 227 个工人样本, blackpig-worker 工具面, 否决的软手段, opaque provider/model, reasoningEffort, effort-ceiling, 无 report_mode/close 〔2027-01-01 改·事实〕
 场景:改名册/派活/复用判据,或查 worker 为何算「碰过」某 INPUT 路径、工具面与模型档位从哪来;历史见 records/blackpig-roster-dispatch-criteria-台账-2026.md.
 
 # 黑猪名册与派活判据（dsh-blackpig-mode）
-本卡最近全文复核：2026-12-30（按工作区源码+1.2.31 现行契约复核;数量/版本/路径按 `package.json`、`preset-tools-cache.json`、`cordis.patch.yml`、`blackpig-*.mjs` 现查）。〔2026-12-30 改·事实〕
+本卡最近全文复核：2027-01-01（按工作区源码+1.2.39 现行契约复核;数量/版本/路径按 `package.json`、`preset-tools-cache.json`、`cordis.patch.yml`、`blackpig-*.mjs` 现查）。〔2026-12-30 改·事实〕
 分工:硬闸/清单/预算/模型/面板=《黑猪派活硬闸》;live 取数/白名单=《preset 运行时名册与 live 判据》;用量数字=《黑猪 worker 用量可见》;发版=《黑猪模式发布纪律》。
 
 ## 名册与选人
@@ -12,10 +12,10 @@
 - 不给 mode 行加名字/用途(用户否决);不按工具数挑;`— [unknown]` 三源见 live 卡。
 
 ## 复用（`reuse_worker`,1.2.31 现行）
-- `tools` 与 `reuse_worker` 二选一;`reuse_worker` 只收空闲/已结束 worker,且只收合法 worker id(完整 UUID 或 8 位 id8;哨兵拒 `reuse-worker-invalid`),保持冻结模式(`tools`/`skills` 省略且忽略),按本次 `budget.token_limit` 重设预算;派发失败回滚已建 `q`。硬拒码见硬闸卡。
+- `tools` 与 `reuse_worker` 二选一（1.2.39 schema 顶层仅 `oneOf`；同传拒 `dispatch-choice-conflict` 并按所传字段选 `START_TASK_TEMPLATE_NEW`/`_REUSE`）；`reuse_worker` 只收空闲/已结束 worker,且只收合法 worker id(完整 UUID 或 8 位 id8;哨兵/全零（`00000000`/全零 UUID）/空串拒 `reuse-worker-invalid`),保持冻结模式(`tools`/`skills` 省略且忽略),按本次 `budget.token_limit` 重设预算;派发失败回滚已建 `q`。硬拒码见硬闸卡。
 - INPUT 路径相关性只作软提示,不再逼二选一(旧 `reuseId`/`fresh` 闸作废):新建且真有 worker 碰过 INPUT → 回执追 `[REUSE-MISSED?] <id8> touched this brief's INPUT (<kind> x<n>) … prefer reuse_worker`;`reuse_worker` 未碰 INPUT → `degraded:['reuse-path-unrelated']` 不拦;无 INPUT 路径不判。`freshReason`/`fresh-needs-reason` 仅内部 delegate 路径。
 - 相关判据(方向敏感+归一化):记录路径=INPUT 本身或其子路径才算,祖先目录不算;`/`≡`\`、去尾分隔符、大小写不敏感;`search` 要命中形似具体文件(末段带扩展名;grep 单文件算、glob 目录不算);只搜过父目录→弱信号,只提示不拦;复用闸与 `blackpig_query({near})` 共用 `recordHitsInput()`。强 read/shell-read/search、弱 write/shell-write(标 may not have read);near 汇总 `hits: read×2, write×1`。数据源 worklog(`~/.dsh/blackpig-worklog/`)。
-- INPUT 段有内容却无绝对路径 → 拒 `input-paths-unparseable`;空段/`none` 放行。记账子会话:`origin==='subagent'` 或 `delegationDepth>0`,`isSeeded:true` 的 fork/种子根不算,前两项不成立才用 `parentSession` 兜底。
+- INPUT 段有内容却无绝对路径 → 拒 `input-paths-unparseable`（1.2.39 文案统一为“每行绝对路径或写 `none`”并给 Windows/POSIX 例）；空段/`none` 放行。`briefRefusal`、OUT/INPUT 细节与 `report_limit`/`REPORT LIMIT` 以 `start_task` 的 `brief` 字段 schema 为唯一权威面（1.2.39 统一）。 〔2027-01-01 改·事实〕记账子会话:`origin==='subagent'` 或 `delegationDepth>0`,`isSeeded:true` 的 fork/种子根不算,前两项不成立才用 `parentSession` 兜底。
 - 复用两道闸:闸一发送前 `llm.listProviders`,只明确无 adapter 才拦、不发送;闸二投递后 900ms/40ms 回读同一轮新 `turn/end`,仅 `kind==='error'` 才 ok→false 报 `reuse-turn-failed`(其余 ok:true、提前退出、不改 steer 语义)。
 - 冷恢复成本与复用判断（1.2.30）：机制在插件本体，回执 / `budget_add` 描述 / `[BUDGET-WAKE]` 运行时自提示，本卡不复述；只留设计结论——仅当任务需要其上下文才复用，只需要报告就新派。 〔2026-12-29 改·事实〕
 - 名册只投一次（1.2.31）：`rosterIndexDeliveryOf` 按当前可见面判定（`session.surface.nodes` + `eventAt(seq)`；runtime-context section `blackpig-roster-index` 或文本兜底）。哈希一致且当前可见→skip 不注入；哈希变化或旧名册已被压缩/摘除→full 重投；`blackpig_query({})` 的 already-in-context 只在当前名册可见时提示；`rosterIndexDelivered` 每会话记录，`agent/disposed` 清理。 〔2026-12-30 改·事实〕

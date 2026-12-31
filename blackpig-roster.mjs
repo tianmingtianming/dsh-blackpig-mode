@@ -1486,12 +1486,14 @@ export function briefRefusal(missing) {
     code: 'brief-not-structured',
     message:
       `your brief is missing ${list}. The worker cannot see this conversation; add three lines:` +
-      '`TASK:` what to do / `INPUT:` which files to read (absolute paths) / ' +
-      '`OUT:` what to return (state RESULT / EVIDENCE / FILES; EVIDENCE with path:line or byte counts).',
+      '`TASK:` what to do / `INPUT:` one absolute path per line (or `none`) / ' +
+      '`OUT:` pick one — action only (≤3 lines), conclusion only (≤report_limit.max_lines lines + evidence), or relay (write to a temp area it owns; report only the path + ≤5-line summary). ' +
+      '`report_limit` is required; the worker receives a REPORT LIMIT line in its task text.',
     nextAction:
       `add the missing ${list} section(s) to the same brief (one per line), then resend this exact call:` +
-      '`TASK: <what this job must do>` / `INPUT: <absolute file paths to read, one per line>` / ' +
-      '`OUT: return RESULT / EVIDENCE / FILES; EVIDENCE with path:line or byte counts`.',
+      '`TASK: <what this job must do>` / `INPUT: <absolute file paths to read, one per line, or none>` / ' +
+      '`OUT: pick one — action only (≤3 lines) / conclusion only (≤report_limit.max_lines lines + evidence) / relay (temp area it owns; report only the path + ≤5-line summary)`, ' +
+      'with `report_limit: { max_lines, max_chars }` (the worker gets a REPORT LIMIT line).',
   }
 }
 
@@ -4435,10 +4437,10 @@ export function apply(ctx, config) {
     if (inputPaths.length === 0 && hasInputSectionWithContent(prompt)) {
       return failure(
         'input-paths-unparseable',
-        'INPUT has no parsable absolute path; put one absolute path per line - the worker cannot see this conversation.',
+        'INPUT has no parsable absolute path: put one absolute path per line (Windows `C:\\dir\\file.md`; POSIX `/dir/file.md`), or write `none`.',
         {
           stop: false,
-          nextAction: 'write the file paths into the INPUT section, one absolute path per line (Windows: C:\\dir\\file.md; POSIX: /dir/file.md), then resend this exact call.',
+          nextAction: 'put one absolute path per line in the INPUT section (Windows: C:\\dir\\file.md; POSIX: /dir/file.md), or write `none`, then resend this exact call.',
           degraded: ['input-paths-unparseable'],
         },
       )

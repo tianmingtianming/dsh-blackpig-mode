@@ -1420,6 +1420,8 @@ export function registerQuestionWorker(sessionId, questionId, childSessionId, op
     deadlineAt: storedDeadlineAtOf(entry),
     ...storedDeadlineAtOf(entry) === undefined ? { timeoutDisabled: true } : {},
   })
+  // 1.2.39：register 是同一 worker 的再次开工，不清累计 total（只有 reported / 唤醒成功清账）；
+  // consecutive 保持原语义，不在这里清。
   item.updatedAt = now
   const running = workers.filter((worker) => worker?.status === QUESTION_WORKER_RUNNING).length
   // 新 worker 有新 deadline ⇒ 没有定时器就建一个（不依赖看门狗是否装上）。
@@ -1514,6 +1516,7 @@ export function reactivateQuestionWorkersForChild(sessionId, childSessionId, opt
     }
   }
   if (matched === 0) return { ok: true, matched: 0, questionIds: [], text: '' }
+  // 1.2.39：accepted 续跑同样不清累计 total；仅 reported / [TIMEOUT-WAKE] 成功清账。
   // accepted 续跑只在有已存或显式 deadline 时才刷新 ⇒ 同样顺手 ensure 定时器
   // （timeout-disabled 没有截止时刻，扫描会跳过，幂等）。
   armQuestionTimeoutSweep()
@@ -1650,6 +1653,12 @@ export function settleQuestionWorker(sessionId, childSessionId, status, options 
       questionIds: [...new Set(matches.map((match) => String(match.item.id)))],
       status: matches[0].entry.status,
     }
+  }
+  if (status === QUESTION_WORKER_REPORTED) {
+    clearTimeoutTotal(sessionId, childId)
+    clearTimeoutConsecutive(sessionId, childId)
+  } else if (status !== QUESTION_WORKER_TIMEOUT) {
+    clearTimeoutConsecutive(sessionId, childId)
   }
   const ledgerRound = ledgerRoundFromOptions ||
     (typeof settled[0].entry.roundId === 'string' && settled[0].entry.roundId !== '' ? settled[0].entry.roundId : '')
@@ -1956,6 +1965,9 @@ export function sweepQuestionTimeouts(now) {
               if (at <= worker.deadlineAt) continue
               worker.status = QUESTION_WORKER_TIMEOUT
               worker.settledAt = at
+              try {
+                noteQuestionTimeoutCount(sessionId, item.id, worker.childSessionId, at)
+              } catch { /* 超时计数旁路失败不影响超时标记 */ }
               changed = true
               try {
                 recordCapabilityOutcome({
@@ -2004,7 +2016,154 @@ export function timeoutNoticeText(hit) {
   const q = String(hit?.questionId ?? '').trim()
   const child = String(hit?.childSessionId ?? '')
   const id8 = child.slice(0, 8)
-  return `[TIMEOUT] ${q} worker ${id8} deadline passed; NOT stopped, status timeout. Check with blackpig_query({near:"*"}); follow up or update via blackpig_progress_update.`
+  return `[TIMEOUT] ${q} worker ${id8} deadline passed; NOT stopped, status timeout. Read its last report and diagnose: brief scope too large, deadline too short, or worker stuck; continue/re-scope/update via blackpig_progress_update; do not assume failure. Check with blackpig_query({near:"*"}).`
+}
+
+// ── 1.2.39：超时计数与阈值唤醒（进程内；跨重启从 0；按 caller/协调者会话树隔离）──────
+/** 计数状态键：`{ workers: Map<sessionId + "\n" + childId, {total, consecutive, sessionId, childId, questionId}>, trees: Map<sessionId, total> }`。 */
+export const TIMEOUT_COUNTS_KEY = Symbol.for('dsh-blackpig-mode:timeout-counts:v1')
+export const TIMEOUT_WAKE_WORKER_CONSECUTIVE = 2
+export const TIMEOUT_WAKE_WORKER_TOTAL = 3
+export const TIMEOUT_WAKE_TREE_TOTAL = 10
+
+/** 取（或建）超时计数状态。 */
+function timeoutCountsState() {
+  const bag = globalThis
+  let state = bag[TIMEOUT_COUNTS_KEY]
+  if (state === null || typeof state !== 'object' || !(state.workers instanceof Map) || !(state.trees instanceof Map)) {
+    state = { workers: new Map(), trees: new Map() }
+    bag[TIMEOUT_COUNTS_KEY] = state
+  }
+  if (!(state.workers instanceof Map)) state.workers = new Map()
+  if (!(state.trees instanceof Map)) state.trees = new Map()
+  return state
+}
+
+function timeoutCountOf(value) {
+  return Number.isInteger(value) && value > 0 ? value : 0
+}
+
+/** running→timeout 转换处递增一次：per-worker total/consecutive 与 per-tree total（按 caller 会话树隔离）。 */
+function timeoutWorkerKey(sessionId, childSessionId) {
+  return `${sessionId}\n${childSessionId}`
+}
+
+function noteQuestionTimeoutCount(sessionId, questionId, childSessionId, at) {
+  const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
+  if (typeof sessionId !== 'string' || sessionId === '' || childId === '') return
+  const state = timeoutCountsState()
+  const key = timeoutWorkerKey(sessionId, childId)
+  let record = state.workers.get(key)
+  if (record === null || typeof record !== 'object') {
+    record = { total: 0, consecutive: 0 }
+    state.workers.set(key, record)
+  }
+  record.sessionId = sessionId
+  record.childId = childId
+  record.questionId = String(questionId ?? '')
+  record.total = timeoutCountOf(record.total) + 1
+  record.consecutive = timeoutCountOf(record.consecutive) + 1
+  record.updatedAt = typeof at === 'number' && Number.isFinite(at) ? at : Date.now()
+  state.trees.set(sessionId, timeoutCountOf(state.trees.get(sessionId)) + 1)
+}
+
+/** 零计数条目（reported 清账 / 唤醒成功清账后）从 Map 删除，避免 workers 无界增长。 */
+function pruneTimeoutWorkerIfIdle(state, key) {
+  const record = state.workers.get(key)
+  if (record !== null && typeof record === 'object' &&
+      timeoutCountOf(record.total) === 0 && timeoutCountOf(record.consecutive) === 0) {
+    state.workers.delete(key)
+  }
+}
+
+/** 成功上报：清该 worker 的累计 total（consecutive 另按汇报/非超时结算清）。 */
+function clearTimeoutTotal(sessionId, childSessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
+  if (childId === '') return
+  const state = timeoutCountsState()
+  const key = timeoutWorkerKey(sessionId, childId)
+  const record = state.workers.get(key)
+  if (record !== null && typeof record === 'object') {
+    record.total = 0
+    pruneTimeoutWorkerIfIdle(state, key)
+  }
+}
+
+/** 成功汇报 / 非超时结算：清该 worker 的 consecutive。 */
+function clearTimeoutConsecutive(sessionId, childSessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  const childId = typeof childSessionId === 'string' ? childSessionId.trim() : ''
+  if (childId === '') return
+  const state = timeoutCountsState()
+  const key = timeoutWorkerKey(sessionId, childId)
+  const record = state.workers.get(key)
+  if (record !== null && typeof record === 'object') {
+    record.consecutive = 0
+    pruneTimeoutWorkerIfIdle(state, key)
+  }
+}
+
+/** [TIMEOUT-WAKE] 文案；worker 仍为 timeout，绝不 interrupt。 */
+export function timeoutWakeText({ questionId, childSessionId, total, consecutive, treeTotal, treeHit } = {}) {
+  const q = String(questionId ?? '').trim()
+  const id8 = String(childSessionId ?? '').slice(0, 8)
+  const workerTotal = timeoutCountOf(total)
+  const workerConsecutive = timeoutCountOf(consecutive)
+  const tree = timeoutCountOf(treeTotal)
+  const treePart = treeHit === true
+    ? ` Session timeouts: ${tree} — this is a pattern, not a one-off; review brief scope/deadlines before dispatching more.`
+    : ''
+  return `[TIMEOUT-WAKE] ${q} worker ${id8}: ${workerTotal} timeout(s) total, ${workerConsecutive} consecutive — check its last report / brief boundary and time estimate; tighten/split/extend; NOT stopped. Check with blackpig_query({near:"*"}).${treePart}`
+}
+
+/** 阈值 episode：用同一 followupOf 发 [TIMEOUT-WAKE]；followup 成功才清零对应桶，失败下轮重试。 */
+function deliverTimeoutWakes(slot, warn) {
+  if (typeof slot?.followupOf !== 'function') return 0
+  const state = timeoutCountsState()
+  let delivered = 0
+  const wokenTrees = new Set()
+  for (const record of state.workers.values()) {
+    if (record === null || typeof record !== 'object') continue
+    const sessionId = typeof record.sessionId === 'string' ? record.sessionId : ''
+    const childId = typeof record.childId === 'string' ? record.childId : ''
+    if (sessionId === '' || childId === '') continue
+    const total = timeoutCountOf(record.total)
+    const consecutive = timeoutCountOf(record.consecutive)
+    const workerHit = consecutive >= TIMEOUT_WAKE_WORKER_CONSECUTIVE || total >= TIMEOUT_WAKE_WORKER_TOTAL
+    const treeTotal = timeoutCountOf(state.trees.get(sessionId))
+    const treeHit = treeTotal >= TIMEOUT_WAKE_TREE_TOTAL && !wokenTrees.has(sessionId)
+    if (!workerHit && !treeHit) continue
+    const text = timeoutWakeText({
+      questionId: record.questionId,
+      childSessionId: childId,
+      total,
+      consecutive,
+      treeTotal,
+      treeHit,
+    })
+    let sent = false
+    try {
+      sent = slot.followupOf(sessionId, text) === true
+    } catch {
+      sent = false
+    }
+    if (!sent) continue
+    if (workerHit) {
+      record.total = 0
+      record.consecutive = 0
+      state.workers.delete(timeoutWorkerKey(sessionId, childId))
+    }
+    if (treeHit) {
+      state.trees.delete(sessionId)
+      wokenTrees.add(sessionId)
+    }
+    delivered += 1
+    if (typeof warn === 'function') {
+      warn(`question worker timeout wake delivered: ${record.questionId} worker ${String(childId).slice(0, 8)}`)
+    }
+  }
+  return delivered
 }
 
 /** 超时通知已送达去重表（key = session + q + child，同一 q/worker 只通知一次）。 */
@@ -2122,32 +2281,35 @@ export function runQuestionTimeoutSweep() {
   try {
     const at = Date.now()
     const hits = sweepQuestionTimeouts(at)
-    if (hits.length === 0) return hits
-    const sessions = new Set(hits.map((hit) => hit.sessionId))
-    for (const sessionId of sessions) refreshPendingReminder(sessionId, at, warn)
-    const notified = timeoutNotifiedState()
-    for (const hit of hits) {
-      // 同一 q / worker 只通知协调者一次；失败不记账，下一轮扫描再试。
-      const key = `${hit.sessionId}\n${hit.questionId}\n${hit.childSessionId}`
-      if (notified.has(key)) continue
-      let sent = false
-      try {
-        if (typeof slot.followupOf === 'function') sent = slot.followupOf(hit.sessionId, timeoutNoticeText(hit)) === true
-      } catch {
-        sent = false
+    if (hits.length > 0) {
+      const sessions = new Set(hits.map((hit) => hit.sessionId))
+      for (const sessionId of sessions) refreshPendingReminder(sessionId, at, warn)
+      const notified = timeoutNotifiedState()
+      for (const hit of hits) {
+        // 同一 q / worker 只通知协调者一次；失败不记账，下一轮扫描再试。
+        const key = `${hit.sessionId}\n${hit.questionId}\n${hit.childSessionId}`
+        if (notified.has(key)) continue
+        let sent = false
+        try {
+          if (typeof slot.followupOf === 'function') sent = slot.followupOf(hit.sessionId, timeoutNoticeText(hit)) === true
+        } catch {
+          sent = false
+        }
+        if (sent) {
+          notified.add(key)
+          warn(`question worker timeout notice delivered: ${hit.questionId} worker ${String(hit.childSessionId).slice(0, 8)}`)
+        }
       }
-      if (sent) {
-        notified.add(key)
-        warn(`question worker timeout notice delivered: ${hit.questionId} worker ${String(hit.childSessionId).slice(0, 8)}`)
+      for (const hit of hits) {
+        warn(
+          `question worker timeout: ${hit.questionId} child=${String(hit.childSessionId).slice(0, 8)} `
+            + `after ${Math.round(hit.elapsedMs / 1000)}s — marked timeout in the task list (does not block answering; `
+            + 'the worker was NOT stopped and may still be running)',
+        )
       }
     }
-    for (const hit of hits) {
-      warn(
-        `question worker timeout: ${hit.questionId} child=${String(hit.childSessionId).slice(0, 8)} `
-          + `after ${Math.round(hit.elapsedMs / 1000)}s — marked timeout in the task list (does not block answering; `
-          + 'the worker was NOT stopped and may still be running)',
-      )
-    }
+    // 阈值 episode 的唤醒不依赖本轮是否有新命中：followup 失败后下轮继续重试。
+    deliverTimeoutWakes(slot, warn)
     return hits
   } catch (error) {
     try {
@@ -2962,8 +3124,9 @@ const START_TOOL_DESCRIPTION =
   'Start ONE new worker for ONE new task (one call per task); for follow-ups on an existing open task use `blackpig_send_to_subagent`. ' +
   'Required every call: `items` (exactly one `{ text }`; the system assigns and returns `q<n>`), `brief`, `requirement` (open/working `r<n>`), `report_limit`, `budget.token_limit`, `deadlineMs`, `model_index`. ' +
   'Plus exactly one of: `tools` (non-empty indices/names; new worker — the plugin picks the minimal mode; never pass a preset/mode code) or `reuse_worker` (existing idle/finished childSessionId or unique id8; omit `tools`/`skills` — the worker keeps its frozen mode). ' +
-  '`reuse_worker` accepts only a valid worker id (full UUID or 8-char id8); for a NEW worker omit it and pass `tools`; sentinels like "no"/"false"/"none"/"new"/"null" are refused with `reuse-worker-invalid`. ' +
-  '`skills` is optional for a new worker. `reasoning_effort` is required when the chosen model exposes several efforts and must stay within its `ceiling=`; there are no defaults for model, budget, deadline, report_limit, or effort. ' +
+  '`reuse_worker` accepts only a valid worker id (full UUID or 8-char id8); bad values/sentinels → `reuse-worker-invalid`. ' +
+  'New dispatch: pass `tools`, omit `reuse_worker`. Reuse: pass only `reuse_worker`, omit `tools`/`skills`. Non-compliant: both `tools` and `reuse_worker` (`dispatch-choice-conflict`); an empty or all-zero `reuse_worker` such as ""/"00000000"/"00000000-0000-0000-0000-000000000000" (`reuse-worker-invalid`). ' +
+  '`reasoning_effort` is required when the chosen model exposes several efforts and must stay within its `ceiling=`; there are no defaults for model, budget, deadline, report_limit, or effort. ' +
   'Validation collects every missing/invalid field at once, returns a copyable `template`, and creates nothing. ' +
   'A receipt without `childSessionId` means nothing was dispatched.'
 
@@ -2981,8 +3144,8 @@ function hasSelection(part) {
   )))
 }
 
-/** Worker id 形态：完整 childSessionId（UUID）或其 8 位 id8 前缀（均为小写十六进制，与宿主 randomUUID/回执 id8 一致）。 */
-const WORKER_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})$/
+/** Worker id 形态：完整 childSessionId（UUID）或其 8 位 id8 前缀（均为小写十六进制，与宿主 randomUUID/回执 id8 一致）；拒绝全零值。 */
+const WORKER_ID_RE = /^(?!00000000$)(?!00000000-0000-0000-0000-000000000000$)(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})$/
 
 /** 是否是合法 worker id（`reuse_worker` 只接受这两种形态）。 */
 export function isValidWorkerId(raw) {
@@ -3004,7 +3167,7 @@ export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
   const reuseRaw = typeof args?.reuse_worker === 'string' ? args.reuse_worker.trim() : ''
   const reuseValid = reuseGiven && isValidWorkerId(reuseRaw)
   const reuse = reuseValid ? reuseRaw : ''
-  const template = reuseValid ? START_TASK_TEMPLATE_REUSE : START_TASK_TEMPLATE_NEW
+  let template = reuseValid ? START_TASK_TEMPLATE_REUSE : START_TASK_TEMPLATE_NEW
   if (typeof sessionId !== 'string' || sessionId === '') {
     add('no-session', 'This tool needs a calling Agent (exec.agent was undefined), so nothing can be stored or dispatched.')
   }
@@ -3013,7 +3176,7 @@ export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
   const brief = typeof args?.brief === 'string' ? args.brief : ''
   if (brief.trim() === '') {
     add('brief-not-structured',
-      '`brief` is required: three sections — `TASK:` what to do; `INPUT:` one absolute path per line, or `none`; `OUT:` action only / conclusion only / relay (as in blackpig_start_task). Nothing was created or dispatched.')
+      '`brief` is required: see the `blackpig_start_task` `brief` field schema for the three sections (`TASK:` what to do / `INPUT:` / `OUT:`). Nothing was created or dispatched.')
   } else {
     const missing = briefGaps(brief)
     if (missing.length > 0) {
@@ -3021,7 +3184,7 @@ export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
       add(refusal.code, '' + refusal.message + ' Nothing was created or dispatched.')
     } else if (hasInputSectionWithContent(brief) && inputPathsOf(brief).length === 0) {
       add('input-paths-unparseable',
-        'INPUT has no parsable absolute path: put one absolute path per line (Windows `C:\\dir\\file.md`; POSIX `/dir/file.md`), or write `none`. The worker cannot see this conversation. Nothing was created or dispatched.')
+        'INPUT has no parsable absolute path: put one absolute path per line (Windows `C:\\dir\\file.md`; POSIX `/dir/file.md`), or write `none`. Nothing was created or dispatched.')
     }
   }
   const requirementArg = typeof args?.requirement === 'string' ? args.requirement.trim() : ''
@@ -3063,18 +3226,21 @@ export function validateStartTaskArgs(args, sessionId, warn = () => {}) {
     add('reasoning-effort-invalid', '`reasoning_effort` must be a non-empty effort id from the model\'s `efforts=` list, or omitted for a single/no-effort model. Nothing was created or dispatched.')
   }
   const hasToolsSel = hasSelection(args?.tools)
-  const hasSkillsSel = hasSelection(args?.skills)
+  const hasToolsField = args?.tools !== undefined
+  const hasSkillsField = args?.skills !== undefined
   if (reuseGiven && !reuseValid) {
     add('reuse-worker-invalid',
       '`reuse_worker` must be an existing worker id: the full childSessionId (UUID) or its 8-char id8 prefix. ' +
       'For a NEW worker omit `reuse_worker` and pass `tools`; pass `reuse_worker` only to reuse a valid worker id. ' +
-      'Sentinels such as "no"/"false"/"none"/"yes"/"0"/"null"/"undefined"/"new" are refused. Nothing was created or dispatched.')
+      'Sentinels such as "no"/"false"/"none"/"yes"/"0"/"null"/"undefined"/"new" and empty/all-zero ids such as "00000000" are refused. Nothing was created or dispatched.')
   }
-  if (reuseValid) {
-    if (hasToolsSel || hasSkillsSel) {
-      add('dispatch-choice-conflict',
-        'Pass either `reuse_worker` or `tools`/`skills`, not both: with `reuse_worker` omit `tools`/`skills` (the reused worker keeps its frozen mode). Nothing was created or dispatched.')
-    }
+  if (reuseGiven && (hasToolsField || hasSkillsField)) {
+    const keepTools = hasToolsField
+    template = keepTools ? START_TASK_TEMPLATE_NEW : START_TASK_TEMPLATE_REUSE
+    add('dispatch-choice-conflict',
+      keepTools
+        ? 'Pass either `reuse_worker` or `tools`/`skills`, not both: delete `reuse_worker` to keep `tools` (new worker); with `reuse_worker` omit `tools`/`skills` (the reused worker keeps its frozen mode). Nothing was created or dispatched.'
+        : 'Pass either `reuse_worker` or `tools`/`skills`, not both: delete `tools`/`skills` to keep `reuse_worker` (the reused worker keeps its frozen mode). Nothing was created or dispatched.')
   } else if (!reuseGiven && !hasToolsSel) {
     add('tool-selection-required',
       '`tools` is required for a new worker: pass non-empty `tools.indices` from the numbered roster (or pass `reuse_worker` to reuse an idle/finished worker). `skills` is optional. Nothing was created or dispatched.')
@@ -3219,7 +3385,7 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           tools: {
             type: 'object',
             additionalProperties: false,
-            description: 'For a new worker: non-empty numbered tools needed (indices from the roster). Required unless `reuse_worker` is passed. With `reuse_worker`: omit `tools`/`skills`.',
+            description: 'For a new worker: non-empty numbered tools needed (indices from the roster). New dispatch: pass `tools` and omit `reuse_worker`. With `reuse_worker`: omit `tools`/`skills`; passing both is refused `dispatch-choice-conflict`.',
             properties: {
               indices: { type: 'array', items: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^[sS]?[0-9]+$' }] } },
               names: { type: 'array', items: { type: 'string' } },
@@ -3277,11 +3443,13 @@ export function registerTaskListTools(ctx, warn = () => {}) {
           },
           reuse_worker: {
             type: 'string',
-            pattern: '^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})$',
-            description: 'Alternative to `tools`: reuse an idle/finished worker (childSessionId or unique id8 prefix) for this new task. A live running worker is refused with `worker-busy`, a worker with an unfinished task with `worker-has-open-task`; both have zero side effects. Omit `tools`/`skills`; passing both `tools` and `reuse_worker` is refused. The reused worker keeps its frozen mode. Accepts ONLY a valid worker id: the full childSessionId (UUID) or its 8-char id8 prefix; for a NEW worker omit `reuse_worker` and pass `tools`; sentinels such as "no"/"false"/"none"/"yes"/"0"/"null"/"undefined"/"new" are refused with `reuse-worker-invalid` and zero side effects.',
+            // 与 isValidWorkerId 的 trim 口径一致：两侧空白允许（处理层会 trim），全零 id 仍拒。
+            pattern: '^\\s*(?!00000000\\s*$)(?!00000000-0000-0000-0000-000000000000\\s*$)(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8})\\s*$',
+            description: 'Alternative to `tools`: reuse an idle/finished worker (childSessionId or unique id8 prefix) for this new task. New dispatch: pass `tools`, omit `reuse_worker`. Reuse: pass only `reuse_worker`, omit `tools`/`skills`. Non-compliant: both `tools` and `reuse_worker` (refused `dispatch-choice-conflict`); empty or all-zero `reuse_worker` such as ""/"00000000"/"00000000-0000-0000-0000-000000000000" (refused `reuse-worker-invalid`). A live running worker is refused with `worker-busy`, a worker with an unfinished task with `worker-has-open-task`; both have zero side effects. The reused worker keeps its frozen mode. Accepts ONLY a valid worker id: the full childSessionId (UUID) or its 8-char id8 prefix; for a NEW worker omit `reuse_worker` and pass `tools`; sentinels such as "no"/"false"/"none"/"yes"/"0"/"null"/"undefined"/"new" are refused with `reuse-worker-invalid` and zero side effects.',
           },
         },
         required: ['items', 'brief', 'requirement', 'report_limit', 'budget', 'deadlineMs', 'model_index'],
+        oneOf: [{ required: ['tools'] }, { required: ['reuse_worker'] }],
       },
       output: {
         schema: OUTPUT_SCHEMA,

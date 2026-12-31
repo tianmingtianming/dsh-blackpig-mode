@@ -22,10 +22,10 @@
 ## 四、apply_patch 五个坑
 ① 删除走 `fs/delete-intent` ② 路径从 patch 解析 `*** Add/Update/Delete File`、`*** Move to:` ③ 多文件被拒会锁悬挂（批量提交/回滚或缩 TTL）④ 首次写无 `fs/observed` 基线被 stale 拒（建基线/先 read/放宽）⑤ 与 `edit` 并存都覆盖；验收：最小多文件 patch。
 
-## 五、现行派活契约（1.2.35；现值现查包内 README/CHANGELOG）
+## 五、现行派活契约（1.2.39；现值现查包内 README/CHANGELOG）
 - `start_task`：`items` 恰好一条 `{ text }`→系统分配 `q<n>`（拒 0/多条与手填 id/task）；`brief` 三段 `TASK:`/`INPUT:`/`OUT:`；`requirement: r<n>`、`report_limit:{max_lines,max_chars}` 必填；`budget.token_limit`/`deadlineMs`/`model_index` 必填；`tools`|`reuse_worker` 二选一；多档模型 `reasoning_effort` 必填；一次报全缺失项+`template`。
 - `requirement`：`{text}`→`r<n>`、`{id,status}` 更新；`send_to_subagent` 无 `question`/`task`，只跟进唯一未结任务，`report_limit` 可选覆盖；`progress_update` 只认 `q<n>`；超限计数按会话树隔离（1.2.26 起）。
-- 注入面与校验（1.2.35）：persona 7,525 字符（10 段）；`budgetContractText` 固定 593 字符 + token 上限十进制位数（5 位 limit 为 598，100 为 596）；全文落盘/引用/结束清理句在 `start_task` 的 `brief` 字段；升级宿主后按 `verify.ps1` 字节表与 persona/模板/工具描述 needle 复核，被宿主模板替换时再适配。 〔2026-12-31 改·事实〕
+- 注入面与校验（1.2.39）：persona 8,952 字符/10 段（2027-01-01 实测）；`budgetContractText` 固定 547 字符 + token 上限十进制位数（5 位 limit 如 50000 为 552、100 为 550；2027-01-01 实测；原 7,525/593/598/596 已过时）；全文落盘/引用/结束清理句在 `start_task` 的 `brief` 字段；升级宿主后按 `verify.ps1` 字节表与 persona/模板/工具描述 needle 复核（现 383,758 B，临时离线 HOME `-StrictSizes` exit 0/FAIL 0/WARN 0），被宿主模板替换时再适配。 〔2027-01-01 改·事实〕
 
 ## 六、长期坑 / 失败分支
 - **护栏**：`engines.dsh` 已声明，只拦越界安装、不验 API；跨大版本先适配→离线实测→再放宽。

@@ -660,7 +660,7 @@ export function budgetContractText(record) {
     `[BUDGET] ${limit} effective tokens (cached input ~1/50). ` +
     'Estimate first; if it will exceed, do not wait for 100% — report `NEED +n: reason` at the next checkpoint. ' +
     'Stay within the brief\'s scope; do not broaden or add unrequested work — say so first if more is needed. ' +
-    'Stop anytime if short: report `NEED +n: reason` (the brain will budget_add and continue the same q). ' +
+    'A `NEED +n: reason` resumes the same q via budget_add. ' +
     'Checkpoints at 20/40/60/80/100%; at 80% deliver the OUT items — file: current usable version; conclusion: conclusions + evidence + open items — and stop expanding scope; ' +
     'at 100% tools are blocked — stop with DONE or NEED +n: reason.'
   )
@@ -740,7 +740,7 @@ export function coordinatorWakeText(record, overCount = (Number.isInteger(record
   if (record === undefined || record === null) return ''
   const figures = budgetFiguresOf(record)
   const id8 = String(record.childId ?? '').slice(0, 8)
-  const base = `[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit} — worker stopped at 100% soft stop (${overCount} stops). Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big? Read its last report for what remains. Do not top up in small amounts and do not wait for a NEED. Cold resume re-reads the full history (a miss bills full price); a small add may be eaten before its first tool call — grant used+context+margin, or start a new worker.`
+  const base = `[BUDGET-WAKE] ${id8} over limit ${figures.used}/${figures.limit} — worker stopped at 100% soft stop (${overCount} stops). Before adding budget, review: was the budget too conservative, or is the task direction/brief unclear or too big? Read its last report for what remains. Cold resume re-reads the full history (a miss bills full price); a small add may be eaten before its first tool call — grant used+context+margin, or start a new worker.`
   const sessionWide = totalCount >= OVER_LIMIT_TOTAL_WARN
     ? ` Session over-limit stops: ${totalCount} — this is a pattern, not a one-off. Before dispatching more, review your recent dispatches: budgets too low, briefs too broad or unclear, or too many workers at once?`
     : ''
