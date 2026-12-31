@@ -2,7 +2,7 @@
 
 # 黑猪模式插件发布纪律(dsh-blackpig-mode)
 
-本卡最近全文复核:2026-12-31 〔2026-12-31 改·事实〕
+本卡最近全文复核:2027-01-01 〔2027-01-01 改·事实〕
 
 现值按 `package.json`,`verify.ps1`,`tools\build-blackpig-tgz.mjs`,`CHANGELOG.md`,npm/gh 现查.改完按十二步发到 npm+GitHub,重装,重启验证;判据是逐文件 sha256,非 exit 0.
 
@@ -24,6 +24,12 @@
 - desktop 已从 npm 重装 1.2.36：deps 22、bundles 33、spec=`1.2.36`、落盘 31 文件；`verify.ps1 -Profile desktop -StrictSizes` FAIL0/WARN0/exit0、`check.ps1` READY（FAIL0/WARN0/exit0）。**状态：已装入，待用户重启生效**（重启前只说已装入）。
 - 装后 `dsh-verify`：临时 baseline 298 条 PASS（官方 `tools\dsh-verify\baseline.json` sha256 `ed5e4d4201fd46a0e793d1a97a1ebc90de9c1cef504fe6d3ec6bd9c97ffe8b46` 未改）；装前同源条目 279→298 属本次预期，重跑用临时期望 298。
 - 功能：版本号 1.2.36；模型池条目级可选价格分 0–100（0=免费/无成本、100 最贵、留空=未知；1.2.35 精确单价/币种栏取消），`client.js` 输入/回填/整批校验/行内错误，`blackpig-subagent-model.mjs` 白名单 `priceScore`、`set()` 保留 `priceScore`+`note`、`set-selection` 不带、`overrides.json` 写 `FORMAT_VERSION=4`、读取兼容 v1/v2/v3/v4（v3 旧 `price` 对象丢弃、v1/v2 无 priceScore 正常）、写 v4 不带旧 price，`set-pool` 仍拒绝旧 `price` 键整批 `invalid-request` 零写入；能力卡 `steps`/`calls`/`tok` 为已交付样本绝对中位数，`[cap]` 与 Model pool 摘要加 `tok`/`price`/`cost`（`cost=round(tok/1000×priceScore)`，priceScore=0 合法并显示 `price=0`/`cost=0`），池摘要 `[cap <bucket> n=.. del=..% tok=.. price=.. cost=.. speed=..]`（≤90、缺项省略、del=0 省 tok/cost、无 burn）；persona 9,270 字符（10 段，Mission 宗旨与最终规则）；1.2.35 其余保留（预算契约 593 + token 上限位数、能力卡按身份×预算档去重/n≥1/纯失败组/dur-dl 等）；`files[]` 30 项、字节表 31 项；`verify.ps1` 字节表、needle 与白盒探针同批同步，提示面允许 price/cost/tok 但禁 UI 文案/旧 price 对象，离线 FAIL0/WARN0/exit0；本次未重跑浏览器 e2e。已发布并装入 desktop，待用户重启生效（重启后再验运行实例）；发布按十二步。 〔2026-12-31 改·事实〕
+
+## 1.2.37 发布事实（2027-01-01 实测；现行值按 profile / 包 / npm / gh 现查）
+- 源码 commit `a3b11de4aad29295ade9dce93d37ed04f2531ba0`；annotated tag `v1.2.37`（`git cat-file -t`=`tag`，指向发布 commit）；GitHub Release `v1.2.37` 非 draft/prerelease，资产 `dsh-blackpig-mode-1.2.37.tgz` sha256 `2de86e7cd937112635e7231931e5f9ae3face59aeaeaec65c7e824c5571a44e0`（869,529 B，31/31）；npm `latest=1.2.37`（time `2026-12-31T17:58:24.987Z`；dist.integrity `sha512-JtxROiXXK3eQgGy+cVqEDvsspRNdOaHPXmiPWAQCi/ByDd8K5D5bHraZk8zkE/pY0uOO5GhiB3NJvf7QGNEpjw==`、shasum `c3cb8d51e7cc21a86afa8c8ce3fb28b9442e3d50`）。
+- desktop 已从 npm 重装 1.2.37：deps 21、bundles 32（`dsh-chat-embed` 已由用户在另一操作中卸载，bundles/deps 同步移除，非本版变动、未恢复）、spec=`1.2.37`、落盘 31 文件逐文件 sha==仓库（bad=0）、`guard-v10.mjs` 218,834 B；`verify.ps1 -Profile desktop -StrictSizes` FAIL0/WARN0/exit0、`check.ps1` READY（FAIL0/WARN0/exit0）。**状态：已装入，待用户重启生效**（重启前只说已装入）。
+- 装后 `dsh-verify`：临时 baseline 297 条 PASS（官方 `tools\dsh-verify\baseline.json` sha256 `ed5e4d4201fd46a0e793d1a97a1ebc90de9c1cef504fe6d3ec6bd9c97ffe8b46` 未改）；装前 297 → 装后 297。
+- 功能：版本号 1.2.37；失败步骤门禁修复「重试原工具成功即清除」（同一协调者会话某工具成功结果按 sessionId 删除同工具失败条目；被豁免失败不误清；机制细节见 `docs/blackpig-six-dispatch-gates.md`）。 〔2027-01-01 改·事实〕
 
 ## 铁律
 1. 版本号唯一:先 bump `package.json` version;npm 同版本不可重发/覆盖.默认仅升末位 patch(未说明即默认),用户明确要求才升 minor/major;禁原地覆盖,同 URL 换资产,复用旧 tag;出问题修源码后默认再发 patch,不靠 `npm unpublish`.
