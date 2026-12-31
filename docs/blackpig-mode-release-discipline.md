@@ -28,7 +28,7 @@
 ## 1.2.37 发布事实（2027-01-01 实测；现行值按 profile / 包 / npm / gh 现查）
 - 源码 commit `a3b11de4aad29295ade9dce93d37ed04f2531ba0`；annotated tag `v1.2.37`（`git cat-file -t`=`tag`，指向发布 commit）；GitHub Release `v1.2.37` 非 draft/prerelease，资产 `dsh-blackpig-mode-1.2.37.tgz` sha256 `2de86e7cd937112635e7231931e5f9ae3face59aeaeaec65c7e824c5571a44e0`（869,529 B，31/31）；npm `latest=1.2.37`（time `2026-12-31T17:58:24.987Z`；dist.integrity `sha512-JtxROiXXK3eQgGy+cVqEDvsspRNdOaHPXmiPWAQCi/ByDd8K5D5bHraZk8zkE/pY0uOO5GhiB3NJvf7QGNEpjw==`、shasum `c3cb8d51e7cc21a86afa8c8ce3fb28b9442e3d50`）。
 - desktop 已从 npm 重装 1.2.37：deps 21、bundles 32（`dsh-chat-embed` 已由用户在另一操作中卸载，bundles/deps 同步移除，非本版变动、未恢复）、spec=`1.2.37`、落盘 31 文件逐文件 sha==仓库（bad=0）、`guard-v10.mjs` 218,834 B；`verify.ps1 -Profile desktop -StrictSizes` FAIL0/WARN0/exit0、`check.ps1` READY（FAIL0/WARN0/exit0）。**状态：已装入，待用户重启生效**（重启前只说已装入）。
-- 装后 `dsh-verify`：临时 baseline 297 条 PASS（官方 `tools\dsh-verify\baseline.json` sha256 `ed5e4d4201fd46a0e793d1a97a1ebc90de9c1cef504fe6d3ec6bd9c97ffe8b46` 未改）；装前 297 → 装后 297。
+- 装后 `dsh-verify`：临时 baseline 297 条 PASS/exit0（官方 `tools\dsh-verify\baseline.json` sha256 `ed5e4d4201fd46a0e793d1a97a1ebc90de9c1cef504fe6d3ec6bd9c97ffe8b46` 未改）；装前 297 → 装后 297；临时 baseline sha256 `14f60ab1cb073530a2d75fc9d358f7430eec415e724b6242fec221d95503fa11`。
 - 功能：版本号 1.2.37；失败步骤门禁修复「重试原工具成功即清除」（同一协调者会话某工具成功结果按 sessionId 删除同工具失败条目；被豁免失败不误清；机制细节见 `docs/blackpig-six-dispatch-gates.md`）。 〔2027-01-01 改·事实〕
 
 ## 铁律
